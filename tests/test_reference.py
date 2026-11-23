@@ -18,9 +18,7 @@ from bench import (
     report,
     state,
 )
-from bench import (
-    reference as ref,
-)
+from bench import reference as ref
 
 
 def call(name, **args):

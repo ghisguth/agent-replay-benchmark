@@ -29,7 +29,7 @@ Repository = "https://github.com/ghisguth/agent-replay-benchmark"
 Issues = "https://github.com/ghisguth/agent-replay-benchmark/issues"
 
 [project.optional-dependencies]
-dev = ["ruff"]
+dev = ["ruff==0.17.6"]
 
 [project.scripts]
 replay-bench = "replay_bench:main"

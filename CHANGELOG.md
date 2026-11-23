@@ -1,0 +1,49 @@
+# Changelog
+
+All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
+and state formats, fixtures).
+
+## [Unreleased]
+
+- `--reference`: emit per-target temperature warnings, warn when `thinking` or `reasoning_effort` differs from the
+  picked reference, and add a coverage note under `vs reference` when more than 10% of judged turns lack a reference
+  answer.
+- Saved-run fixture lookup: search `--fixture FILE`, `fixtures/`, the state file's directory, and the current directory
+  by fixture name and SHA-256, with separate warnings for missing vs changed fixtures; `--fixture` also applies to
+  `--compare-state` and `--reference` runs, and a SHA-256 mismatch with `--state` is refused naming both digests.
+- Token fallback and runaway cap: count tool-call argument characters when a server omits completion token counts or
+  generates a runaway tool call.
+
+## [0.1.1] - 2026-11-11
+
+- Added `--reference FILE` and `--match step|targets|calls|exact` to judge a live run, `--state` run, or
+  `--compare-state` baseline against a single reference run, adding a `vs reference` summary line and per-turn
+  agreement rows (including `Same calls by first tool` and `Same targets by first tool`) to Metrics.
+- Added `--thinking on|off` to send `chat_template_kwargs.enable_thinking` (overriding the recorded
+  `enable_thinking: true`).
+- Changed the default states directory for installed runs (`pipx`/`pip`) to `$XDG_DATA_HOME/replay-bench/states`
+  (`~/.local/share/replay-bench/states`, or `%LOCALAPPDATA%\replay-bench\states` on Windows) while keeping `states/` in
+  a source checkout, added `REPLAY_BENCH_STATES_DIR`, and added `./states` as a name-lookup fallback for 0.1.0 runs.
+- Added Qwen3.8-27B temperature-0 reference runs (`UD-Q8_K_XL` and `Q8_0`, thinking on and off) to `fixtures/refs/`
+  (updating `fixtures/conv-3.checks.json`) and matching 4-bit quant runs to `fixtures/samples/`.
+
+## [0.1.0] - 2026-11-09
+
+- Initial public release of `agent-replay-benchmark` (`replay-bench` / `replay_bench.py`, Python 3.9+, standard library
+  only).
+- Suites and presets: `smoke`, `sanity`, `coding` (`fixtures/conv-3.json.gz`, 470 requests up to 231.1k prompt tokens),
+  and `judge` (`fixtures/judge.json.gz`); presets `quickstart`, `small`, `medium`, `large` (`128k`, default), `xlarge`
+  (`236k`), `compaction`, `main`, `full`, `judge`, `smoke`, `sanity`; selection flags `--max-context`,
+  `--no-subagents`, `--turns`, `--test`, `--fixture`, `--dry-run`.
+- Report formats (`--report-format`): `tui`, `markdown`, `chat`, `chat-compact`, with `--icons`, `--no-nerd-font`, and
+  `--no-mdcat`.
+- Schema 1 JSONL state files with `--state`, `--compare-state`, `--resume`, `--state-file`, `--no-save-state`,
+  `--run-note`, and `--server-version`.
+- Server detection, native telemetry, and prefill progress for llama.cpp, Splash, Kapitsa, MTPLX, Ollama, LM Studio,
+  OMLX, mlx-dspark, mlx_lm.server, and generic OpenAI-compatible servers (`--discover` / `--list`, `--endpoint`,
+  `--model`, `--first-model`, `--api-key`, `--ca-file`, `--insecure`).
+- Initial reference runs in `fixtures/refs/` (6 runs) and sample runs in `fixtures/samples/` (24 runs).
+
+[Unreleased]: https://github.com/ghisguth/agent-replay-benchmark/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/ghisguth/agent-replay-benchmark/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/ghisguth/agent-replay-benchmark/releases/tag/v0.1.0

@@ -452,8 +452,9 @@ def verdict_counts(results):
 
 
 def tools_agreement(results):
-    """Share (0-100) of the graded turns whose tool calls are the same set as the recording's, or None without any.
-    Compactions, SKIP and errors are left out; so are results without grade()'s `matches_recorded` (smoke cases)."""
+    """Share (0-100) of the graded turns whose tool calls have the same tool names and counts (a multiset: any
+    order, arguments ignored) as the recording's, or None without any. Compactions, SKIP and errors are left out;
+    so are results without grade()'s `matches_recorded` (smoke cases)."""
     graded = [r for r in results if r.get("matches_recorded") is not None and r.get("kind") != "compaction"
               and r.get("eval_result") != "SKIP" and not r.get("error")]
     return 100 * sum(1 for r in graded if r["matches_recorded"]) / len(graded) if graded else None

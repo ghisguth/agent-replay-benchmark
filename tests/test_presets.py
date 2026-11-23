@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -91,6 +92,24 @@ class Counts(unittest.TestCase):
             self.assertIn(name, table)
         self.assertIn("alias 128k", table)
         self.assertIn("alias 236k", table)
+
+    # passes-at-base: keeps the README preset table and bench/presets.py in step
+    def test_readme_preset_table_matches_presets(self):
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("| Preset |"))
+        rows = {}
+        for line in lines[start + 2:]:
+            if not line.startswith("|"):
+                break
+            cols = [c.strip() for c in line.strip("|").split("|")]
+            name = re.match(r"`([^`]+)`", cols[0]).group(1)
+            rows[name] = (int(cols[2]), cols[3])
+        self.assertEqual(set(rows), set(replay_bench.PRESETS))
+        for name in replay_bench.PRESETS:
+            count, top = replay_bench.preset_size(name)
+            # "–" is README.md's placeholder for "no limit" (where preset_size returns None).
+            self.assertEqual(rows[name], (count, top or "–"), name)
 
 
 class Cli(unittest.TestCase):

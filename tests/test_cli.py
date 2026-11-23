@@ -412,6 +412,13 @@ class HelpFormatting(unittest.TestCase):
         self.assertIn("default for replay suites", text)
         self.assertIn("default: on (Splash, llama.cpp, Kapitsa, MTPLX)", text)
         self.assertIn("not with: --resume, --report-format chat, chat-compact (tabular)", text)
+        self.assertIn("docs/servers/", text)
+        self.assertIn("(schema 1 JSONL)", text)
+        collapsed = " ".join(text.split())
+        self.assertEqual(
+            collapsed.count("in the states folder, ./states (when it differs), fixtures/refs/ or fixtures/samples/"),
+            3,
+        )
 
 
 class StateSelectionTests(unittest.TestCase):

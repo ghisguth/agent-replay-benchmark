@@ -3,8 +3,9 @@
 [![CI](https://github.com/ghisguth/agent-replay-benchmark/actions/workflows/ci.yml/badge.svg)](https://github.com/ghisguth/agent-replay-benchmark/actions/workflows/ci.yml)
 
 Turn-by-turn replay of real coding-agent sessions against local OpenAI-compatible inference servers
-(llama.cpp, Splash, Kapitsa, MTPLX, OMLX, mlx-dspark, mlx_lm.server, LM Studio, Ollama, ...). Evaluates model quality, tool-calling discipline,
-and inference speed at realistic long contexts (up to 256k tokens).
+(llama.cpp, Splash, Kapitsa, MTPLX, OMLX, mlx-dspark, mlx_lm.server, LM Studio, Ollama, ...). Evaluates model quality,
+tool-calling discipline, and inference speed at realistic long contexts (prompts up to about 236k tokens, so a server
+with a 256k context runs every preset).
 
 <!-- demo: record a quickstart run, convert to GIF, save as docs/images/demo.gif -->
 ![replay-bench running the quickstart preset](docs/images/demo.gif)
@@ -146,7 +147,8 @@ Custom selection options apply to replay suites (`coding` and `judge`); `smoke` 
 
 ### Agreement rates
 
-- **`same tools as recorded`**: Percentage of turns where the evaluated model called the exact same tools as the original recorded agent.
+- **`same tools as recorded`**: Percentage of turns where the evaluated model called the same tool names with the same
+  counts as the original recorded agent (in any order, arguments ignored).
 - **`in line with reference models`**: Percentage of turns where the model's first action matches an accepted action category (`look`, `wait`, `change`, `delegate`, `plan`, `<text>`).
   - *The two-model rule*: An action category is accepted for a given turn if the original recording took that kind of step, or at least two distinct reference models did (Qwen3.8-27B and Qwen3.8-Flash-Next: several quants or runs of one model count once). `look` (reading, searching, inspecting) is always accepted.
 
@@ -191,7 +193,8 @@ python3 replay_bench.py --endpoint http://localhost:8080/v1 --temperature 0.6 --
 
 ### How comparison works
 
-- **File resolution**: A path passed to `--state` or `--compare-state` is used as given; a name is looked up in the states folder, `./states` (when it differs), `fixtures/refs/` and `fixtures/samples/`.
+- **File resolution**: A path passed to `--state`, `--compare-state` or `--reference` is used as given; a name is
+  looked up in the states folder, `./states` (when it differs), `fixtures/refs/` and `fixtures/samples/`.
 - **Baseline matching**: The baseline state must match the candidate run's suite and fixture SHA-256 digest.
 - **Common cases**: Comparison evaluates the intersection of cases present in both files.
 - **Delta columns**:
@@ -553,9 +556,9 @@ with the current validators when shown again.
 python3 replay_bench.py --state states/my_run.jsonl --compare-state coding-quickstart_t0.6_gguf
 ```
 
-A name given to `--state` or `--compare-state` is a path, a file name or a unique substring of one, searched in
-the states folder, then `./states` (when it differs), `fixtures/refs/`, `fixtures/samples/`. An ambiguous name lists the matches, an unknown one suggests
-the closest names.
+A name given to `--state`, `--compare-state` or `--reference` is a path, a file name or a unique substring of one,
+searched in the states folder, `./states` (when it differs), `fixtures/refs/` and `fixtures/samples/`. An ambiguous
+name lists the matches, an unknown one suggests the closest names.
 
 A state records the fixture it ran on by name and sha256, never by path (paths are personal data). Shown again
 with `--state`, that fixture is looked for in `fixtures/`, then in the state file's folder, then in the current
@@ -583,7 +586,7 @@ These need a git checkout (see "Before you start").
 
 ## Development
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ```bash
 make bootstrap    # .venv with ruff (needs network)
