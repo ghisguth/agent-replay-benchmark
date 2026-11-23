@@ -9,12 +9,12 @@ import os
 import re
 import zlib
 
+from ..utils import CHARS_PER_TOKEN
 from .judge import judge_verdict_check
 
 # Compaction summaries: at least this many tokens (chars / CHARS_PER_TOKEN) and at most this multiple of the recorded one.
 COMPACTION_MIN_TOKENS = 300
 COMPACTION_MAX_RATIO = 3.0
-CHARS_PER_TOKEN = 3.5
 # Degenerate repetition in the answer text (checked on content; thinking is stored as counts only).
 REPEAT_CALL_FAIL = 3
 REPEAT_MIN_CHARS = 2000      # shorter texts are not checked with zlib

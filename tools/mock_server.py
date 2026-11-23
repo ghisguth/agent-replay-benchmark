@@ -3,10 +3,12 @@
 
     python3 tools/mock_server.py [--port N] [--flavor llamacpp|mtplx|ollama|lmstudio|mlx-dspark|mlx_lm|generic] [--delay SECONDS] [--log FILE]
                                 [--cached-ratio R] [--chunk TOKENS] [--paths-log FILE] [--v0-chat-status CODE]
+                                [--drop-stream-end] [--no-usage]
 
 Prints `listening on http://127.0.0.1:PORT/v1` and serves until killed. Answers are deterministic: a tool call
 (the first tool offered, empty arguments) when the request has tools, else a short text. Streaming responses carry
-usage and llama.cpp-style timings; flavor llamacpp also answers /props (so the CLI detects llama.cpp) and honours
+usage and llama.cpp-style timings; --no-usage sends no usage block, so the client has to estimate the output tokens
+from the streamed characters; flavor llamacpp also answers /props (so the CLI detects llama.cpp) and honours
 "return_progress": true with prompt_progress chunks before the first token. Flavor mtplx answers /health and
 /v1/models (owned_by mtplx) so the CLI detects MTPLX, sends only ": keep-alive" comments during --delay while it
 prefills like MTPLX, publishes it on GET /v1/mtplx/snapshot (in_flight[].prefill_state for the id of the
@@ -167,7 +169,7 @@ def _answer(payload):
 
 
 def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0, cached_ratio=CACHED_RATIO, chunk=CHUNK,
-                paths_log=None, v0_chat_status=None, drop_stream_end=False):
+                paths_log=None, v0_chat_status=None, drop_stream_end=False, no_usage=False):
     routes = _routes(flavor)
     in_flight = {}  # flavor mtplx: response id -> prefill_state (or None), what /v1/mtplx/snapshot lists
     lock = threading.Lock()
@@ -270,7 +272,9 @@ def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0,
                     msg["tool_calls"] = [{k: v for k, v in tc.items() if k != "index"} for tc in tool_calls]
                 res = {"id": "mock", "object": "chat.completion", "model": MODEL,
                        "choices": [{"index": 0, "message": msg, "finish_reason": finish}],
-                       "usage": usage, "timings": timings}
+                       "timings": timings}
+                if not no_usage:
+                    res["usage"] = usage
                 if flavor == "lmstudio":
                     res["stats"] = {"tokens_per_second": 25.0, "time_to_first_token": 0.04,
                                     "generation_time": 0.12, "stop_reason": "eosFound"}
@@ -290,7 +294,9 @@ def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0,
                 for c in chunks:
                     c["mtplx_progress"] = {"completion_tokens": c_tok}
             chunks.append({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
-            last = {"choices": [], "usage": usage}
+            last = {"choices": []}
+            if not no_usage:
+                last["usage"] = usage
             if flavor == "llamacpp":
                 last["timings"] = timings
             if mtplx_stream:
@@ -348,10 +354,12 @@ def main(argv=None):
                     help="answer POST /api/v0/chat/completions with this HTTP status (e.g. 404: an LM Studio without it)")
     ap.add_argument("--drop-stream-end", action="store_true",
                     help="end every stream after the content, without finish_reason, usage or [DONE]")
+    ap.add_argument("--no-usage", action="store_true",
+                    help="send no usage block at all: the client must fall back to counting streamed characters")
     args = ap.parse_args(argv)
     httpd = make_server(args.flavor, args.delay, args.log, port=args.port, cached_ratio=args.cached_ratio, chunk=args.chunk,
                         paths_log=args.paths_log, v0_chat_status=args.v0_chat_status,
-                        drop_stream_end=args.drop_stream_end)
+                        drop_stream_end=args.drop_stream_end, no_usage=args.no_usage)
     print("listening on http://127.0.0.1:%d/v1" % httpd.server_address[1], flush=True)
     try:
         httpd.serve_forever()

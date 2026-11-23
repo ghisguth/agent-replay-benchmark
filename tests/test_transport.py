@@ -224,6 +224,21 @@ def text_chunk(text):
     return {"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"content": text}}]}
 
 
+def tool_chunk(name="", args="", index=0):
+    """One tool-call delta: the name rides on the first chunk of its call, the arguments are streamed in pieces."""
+    fn = {}
+    if name:
+        fn["name"] = name
+    if args:
+        fn["arguments"] = args
+    return {"object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {"tool_calls": [{"index": index, "function": fn}]}}]}
+
+
+def finish_chunk(reason="tool_calls"):
+    return {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]}
+
+
 class StreamErrors(unittest.TestCase):
     def test_mtplx_error_chunk(self):
         r = send([text_chunk("par"), {
@@ -279,6 +294,36 @@ class Runaway(unittest.TestCase):
         self.assertTrue(transport.is_transient(transport._error("whatever", "stalled")["error"]))
         self.assertTrue(transport.is_transient(transport._error("HTTP 503 x", "http", 503)["error"]))
         self.assertFalse(transport.is_transient(transport._error("HTTP 400 x", "http", 400)["error"]))
+
+
+class ToolCallTokens(unittest.TestCase):
+    """A server that reports no output-token count must still account for the tool-call arguments it streamed: a
+    coding answer is mostly those, and an answer of only a tool call has no text at all."""
+
+    def test_tool_call_arguments_count_in_the_token_fallback(self):
+        args = ["x" * 1000] * 7  # 7000 argument characters ≈ 2000 tokens
+        chunks = [tool_chunk(name="write", args=args[0])] + [tool_chunk(args=a) for a in args[1:]] + [finish_chunk()]
+        m = send(chunks)
+        self.assertNotIn("error", m)
+        self.assertEqual(len(m["tool_calls"]), 1)
+        self.assertEqual(len(m["tool_calls"][0]["function"]["arguments"]), 7000)
+        self.assertEqual(m["tokens"], 2001)  # int(7005 chars / 3.5); with no text it used to be 0
+
+    def test_endless_tool_call_argument_hits_the_token_cap(self):
+        args = "y" * 100
+        chunks = [tool_chunk(name="write", args=args)] + [tool_chunk(args=args)] * 59
+        with Stub(chunks) as s:
+            m = transport._send(s.url, {"stream": True}, {"max_gen_tokens": 10}, {})
+        self.assertEqual(m["error"].kind, "runaway")
+        self.assertTrue(m["error"].startswith("runaway: over 10 tokens: "), m["error"])
+        self.assertIn("yyy", m["error"])  # no text at all: the tail shows the arguments that ran away
+
+    # passes-at-base: guards that a server's own count wins over the new character fallback
+    def test_a_server_reported_completion_count_is_kept(self):
+        chunks = [tool_chunk(name="write", args="z" * 4000), finish_chunk(),
+                  {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 9, "total_tokens": 109}}]
+        m = send(chunks)
+        self.assertEqual(m["tokens"], 9)  # not the ~1142 the character fallback would have guessed
 
 
 class ApiKey(unittest.TestCase):

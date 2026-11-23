@@ -17,6 +17,7 @@ from .colors import Clr
 from .discovery import discover_models
 from .telemetry import finalize, init_acc, normalize
 from .tls import ssl_context
+from .utils import CHARS_PER_TOKEN
 
 
 # Seconds a streaming response may send nothing, once it has sent its first line, before the
@@ -51,6 +52,7 @@ MTPLX_POLL_TIMEOUT = 2.0
 
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+
 
 
 class TransportError(str):
@@ -368,7 +370,7 @@ class _StreamAcc:
         self.chars += len(content) + len(reasoning) + tc_chars
         mp = chunk.get("mtplx_progress")
         mp_tokens = mp.get("completion_tokens") if isinstance(mp, dict) else None
-        state["down"] = int(mp_tokens) if mp_tokens is not None else int(self.chars / 3.5)
+        state["down"] = int(mp_tokens) if mp_tokens is not None else int(self.chars / CHARS_PER_TOKEN)
 
         if content or reasoning or has_tc or (mp_tokens or 0) > 0:
             if self.ttft is None:
@@ -377,18 +379,27 @@ class _StreamAcc:
             self.text += content
             self.reasoning += reasoning
 
-        if self.tel["exact_tokens"] > self.max_gen or len(self.text + self.reasoning) / 3.5 > self.max_gen:
+        # `chars` counts tool-call arguments too: a model streaming an endless argument must be stopped by the token
+        # cap, not only by the time cap.
+        if self.tel["exact_tokens"] > self.max_gen or self.chars / CHARS_PER_TOKEN > self.max_gen:
             return "runaway: over %d tokens: %s" % (self.max_gen, self._tail())
         if now - self.start > self.max_secs:
             return "runaway: over %s s: %s" % (self.max_secs, self._tail())
         return None
 
     def _tail(self):
-        return (self.text + self.reasoning)[-50:].replace("\n", " ")
+        """The end of what streamed, for the runaway message. A tool-call-only answer has no text: show the last tool
+        call's arguments, or the message would say nothing about what ran away."""
+        s = self.text + self.reasoning
+        if not s and self.tool_calls:
+            s = self.tool_calls[-1]["function"]["arguments"]
+        return s[-50:].replace("\n", " ")
 
     def finish(self, total_duration):
         tel = self.tel
-        token_count = tel["exact_tokens"] if tel["exact_tokens"] > 0 else int(len(self.text + self.reasoning) / 3.5)
+        # No server token count: estimate from every streamed character, tool-call arguments included (a coding answer
+        # is mostly those). An estimate with no marker of its own in the report; see results.request_decode_speed.
+        token_count = tel["exact_tokens"] if tel["exact_tokens"] > 0 else int(self.chars / CHARS_PER_TOKEN)
         ttft = finalize(tel, total_duration, ttft=self.ttft, token_count=token_count)
 
         # The answer's own text (no thinking, no tool calls) and how much was thought, as counts only.

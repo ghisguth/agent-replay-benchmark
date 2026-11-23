@@ -15,6 +15,10 @@ class UserError(ValueError):
 # acceptable but not the ideal one (counted as a pass, listed in the anomaly report).
 WARN = "WARN"
 
+# Characters per token, where a token count has to be estimated from text: compaction length in grading, and the
+# live "down" figure, the fallback "Out" and the runaway token cap in transport when a server reports no count.
+CHARS_PER_TOKEN = 3.5
+
 
 def verdict(result):
     """Normalize a validator result to (status, message), status being PASS, WARN or FAIL."""
