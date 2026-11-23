@@ -42,6 +42,7 @@ from datetime import datetime, timezone
 
 from . import device, paths, telemetry
 from . import results as R
+from .cases import grading
 from .utils import UserError
 
 SCHEMA = 1
@@ -383,6 +384,7 @@ def _metrics_from_record(rec, header=None):
     if m.get("finish_reason") == "error" and not m.get("error"):
         m["error"] = "server: stream ended with finish_reason error"
         m["eval_result"], m["fail_reason"] = "FAIL", m["error"]
+        m["notes"] = [grading.make_note("error", m["error"])]
     return m
 
 
@@ -531,6 +533,16 @@ def check_explicit_fixture(blocks, path):
                             % (label, given, path, fx.get("file"), sha or "no sha256 recorded"))
 
 
+def _fill_fallback_notes(results, validator=False):
+    """Populate `notes` on results that could not be regraded (fixture missing/changed, SKIP, errors, old data)."""
+    missing = [m for m in results.values() if "notes" not in m]
+    if not missing:
+        return
+    for m in missing:
+        m["notes"] = grading.notes_from_reason(m.get("eval_result"), m.get("fail_reason"),
+                                               error=m.get("error"), validator=validator)
+
+
 def regrade(block, state_path=None):
     """Grade the results of a loaded block again with today's grading, so a state written under older grading shows
     current verdicts everywhere (report, --compare-state, comparison). A replay block needs the fixture it was run on
@@ -542,19 +554,22 @@ def regrade(block, state_path=None):
     a caller warns about a file that has work for the current grading only."""
     header = block.get("header") or {}
     results = block.get("results", {})
-    if same_suite(header.get("suite"), "smoke") or same_suite(header.get("suite"), "sanity"):
+    suite = header.get("suite")
+    if same_suite(suite, "smoke") or same_suite(suite, "sanity"):
         from .cases import smoke
         smoke.regrade(results)
+        _fill_fallback_notes(results, validator=True)
         return 0, None, "none", None
     status, name, found = fixture_lookup(header, state_path=state_path)
     if status in ("missing", "changed"):
         regradeable = any(not m.get("error") and m.get("eval_result") != "SKIP" for m in results.values())
         if not regradeable:
             name = None  # all SKIP or errors: no grading was missed, nothing to warn about
+        _fill_fallback_notes(results)
         return 0, None, status, name
     if not found:
+        _fill_fallback_notes(results)
         return 0, None, "none", None
-    from .cases import grading
     from .cases import replay as replay_cases
     fixture, cases = found
     failed_count = 0
@@ -568,6 +583,7 @@ def regrade(block, state_path=None):
             failed_count += 1
             if first_error is None:
                 first_error = str(e).strip().replace("\n", " ") or type(e).__name__
+    _fill_fallback_notes(results)
     return failed_count, first_error, "ok", None
 
 

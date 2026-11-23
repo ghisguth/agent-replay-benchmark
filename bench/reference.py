@@ -24,8 +24,7 @@ from .utils import UserError
 
 MATCHES = ("step", "targets", "calls", "exact")
 INTENT = "i"  # omp's free-text intent argument, ignored unless --match exact
-# Notes of the normal grading that compare with the recording or the reference models: --reference replaces them.
-_RECORDING_NOTES = ("off pattern", "stopped:", "text where the recording", "reported early")
+_LOOP_CODES = frozenset(("repeat_calls", "repeat_text"))
 
 
 class ReferenceRun:
@@ -359,9 +358,9 @@ def usable(ref):
     return bool(ref) and not ref.get("error") and ref.get("eval_result") in ("PASS", "WARN")
 
 
-def _kept_notes(reason):
-    """The notes of a normal WARN reason that do not compare with the recording (schema, markup, path, write notes)."""
-    return [p for p in (reason or "").split("; ") if p and not p.startswith(_RECORDING_NOTES)]
+def _kept_notes(m):
+    """The notes of a normal WARN result that do not compare with the recording (schema, markup, path, write notes)."""
+    return [n for n in grading.result_notes(m) if not grading.compares_with_recording(n.get("code"))]
 
 
 def judge(m, ref, match, label=""):
@@ -398,13 +397,17 @@ def judge(m, ref, match, label=""):
         why = targets_diff
     else:
         why = difference(m, ref, match)
-    notes = _kept_notes(m.get("fail_reason")) if m.get("eval_result") == "WARN" else []
+    notes = _kept_notes(m) if m.get("eval_result") == "WARN" else []
     if why:
-        notes.insert(0, why)
+        notes.insert(0, grading.make_note("ref_diff", why))
     if notes:
-        out["eval_result"], out["fail_reason"] = "WARN", "; ".join(dict.fromkeys(notes))
+        deduped = grading.dedupe_notes(notes)
+        out["eval_result"] = "WARN"
+        out["notes"] = deduped
+        out["fail_reason"] = grading.notes_text(deduped)
     else:
         out["eval_result"] = "PASS"
+        out["notes"] = []
         out["fail_reason"] = ("same step as reference: %s" % cat if match == "step"
                               else "same targets as reference: %s" % _summary(calls) if match == "targets"
                               else "same calls as reference: %s" % _summary(calls))
@@ -454,7 +457,7 @@ def stats(results):
             "sim": sum(sims) / len(sims) if sims else None,
             "tokens": sum(r.get("tokens") or 0 for r in ok) / ref_tokens if ref_tokens else None,
             "broken": len(fails),
-            "loops": sum(1 for r in fails if "repeat" in (r.get("fail_reason") or ""))}
+            "loops": sum(1 for r in fails if any(n.get("code") in _LOOP_CODES for n in grading.result_notes(r)))}
 
 
 BY_TOOL_ROWS = (("Same calls by first tool", "calls_by_tool"), ("Same targets by first tool", "targets_by_tool"))

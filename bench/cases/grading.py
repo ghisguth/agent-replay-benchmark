@@ -25,6 +25,149 @@ MAX_SCHEMA_NOTES = 3
 
 _MARKUP_RE = re.compile(r'<tool_call>|<function=|<\|im_start\|>|\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:')
 
+CodeSpec = collections.namedtuple("CodeSpec", "verdict compares_with_recording description")
+
+# Closed set of structured note codes attached to results as metrics["notes"] = [{"code": ..., "text": ...}].
+CODES = {
+    # FAIL
+    "error":               CodeSpec("FAIL", False, "Request, transport, or server error"),
+    "length":              CodeSpec("FAIL", False, "Cut off at the completion token cap"),
+    "empty":               CodeSpec("FAIL", False, "Empty response with no content and no tool calls"),
+    "bad_json":            CodeSpec("FAIL", False, "Tool-call arguments are not valid JSON or not a JSON object"),
+    "unknown_tool":        CodeSpec("FAIL", False, "Called tool is not in the request's tool schemas"),
+    "markup_text":         CodeSpec("FAIL", False, "Tool-call markup written as plain text with no parsed calls"),
+    "repeat_calls":        CodeSpec("FAIL", False, "Same tool call repeated 3 or more times"),
+    "repeat_text":         CodeSpec("FAIL", False, "Answer text is mostly a repeated chunk or line"),
+    "compaction_calls":    CodeSpec("FAIL", False, "Compaction response emitted tool calls"),
+    "compaction_short":    CodeSpec("FAIL", False, "Compaction summary shorter than the minimum token estimate"),
+    "compaction_headings": CodeSpec("FAIL", False, "Compaction summary missing too many required headings"),
+    "judge_verdict":       CodeSpec("FAIL", False, "Judge final verdict does not match the expectation"),
+    # WARN
+    "intent_long":         CodeSpec("WARN", False, "Tool intent argument exceeds the character limit"),
+    "markup_args":         CodeSpec("WARN", False, "Tool-call markup leaked into parsed tool arguments"),
+    "path_dir":            CodeSpec("WARN", False, "Write or edit target path ends with a directory slash"),
+    "path_glob":           CodeSpec("WARN", False, "Glob characters used in a read, write, or edit path"),
+    "write_syntax":        CodeSpec("WARN", False, "Written file content fails syntax check for its extension"),
+    "schema":              CodeSpec("WARN", False, "Tool-call arguments fail JSON schema validation"),
+    "call_twice":          CodeSpec("WARN", False, "Same tool call repeated twice"),
+    "reported_early":      CodeSpec("WARN", True, "Subagent emitted final report where recording called a tool"),
+    "stopped":             CodeSpec("WARN", True,  "Main agent answered in text where recording called a tool"),
+    "text_for_call":       CodeSpec("WARN", True,  "Subagent answered in text where recording called a tool"),
+    "report_parts":        CodeSpec("WARN", False, "Subagent final report lacks required parts"),
+    "off_pattern":         CodeSpec("WARN", True,  "First action category not taken by recording or reference models"),
+    "compaction_heading":  CodeSpec("WARN", False, "Compaction summary lacks a required heading"),
+    "compaction_preamble": CodeSpec("WARN", False, "Compaction summary has preamble text before the first heading"),
+    "compaction_long":     CodeSpec("WARN", False, "Compaction summary exceeds 3x the recorded length"),
+    # Reference view and non-replay validators
+    "ref_diff":            CodeSpec("WARN", False, "Answer differs from the --reference run"),
+    "validator":           CodeSpec("FAIL/WARN", False, "Smoke or sanity validator failed (or recovered as WARN)"),
+}
+
+
+def compares_with_recording(code):
+    """True when a note code compares the answer with the recording or reference models."""
+    spec = CODES.get(code)
+    return bool(spec and spec.compares_with_recording)
+
+
+def make_note(code, text):
+    """Build a structured note dict, validating that `code` belongs to CODES."""
+    if code not in CODES:
+        raise ValueError("unknown note code: %r" % (code,))
+    return {"code": code, "text": text}
+
+
+def dedupe_notes(notes):
+    """Deduplicate note dicts by (code, text), preserving first-seen order."""
+    out, seen = [], set()
+    for n in notes:
+        key = (n.get("code"), n.get("text"))
+        if key not in seen:
+            seen.add(key)
+            out.append(n)
+    return out
+
+
+def notes_text(notes):
+    """Display reason built by joining note texts with '; '."""
+    return "; ".join(n["text"] for n in notes if n.get("text"))
+
+
+_FAIL_PREFIXES = (
+    (re.compile(r"^server: "), "error"),
+    (re.compile(r"^cut at "), "length"),
+    (re.compile(r"^Empty response"), "empty"),
+    (re.compile(r"^tool call written as text$"), "markup_text"),
+    (re.compile(r"^tool calls in a compaction:"), "compaction_calls"),
+    (re.compile(r"^tool call .*: arguments are not "), "bad_json"),
+    (re.compile(r"^tool .* is not in the request's tool schemas$"), "unknown_tool"),
+    (re.compile(r"^same call .* repeated "), "repeat_calls"),
+    (re.compile(r"^(?:text is mostly repeated|text repeats one line)"), "repeat_text"),
+    (re.compile(r"^compaction summary too short"), "compaction_short"),
+    (re.compile(r"^compaction lacks \d+ of \d+ headings:"), "compaction_headings"),
+    (re.compile(r"^(?:final turn: no STATUS verdict$|got |description .* lacks )"), "judge_verdict"),
+    (re.compile(r"^(?:Failed:|Failed on Strip:|Invalid JSON|Validator crash:|Logic Failed$)"), "validator"),
+)
+
+_WARN_PREFIXES = (
+    (re.compile(r"^intent .* chars: tool not run"), "intent_long"),
+    (re.compile(r"^markup: "), "markup_args"),
+    (re.compile(r"^(?:write|edit) to a directory$"), "path_dir"),
+    (re.compile(r"^glob in path \("), "path_glob"),
+    (re.compile(r"^write .*(?:: not (?:JSON|Python|XML)$|: SyntaxError line )"), "write_syntax"),
+    (re.compile(r"^schema: "), "schema"),
+    (re.compile(r"^same call twice:"), "call_twice"),
+    (re.compile(r"^reported early"), "reported_early"),
+    (re.compile(r"^stopped:"), "stopped"),
+    (re.compile(r"^text where the recording"), "text_for_call"),
+    (re.compile(r"^final report lacks:"), "report_parts"),
+    (re.compile(r"^off pattern:"), "off_pattern"),
+    (re.compile(r"^compaction lacks heading "), "compaction_heading"),
+    (re.compile(r"^text before '## "), "compaction_preamble"),
+    (re.compile(r"^summary \d+(?:\.\d+)?x the recorded length$"), "compaction_long"),
+    (re.compile(r"^Recovered from MarkDown Fence"), "validator"),
+)
+
+
+def notes_from_reason(verdict, reason, error=None, validator=False):
+    """Fallback for old or un-regradable results without stored `notes`: map today's fail_reason prefixes to codes."""
+    if verdict not in ("FAIL", "WARN"):
+        return []
+    if verdict == "FAIL":
+        if error:
+            return [make_note("error", str(reason or error))]
+        text = (reason or "").strip()
+        if not text:
+            return []
+        if validator:
+            return [make_note("validator", text)]
+        for rx, code in _FAIL_PREFIXES:
+            if rx.match(text):
+                return [make_note(code, text)]
+        return [make_note("error", text)]
+    text = (reason or "").strip()
+    if not text:
+        return []
+    if validator:
+        return [make_note("validator", text)]
+    out = []
+    for part in (p for p in text.split("; ") if p):
+        matched = next((code for rx, code in _WARN_PREFIXES if rx.match(part)), None)
+        if matched is not None:
+            out.append(make_note(matched, part))
+        elif out and out[-1]["code"] == "schema":
+            # schema notes join up to MAX_SCHEMA_NOTES problems with "; " inside one note
+            out[-1]["text"] += "; " + part
+    return out
+
+
+def result_notes(m):
+    """Structured notes of a result dict: stored `notes` when present, else derived from `fail_reason`."""
+    notes = m.get("notes")
+    if notes is not None:
+        return notes
+    return notes_from_reason(m.get("eval_result"), m.get("fail_reason"), error=m.get("error"))
+
 
 def calls_from(metrics):
     """The tool calls of a stored or live answer (the OpenAI ``tool_calls`` list), [] when it made none."""
@@ -137,26 +280,27 @@ def _heading_present(content, name):
 
 
 def _grade_compaction(case, content, checks):
-    """(verdict, reason) problems of a compaction summary, or None when it is fine."""
+    """(verdict, notes) problems of a compaction summary, or None when it is fine."""
     est = len(content) / CHARS_PER_TOKEN
     if est < COMPACTION_MIN_TOKENS:
-        return "FAIL", "compaction summary too short (~%d tokens)" % est
+        return "FAIL", [make_note("compaction_short", "compaction summary too short (~%d tokens)" % est)]
     heads = (checks.get("compaction") or {}).get("headings") or []
     notes = []
     if heads:
         missing = [h for h in heads if not _heading_present(content, h)]
         need = (checks.get("compaction") or {}).get("min_headings", len(heads) - 2)
         if len(heads) - len(missing) < need:
-            return "FAIL", "compaction lacks %d of %d headings: %s" % (len(missing), len(heads), ", ".join(missing))
+            msg = "compaction lacks %d of %d headings: %s" % (len(missing), len(heads), ", ".join(missing))
+            return "FAIL", [make_note("compaction_headings", msg)]
         if missing:
-            notes.append("compaction lacks heading %s" % ", ".join(missing))
+            notes.append(make_note("compaction_heading", "compaction lacks heading %s" % ", ".join(missing)))
         m = re.search(r"^##(?!#)[ \t]*%s" % re.escape(heads[0]), content, re.M | re.I)
         if m and content[:m.start()].strip():
-            notes.append("text before '## %s'" % heads[0])
+            notes.append(make_note("compaction_preamble", "text before '## %s'" % heads[0]))
     rec = len((case["entry"].get("recorded_answer") or {}).get("content") or "")
     if rec and len(content) > COMPACTION_MAX_RATIO * rec:
-        notes.append("summary %.1fx the recorded length" % (len(content) / rec))
-    return ("WARN", "; ".join(notes)) if notes else None
+        notes.append(make_note("compaction_long", "summary %.1fx the recorded length" % (len(content) / rec)))
+    return ("WARN", notes) if notes else None
 
 
 def _report_spec(case, checks):
@@ -312,7 +456,7 @@ def normalize_path(path):
 
 
 def _path_notes(tools, name, args):
-    """WARN reasons for the path argument of a read/write/edit call (tools whose schema has a "path" property): a
+    """WARN notes for the path argument of a read/write/edit call (tools whose schema has a "path" property): a
     directory given to write/edit, or glob characters. omp's "path:58-60" line-range suffix on read is fine."""
     props = (tools.get(name) or {}).get("properties")
     if name not in ("read", "write", "edit") or not isinstance(props, dict) or "path" not in props:
@@ -321,14 +465,14 @@ def _path_notes(tools, name, args):
     if not isinstance(path, str):
         return []
     if name != "read" and path.endswith("/"):
-        return ["%s to a directory" % name]
+        return [make_note("path_dir", "%s to a directory" % name)]
     if _GLOB_RE.search(path):
-        return ["glob in path (%s)" % name]
+        return [make_note("path_glob", "glob in path (%s)" % name)]
     return []
 
 
 def _write_notes(name, args):
-    """WARN reason when the content of a write is plainly wrong for the file's extension (.json, .py, XML files)."""
+    """WARN note when the content of a write is plainly wrong for the file's extension (.json, .py, XML files)."""
     path, content = args.get("path"), args.get("content")
     if name != "write" or not isinstance(path, str) or not isinstance(content, str):
         return []
@@ -338,17 +482,17 @@ def _write_notes(name, args):
         try:
             json.loads(content)
         except ValueError:
-            return ["write %s: not JSON" % base]
+            return [make_note("write_syntax", "write %s: not JSON" % base)]
     elif ext == ".py":
         try:
             ast.parse(content)
         except SyntaxError as e:
-            return ["write %s: SyntaxError line %s" % (base, e.lineno)]
+            return [make_note("write_syntax", "write %s: SyntaxError line %s" % (base, e.lineno))]
         except ValueError:
-            return ["write %s: not Python" % base]
+            return [make_note("write_syntax", "write %s: not Python" % base)]
     elif ext in _XML_EXT:
         if not content.lstrip("\ufeff \t\r\n").startswith("<"):
-            return ["write %s: not XML" % base]
+            return [make_note("write_syntax", "write %s: not XML" % base)]
     return []
 
 
@@ -381,7 +525,8 @@ def schema_tool_names(entry):
 
 
 def grade(case, metrics):
-    """(verdict, reason) of a finished replay request. Sets metrics["tool_names"] and metrics["matches_recorded"].
+    """(verdict, reason) of a finished replay request. Sets metrics["tool_names"], metrics["matches_recorded"],
+    metrics["in_line"], and metrics["notes"] (list of {"code", "text"} dicts for FAIL/WARN; [] on PASS).
 
     FAIL (clearly broken): cut at the token cap (finish_reason "length"), empty answer, tool-call arguments that are
     not a JSON object, a tool name outside the request's schemas, tool-call markup written as text, the same call 3+
@@ -394,6 +539,11 @@ def grade(case, metrics):
     compares with the recording. The fixture's sidecar (``case["fixture"]["checks"]``) holds the expectations that
     belong to one conversation (headings, report parts); the judge suite's final request is graded on its verdict.
     """
+    def finish(verdict, note_list, reason=None):
+        deduped = dedupe_notes(note_list)
+        metrics["notes"] = deduped
+        return verdict, (notes_text(deduped) if reason is None else reason)
+
     entry = case["entry"]
     calls = calls_from(metrics)
     names = [(c.get("function") or {}).get("name", "") for c in calls]
@@ -406,42 +556,43 @@ def grade(case, metrics):
     accepted = (checks.get("accepted") or {}).get(entry_key(entry))
     metrics["in_line"] = (category == "look" or category in accepted) if accepted is not None else None
     if metrics.get("error"):
-        return "FAIL", str(metrics["error"])
+        return finish("FAIL", [make_note("error", str(metrics["error"]))])
     if metrics.get("finish_reason") == "length":
         cap = (metrics.get("usage") or {}).get("completion_tokens") or metrics.get("tokens") \
             or entry["params"].get("max_completion_tokens")
         what = "a tool call" if calls else "text" if content.strip() else "thinking"
-        return "FAIL", "cut at %s tokens (%s)" % (cap, what)
+        return finish("FAIL", [make_note("length", "cut at %s tokens (%s)" % (cap, what))])
     if not content.strip() and not calls:
         extra = ", only reasoning" if (metrics.get("reasoning_chars") or 0) > 0 else ""
-        return "FAIL", "Empty response (no content and no tool calls%s)" % extra
+        return finish("FAIL", [make_note("empty", "Empty response (no content and no tool calls%s)" % extra)])
     allowed = set(schema_tool_names(entry))
     parsed = []
     for c in calls:
         name, args, problem = _call_args(c)
         if problem:
-            return "FAIL", problem
+            return finish("FAIL", [make_note("bad_json", problem)])
         if name not in allowed:
-            return "FAIL", "tool %r is not in the request's tool schemas" % name
+            return finish("FAIL", [make_note("unknown_tool", "tool %r is not in the request's tool schemas" % name)])
         parsed.append((name, args))
     if not calls and _MARKUP_RE.search(content):
-        return "FAIL", "tool call written as text"
+        return finish("FAIL", [make_note("markup_text", "tool call written as text")])
     seen = collections.Counter((n, json.dumps(a, sort_keys=True)) for n, a in parsed)
     (top_key, top_n), = seen.most_common(1) if seen else [(("", ""), 0)]
     if top_n >= REPEAT_CALL_FAIL:
-        return "FAIL", "same call %s repeated %d times" % (top_key[0], top_n)
+        return finish("FAIL", [make_note("repeat_calls", "same call %s repeated %d times" % (top_key[0], top_n))])
     rep = _repetition(content)
     if rep:
-        return "FAIL", rep
+        return finish("FAIL", [make_note("repeat_text", rep)])
     if case["kind"] == "compaction":
         if calls:
-            return "FAIL", "tool calls in a compaction: %s" % ",".join(names)
-        return _grade_compaction(case, content, checks) or ("PASS", "")
+            return finish("FAIL", [make_note("compaction_calls", "tool calls in a compaction: %s" % ",".join(names))])
+        comp = _grade_compaction(case, content, checks)
+        return finish(*comp) if comp else finish("PASS", [], "")
     expect = (case["fixture"].get("judge") or {}).get("expect")
     if entry.get("judge_final") and expect and not calls:
         # the judge's final request: the verdict is graded, not just the (empty) tool list
         ok, why = judge_verdict_check(expect, content)
-        return ("PASS", "") if ok else ("FAIL", why)
+        return finish("PASS", [], "") if ok else finish("FAIL", [make_note("judge_verdict", why)])
 
     notes = []
     tools = {(t.get("function") or {}).get("name"): (t.get("function") or {}).get("parameters")
@@ -455,36 +606,40 @@ def grade(case, metrics):
             leaked.append(name)
         schema, rest, bad = _strip_intent(tools.get(name), args, checks)
         if bad:
-            intent.append(bad)
+            intent.append(make_note("intent_long", bad))
         problems += ["%s %s" % (name, p) for p in schema_problems(schema, rest)]
     notes += intent[:1]
-    notes += ["markup: tool-call markup leaked into %s arguments (parser)" % n for n in leaked]
+    notes += [make_note("markup_args", "markup: tool-call markup leaked into %s arguments (parser)" % n)
+              for n in leaked]
     for name, args in parsed:
         notes += _path_notes(tools, name, args) + _write_notes(name, args)
     if problems:
-        notes.append("schema: " + "; ".join(problems[:MAX_SCHEMA_NOTES])
-                     + (" (+%d more)" % (len(problems) - MAX_SCHEMA_NOTES) if len(problems) > MAX_SCHEMA_NOTES else ""))
+        tail = " (+%d more)" % (len(problems) - MAX_SCHEMA_NOTES) if len(problems) > MAX_SCHEMA_NOTES else ""
+        notes.append(make_note("schema", "schema: " + "; ".join(problems[:MAX_SCHEMA_NOTES]) + tail))
     if top_n == 2:
-        notes.append("same call twice: %s" % top_key[0])
+        notes.append(make_note("call_twice", "same call twice: %s" % top_key[0]))
     spec = _report_spec(case, checks) if case["stream"] != "main" else None
     if not calls:
         if recorded and accepted is not None and TEXT_ONLY in accepted:
             pass   # a reference model also answered in text here
         elif recorded:
             if spec is not None and re.search(spec.get("detect") or "$^", content):
-                notes.append("reported early (recorded %s)" % _tools_phrase(recorded))
+                notes.append(make_note("reported_early", "reported early (recorded %s)" % _tools_phrase(recorded)))
             elif case["stream"] == "main":
-                notes.append("stopped: text where the agent continued (recorded %s)" % _tools_phrase(recorded))
+                notes.append(make_note(
+                    "stopped", "stopped: text where the agent continued (recorded %s)" % _tools_phrase(recorded)))
             else:
-                notes.append("text where the recording called %s" % _tools_phrase(recorded))
+                notes.append(make_note("text_for_call", "text where the recording called %s" % _tools_phrase(recorded)))
         elif spec is not None:
             missing = _report_missing(spec, content)
             if missing:
-                notes.append("final report lacks: %s" % ", ".join(missing))
+                notes.append(make_note("report_parts", "final report lacks: %s" % ", ".join(missing)))
     if metrics["in_line"] is False and not (recorded and not calls):
-        notes.append("off pattern: %s (reference models: %s)" % (category, "/".join(accepted)))
+        notes.append(make_note(
+            "off_pattern", "off pattern: %s (reference models: %s)" % (category, "/".join(accepted))))
     if notes:
-        return "WARN", "; ".join(dict.fromkeys(notes))
+        return finish("WARN", notes)
     if metrics["matches_recorded"]:
-        return "PASS", "same as recorded: %s" % _tools_phrase(sorted(names))
-    return "PASS", "%s (recorded %s)" % ("other tools: " + ",".join(names) if names else "text", _tools_phrase(recorded))
+        return finish("PASS", [], "same as recorded: %s" % _tools_phrase(sorted(names)))
+    summary = "other tools: " + ",".join(names) if names else "text"
+    return finish("PASS", [], "%s (recorded %s)" % (summary, _tools_phrase(recorded)))

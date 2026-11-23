@@ -48,8 +48,7 @@ def broken(m):
         return True
     if m.get("eval_result") != "WARN":
         return False
-    notes = [n.strip() for n in (m.get("fail_reason") or "").split(";") if n.strip()]
-    return any(not n.startswith("off pattern") for n in notes)
+    return any(n.get("code") != "off_pattern" for n in grading.result_notes(m))
 
 
 def read_header(path):

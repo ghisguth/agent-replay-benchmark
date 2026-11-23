@@ -418,6 +418,16 @@ class BuildChecks(unittest.TestCase):
         b = build_checks.broken
         self.assertFalse(b({"eval_result": "PASS"}))
         self.assertFalse(b({"eval_result": "WARN", "fail_reason": "off pattern: change (reference models: look)"}))
+        self.assertFalse(b({"eval_result": "WARN",
+                            "notes": [grading.make_note("off_pattern", "off pattern: change")]}))
+        self.assertTrue(b({"eval_result": "WARN",
+                           "notes": [grading.make_note("stopped", "stopped: text where the agent continued")]}))
+        self.assertTrue(b({"eval_result": "WARN",
+                           "fail_reason": "stopped: text where the agent continued (recorded bash)"}))
+        self.assertTrue(b({"eval_result": "WARN",
+                           "notes": [grading.make_note("reported_early", "reported early (recorded bash)")]}))
+        self.assertTrue(b({"eval_result": "WARN",
+                           "notes": [grading.make_note("text_for_call", "text where the recording called bash")]}))
         self.assertTrue(b({"eval_result": "FAIL", "fail_reason": "cut at 32768 tokens (text)"}))
         self.assertTrue(b({"eval_result": "WARN", "fail_reason": "schema: edit missing required 'new_string'"}))
         self.assertTrue(b({"eval_result": "WARN",
@@ -578,6 +588,119 @@ class EntryKeysAndShaTests(unittest.TestCase):
                 rc2 = build_checks.main(["--fixture", fx_path, "--checks", checks_path])
             self.assertEqual(rc2, 0)
             self.assertIn("accepted steps for 2 turns (compactions excluded) from 2 reference runs of 2 models, a step needs 2 models", out2.getvalue())
+
+
+class NoteCodes(unittest.TestCase):
+    """Structured note codes: every grade() code is produced, matches fail_reason, and roundtrips via fallback."""
+
+    def test_every_grade_code_is_produced_and_matches_fail_reason(self):
+        comp_case = make_case("main/c0", "compaction", (), content=BODY)
+        judge_e = entry("main/e0", "turn", [])
+        judge_e["judge_final"] = True
+        judge_case = replay.make_case(
+            {"turns": [judge_e], "messages": [{}], "judge": {"expect": {"status": "ACCEPT", "fdcIds": [42]}}},
+            1, judge_e)
+        intent_case = make_case(checks=INTENT)
+        sub_case = make_case("Fals1", "turn", ("bash",))
+        report_case = make_case("Fals1", "turn", (), content=REPORT)
+        pattern_case = make_case(checks=dict(INTENT, accepted={"main/0/turn/1": ["look"]}))
+        write_case = make_case(recorded=("write",))
+        leak = call("bash", None, raw=json.dumps({
+            "command": "ls", "i": "look", "k\n</parameter": "<parameter=i>x"}))
+
+        cases = [
+            # the FAIL codes: twelve
+            ("error", make_case(), "", None, {"error": "timeout"}),
+            ("length", make_case(), "partial", None, {"finish_reason": "length", "usage": {"completion_tokens": 100}}),
+            ("empty", make_case(), "  ", None, {}),
+            ("bad_json", make_case(), "", [call("bash", raw="{bad")], {}),
+            ("unknown_tool", make_case(), "", [call("nope", {})], {}),
+            ("markup_text", make_case(), "<tool_call>{}</tool_call>", None, {}),
+            ("repeat_calls", make_case(), "", [bash(), bash(), bash()], {}),
+            ("repeat_text", make_case(), "All work and no play makes Jack a dull boy. " * 200, None, {}),
+            ("compaction_calls", comp_case, BODY, [bash()], {}),
+            ("compaction_short", comp_case, "short", None, {}),
+            ("compaction_headings", comp_case, summary(HEADINGS[:3]), None, {}),
+            ("judge_verdict", judge_case, "STATUS: ACCEPT\nID: 99\nDESCRIPTION: x", None, {}),
+            # the WARN codes: fifteen
+            ("intent_long", intent_case, "", [call("bash", {"command": "ls", "i": "x" * 201})], {}),
+            ("markup_args", make_case(), "", [leak], {}),
+            ("path_dir", write_case, "", [call("write", {"path": "dir/", "content": "x"})], {}),
+            ("path_glob", write_case, "", [call("read", {"path": "a/*.py"})], {}),
+            ("write_syntax", write_case, "", [call("write", {"path": "a.json", "content": "{bad"})], {}),
+            ("schema", make_case(), "", [call("bash", {"command": "ls"})], {}),
+            ("call_twice", make_case(), "", [bash(), bash()], {}),
+            ("reported_early", sub_case, REPORT, None, {}),
+            ("stopped", make_case(), "I am done.", None, {}),
+            ("text_for_call", sub_case, "Looking at it.", None, {}),
+            ("report_parts", report_case, "Everything is fine.", None, {}),
+            ("off_pattern", pattern_case, "", [call("edit", {})], {}),
+            ("compaction_heading", comp_case, summary(HEADINGS[:4] + HEADINGS[5:]), None, {}),
+            ("compaction_preamble", comp_case, "Preamble:\n" + BODY, None, {}),
+            ("compaction_long", comp_case, summary(HEADINGS * 4), None, {}),
+        ]
+        seen = set()
+        for expected_code, c, content, calls, extra in cases:
+            (v, r), m = grade(c, content, calls, **extra)
+            self.assertIn(expected_code, grading.CODES)
+            self.assertEqual(v, grading.CODES[expected_code].verdict, expected_code)
+            self.assertEqual(r, grading.notes_text(m["notes"]), expected_code)
+            self.assertEqual([n["code"] for n in m["notes"]], [expected_code])
+            seen.add(expected_code)
+            # Fallback produces the exact same notes from (v, r)
+            fb = grading.notes_from_reason(v, r)
+            self.assertEqual(fb, m["notes"], expected_code)
+
+        # Every replay code in CODES was covered; PASS carries no notes
+        replay_codes = {k for k in grading.CODES if k not in ("ref_diff", "validator")}
+        self.assertEqual(seen, replay_codes)
+        (v, _), m = grade(make_case(), "", [bash()])
+        self.assertEqual((v, m["notes"]), ("PASS", []))
+
+    def test_compares_with_recording_property(self):
+        recording_codes = {k for k, spec in grading.CODES.items() if spec.compares_with_recording}
+        self.assertEqual(recording_codes, {"off_pattern", "stopped", "text_for_call", "reported_early"})
+
+    def test_verdict_invariant_across_all_codes_except_validator(self):
+        self.assertEqual(grading.CODES["validator"].verdict, "FAIL/WARN")
+        for code, spec in grading.CODES.items():
+            if code != "validator":
+                self.assertIn(spec.verdict, ("FAIL", "WARN"), code)
+
+        def strongest(notes):
+            verdicts = {grading.CODES[n["code"]].verdict for n in notes}
+            return "FAIL" if "FAIL" in verdicts else "WARN" if "WARN" in verdicts else "PASS"
+
+        # Mixed WARN + FAIL or multiple WARNs preserve strongest-verdict invariant
+        comp_case = make_case("main/c0", "compaction", (), content=BODY)
+        (v_warn, _), m_warn = grade(comp_case, "Preamble:\n" + summary(HEADINGS[1:]))
+        self.assertEqual(v_warn, "WARN")
+        self.assertEqual(v_warn, strongest(m_warn["notes"]))
+
+        sample = os.path.join(
+            ROOT, "fixtures", "samples",
+            "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-flint-GGUF-UD-Q4_K_XL_coding-full_t0.6_20261108-161737.jsonl")
+        for b in state.read_blocks(sample):
+            for cid, m in b["results"].items():
+                v = m.get("eval_result")
+                if v != "SKIP":
+                    self.assertEqual(v, strongest(m["notes"]), cid)
+
+    def test_fallback_matches_fresh_grading_on_shipped_sample(self):
+        sample = os.path.join(
+            ROOT, "fixtures", "samples",
+            "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-flint-GGUF-UD-Q4_K_XL_coding-full_t0.6_20261108-161737.jsonl")
+        blocks = state.read_blocks(sample)
+        checked = 0
+        for b in blocks:
+            for cid, m in b["results"].items():
+                v = m.get("eval_result")
+                if v in ("WARN", "FAIL"):
+                    checked += 1
+                    fresh_codes = [n["code"] for n in m["notes"]]
+                    fb_notes = grading.notes_from_reason(v, m.get("fail_reason"), error=m.get("error"))
+                    self.assertEqual([n["code"] for n in fb_notes], fresh_codes, f"{cid}: {m.get('fail_reason')}")
+        self.assertGreater(checked, 0)
 
 
 if __name__ == "__main__":

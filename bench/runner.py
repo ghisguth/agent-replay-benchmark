@@ -82,8 +82,8 @@ def note_finished(tc, metrics, hist):
 
 def _skip_metrics(tc, reason):
     """Build a SKIP result placeholder (no query issued, excluded from scoring)."""
-    m = {"id": tc["id"], "eval_result": "SKIP", "fail_reason": reason, "text": "", "prompt_tokens": 0, "cached_tokens": None,
-         **NO_METRICS}
+    m = {"id": tc["id"], "eval_result": "SKIP", "fail_reason": reason, "notes": [], "text": "", "prompt_tokens": 0,
+         "cached_tokens": None, **NO_METRICS}
     m.update(_replay_fields(tc))
     return m
 
@@ -233,11 +233,12 @@ def _case_state_path(path, model, taken):
 def _grade(tc, metrics):
     """Give a finished request its verdict (a failed one keeps its error as the reason) and flag a server pause."""
     if "error" in metrics:
-        metrics.update(NO_METRICS, eval_result="FAIL", fail_reason=metrics["error"])
+        metrics.update(NO_METRICS, eval_result="FAIL", fail_reason=metrics["error"],
+                       notes=[grading.make_note("error", str(metrics["error"]))])
     elif tc.get("fixture") is not None:
         metrics["eval_result"], metrics["fail_reason"] = grading.grade(tc, metrics)
     else:
-        metrics["eval_result"], metrics["fail_reason"] = smoke.evaluate_response(tc, metrics["text"])
+        smoke.grade_into(tc, metrics, metrics["text"])
     paused = perf.server_paused_ms(metrics)  # the server froze mid-request: flagged, not a verdict
     if paused is not None:
         metrics["server_paused_ms"] = round(paused)

@@ -48,6 +48,7 @@ class CaseSelectionTest(unittest.TestCase):
                    "TC01_GIT_COMMIT": {"text": "", "eval_result": "FAIL", "fail_reason": "server", "error": "timeout"}}
         smoke.regrade(results)
         self.assertEqual((results["TC02_INTENT_ROUTING"]["eval_result"], results["TC02_INTENT_ROUTING"]["fail_reason"]), live)
+        self.assertEqual(results["TC02_INTENT_ROUTING"]["notes"], [{"code": "validator", "text": live[1]}])
         self.assertEqual(results["TC01_GIT_COMMIT"]["fail_reason"], "server")  # errors keep their verdict
 
 

@@ -178,6 +178,27 @@ class Judge(unittest.TestCase):
         out = self.j(a, dict(a, eval_result="PASS"), "step")
         self.assertEqual((out["eval_result"], out["fail_reason"]), ("WARN", "schema: read missing required 'path'"))
 
+    def test_kept_notes_keeps_schema_with_semicolon_and_drops_off_pattern(self):
+        schema_note = {"code": "schema", "text": "schema: bash a; bash b"}
+        off_note = {"code": "off_pattern", "text": "off pattern: look (reference models: change)"}
+        m = res([call("read", path="a")], verdict="WARN", reason=schema_note["text"] + "; " + off_note["text"])
+        m["notes"] = [schema_note, off_note]
+        self.assertEqual(ref._kept_notes(m), [schema_note])
+        out = self.j(m, dict(m, eval_result="PASS"), "step")
+        self.assertEqual((out["eval_result"], out["fail_reason"], out["notes"]),
+                         ("WARN", "schema: bash a; bash b", [schema_note]))
+        # Same when notes must be derived from fail_reason without stored notes
+        m_old = res([call("read", path="a")], verdict="WARN", reason=schema_note["text"] + "; " + off_note["text"])
+        self.assertEqual(ref._kept_notes(m_old), [schema_note])
+
+    def test_judge_attaches_ref_diff_note_and_clears_notes_on_pass(self):
+        a = res([call("bash", command="ls")])
+        b = res([call("bash", command="pwd")])
+        warn = self.j(a, b, "calls")
+        self.assertEqual(warn["notes"], [{"code": "ref_diff", "text": "call 1 bash: command differs"}])
+        ok = self.j(a, dict(a), "calls")
+        self.assertEqual(ok["notes"], [])
+
     def test_a_fail_stays_a_fail(self):
         a = res(verdict="FAIL", reason="Empty response")
         out = self.j(a, res([call("bash", command="ls")]))
@@ -227,6 +248,17 @@ class Stats(unittest.TestCase):
         st = ref.stats([ref.judge(r, r, "exact") for r in rs])
         self.assertEqual([st[k] for k in ("step", "tools", "calls", "text", "sim", "tokens")], [100.0, 100.0, 100.0, 100.0, 1.0, 1.0])
         self.assertEqual((st["broken"], st["loops"]), (0, 0))
+
+    def test_loops_counted_by_note_code_not_substring(self):
+        loop_call = dict(res(verdict="FAIL", reason="looped"), notes=[{"code": "repeat_calls", "text": "looped"}])
+        loop_text = dict(res(verdict="FAIL", reason="looped"), notes=[{"code": "repeat_text", "text": "looped"}])
+        # A non-loop FAIL whose reason happens to contain "repeat" is not counted as a loop
+        other = dict(res(verdict="FAIL", reason="repeat mention in error"),
+                     notes=[{"code": "error", "text": "repeat mention in error"}])
+        r = res([call("bash", command="ls")])
+        judged = [ref.judge(x, r, "calls", "REF") for x in (loop_call, loop_text, other)]
+        st = ref.stats(judged)
+        self.assertEqual((st["broken"], st["loops"]), (3, 2))
 
 
 class Programs(unittest.TestCase):

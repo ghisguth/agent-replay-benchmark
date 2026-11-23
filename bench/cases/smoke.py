@@ -6,6 +6,7 @@ import json
 import re
 
 from ..utils import safe_json, strip_code_fence, verdict
+from . import grading
 
 
 def validate_tc01_git_commit(text):
@@ -133,6 +134,13 @@ def evaluate_response(tc, text):
     return run_val(text)
 
 
+def grade_into(tc, metrics, text=None):
+    """Run evaluate_response and set eval_result, fail_reason, and structured notes on metrics."""
+    status, reason = evaluate_response(tc, (metrics.get("text") or "") if text is None else text)
+    metrics["eval_result"], metrics["fail_reason"] = status, reason
+    metrics["notes"] = [grading.make_note("validator", reason)] if status in ("FAIL", "WARN") and reason else []
+
+
 def regrade(results):
     """Grade the stored results of a smoke state again with evaluate_response, as the live run did (results of other
     cases, errors and SKIPs keep their verdicts). `results` {case id: metrics} is changed in place."""
@@ -140,4 +148,4 @@ def regrade(results):
     cases = {tc["id"]: tc for tc in SANITY_CASES}
     for cid, m in results.items():
         if cid in cases and not m.get("error") and m.get("eval_result") != "SKIP":
-            m["eval_result"], m["fail_reason"] = evaluate_response(cases[cid], m.get("text") or "")
+            grade_into(cases[cid], m)

@@ -100,6 +100,17 @@ gitignored `--names` file. The user decides what session content may be publishe
   written as text, repeated calls or text, a broken compaction.
 - WARN for schema problems, early stops, off-pattern first steps and invalid syntax in written files.
 - PASS otherwise. "Same tools as recorded" is information, not a verdict.
+- Every result carries `notes` (`[{"code": ..., "text": ...}]`; `[]` on PASS/SKIP), and `fail_reason` is joined from
+  them with `"; "`. Closed code table in `grading.CODES`:
+  - FAIL: `error`, `length`, `empty`, `bad_json`, `unknown_tool`, `markup_text`, `repeat_calls`, `repeat_text`,
+    `compaction_calls`, `compaction_short`, `compaction_headings`, `judge_verdict`.
+  - WARN: `intent_long`, `markup_args`, `path_dir`, `path_glob`, `write_syntax`, `schema`, `call_twice`,
+    `reported_early`*, `stopped`*, `text_for_call`*, `report_parts`, `off_pattern`*, `compaction_heading`,
+    `compaction_preamble`, `compaction_long`, `ref_diff` (`--reference`).
+  - FAIL/WARN: `validator` (smoke/sanity).
+  - Codes marked `*` have `compares_with_recording=True`; `reference._kept_notes` filters by this flag while
+    `build_checks.broken()` keeps only `off_pattern` WARNs usable (`code != "off_pattern"`). Legacy state files
+    without `notes` fall back via `grading.notes_from_reason()`.
 - The first action category (`look`, `wait`, `change`, `delegate`, `plan`, `<text>`) is accepted at a turn when the
   recording took it or at least two distinct reference models did. Several quants or runs of one model count once.
   Argument-level agreement is not built.

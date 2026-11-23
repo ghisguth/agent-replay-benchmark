@@ -141,7 +141,7 @@ TARGET = {"key": "h:1::m", "backend": "h:1", "name": "m", "url": "http://h:1/v1/
 def metrics(i, **kw):
     m = {"id": "C%02d" % i, "text": "hello", "content": "hello", "ttft_ms": 10, "total_ms": 20, "tokens": 5,
          "prompt_tokens": 100, "cached_tokens": 0, "native_ttft_ms": None, "native_prefill_tps": None,
-         "native_decode_tps": None, "eval_result": "PASS", "fail_reason": ""}
+         "native_decode_tps": None, "eval_result": "PASS", "fail_reason": "", "notes": []}
     m.update(kw)
     return m
 
@@ -554,6 +554,24 @@ class RegradeWarningTests(unittest.TestCase):
         self.assertIn("): showing stored verdicts; pass --fixture FILE to regrade\n", text)
         self.assertNotIn("changed since this run", text)
         self.assertEqual(blocks[0]["results"][self.cid]["eval_result"], "PASS")
+        self.assertEqual(blocks[0]["results"][self.cid]["notes"], [])
+
+    def test_missing_fixture_and_skip_error_get_fallback_notes(self):
+        p = self.write_jsonl([
+            self.header(name="missing.json.gz", sha="abc"),
+            {"type": "result", "id": self.cid, "eval_result": "WARN",
+             "fail_reason": "schema: bash unknown key 'x' (omp drops it); "
+                            "off pattern: look (reference models: change)"},
+            {"type": "result", "id": "R002_S1_t000", "eval_result": "SKIP", "fail_reason": "prompt too big"},
+            {"type": "result", "id": "R003_S1_t001", "eval_result": "FAIL", "error": "timeout",
+             "fail_reason": "timeout"},
+        ])
+        with contextlib.redirect_stderr(io.StringIO()):
+            blocks = state.read_blocks(p)
+        res = blocks[0]["results"]
+        self.assertEqual([n["code"] for n in res[self.cid]["notes"]], ["schema", "off_pattern"])
+        self.assertEqual(res["R002_S1_t000"]["notes"], [])
+        self.assertEqual(res["R003_S1_t001"]["notes"], [{"code": "error", "text": "timeout"}])
 
     def test_grade_raises_warns_with_count_and_keeps_stored_verdicts(self):
         self.copy_fixture_here()
