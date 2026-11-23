@@ -10,7 +10,9 @@ import re
 import zlib
 
 from ..utils import CHARS_PER_TOKEN
+from . import context_checks
 from .judge import judge_verdict_check
+from .tools import HEREDOC, QUOTED, REDIRECT, SEGMENTS, unquote
 
 # Compaction summaries: at least this many tokens (chars / CHARS_PER_TOKEN) and at most this multiple of the recorded one.
 COMPACTION_MIN_TOKENS = 300
@@ -58,6 +60,11 @@ CODES = {
     "compaction_heading":  CodeSpec("WARN", False, "Compaction summary lacks a required heading"),
     "compaction_preamble": CodeSpec("WARN", False, "Compaction summary has preamble text before the first heading"),
     "compaction_long":     CodeSpec("WARN", False, "Compaction summary exceeds 3x the recorded length"),
+    # Reference-free context checks
+    "edit_no_match":       CodeSpec("WARN", False, "Edit old_string does not appear in any seen text of the file"),
+    "edit_unseen_file":    CodeSpec("WARN", False, "Edit targets a file never read or written in the session"),
+    "path_unknown":        CodeSpec("WARN", False, "Read, edit, or grep path does not appear in session history"),
+    "edit_noop":           CodeSpec("WARN", False, "Edit old_string is identical to new_string"),
     # Reference view and non-replay validators
     "ref_diff":            CodeSpec("WARN", False, "Answer differs from the --reference run"),
     "validator":           CodeSpec("FAIL/WARN", False, "Smoke or sanity validator failed (or recovered as WARN)"),
@@ -125,6 +132,10 @@ _WARN_PREFIXES = (
     (re.compile(r"^compaction lacks heading "), "compaction_heading"),
     (re.compile(r"^text before '## "), "compaction_preamble"),
     (re.compile(r"^summary \d+(?:\.\d+)?x the recorded length$"), "compaction_long"),
+    (re.compile(r"^edit old_string not found in seen text: "), "edit_no_match"),
+    (re.compile(r"^edit target not read or written in history: "), "edit_unseen_file"),
+    (re.compile(r"^path not seen in history: "), "path_unknown"),
+    (re.compile(r"^edit is a no-op \(old_string == new_string\): "), "edit_noop"),
     (re.compile(r"^Recovered from MarkDown Fence"), "validator"),
 )
 
@@ -333,19 +344,9 @@ _CHANGE_TOOLS = {"write", "edit"}
 _CATEGORY_OF = {"wait": "wait", "task": "delegate", "todo": "plan"}
 
 
-_HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^[ \t]*\2[ \t]*$", re.S | re.M)
-_QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\\\]|\\\\.)*\"")
-_SEGMENTS = re.compile(r"&&|\|\||[;|(\n]")
-_REDIRECT = re.compile(r"(?<![\d&>])>>?(?!&)\s*(\S+)")
 _PATH_TOOLS = {"mkdir", "touch", "rm", "mv", "cp", "tee"}
 _GIT_MUTATING = {"add", "commit", "rm", "mv", "checkout", "reset", "apply", "stash", "restore", "switch",
                  "cherry-pick", "revert"}
-
-
-def _unquote(m):
-    """A quoted string without spaces or shell syntax loses its quotes (a path); any other becomes `Q`."""
-    inner = m.group(0)[1:-1]
-    return "Q" if re.search(r"[\s;&|<>()]", inner) else inner
 
 
 def _scratch(path, in_tmp=False):
@@ -360,10 +361,10 @@ def bash_changes_files(command):
     Counts: `dotnet new|add|sln add`, `git add|commit|...`, `sed|perl -i`, mkdir/touch/rm/mv/cp/tee unless every path
     argument is under /tmp, and `cat|printf|echo ... > FILE` (hand-made content) to a non-/tmp file. Output captured
     from other commands (`dotnet run > out.tsv`) is inspection, so it stays False."""
-    cmd = _HEREDOC.sub(r"\3", command)
-    cmd = _QUOTED.sub(_unquote, cmd)
+    cmd = HEREDOC.sub(r"\3", command)
+    cmd = QUOTED.sub(unquote, cmd)
     in_tmp = False   # the last `cd` went under /tmp
-    for seg in _SEGMENTS.split(cmd):
+    for seg in SEGMENTS.split(cmd):
         words = seg.split()
         if not words:
             continue
@@ -386,7 +387,7 @@ def bash_changes_files(command):
             if not (paths and all(_scratch(x, in_tmp) for x in paths)):
                 return True
         if w in ("cat", "printf", "echo"):
-            if any(not _scratch(t, in_tmp) for t in _REDIRECT.findall(seg)):
+            if any(not _scratch(t, in_tmp) for t in REDIRECT.findall(seg)):
                 return True
     return False
 
@@ -548,6 +549,7 @@ def grade(case, metrics):
     calls = calls_from(metrics)
     names = [(c.get("function") or {}).get("name", "") for c in calls]
     recorded = case["recorded_tools"]
+    metrics.pop("context", None)
     metrics["tool_names"] = names
     metrics["matches_recorded"] = sorted(names) == sorted(recorded)
     content = _content(metrics)
@@ -613,6 +615,10 @@ def grade(case, metrics):
               for n in leaked]
     for name, args in parsed:
         notes += _path_notes(tools, name, args) + _write_notes(name, args)
+    ctx_counts, ctx_findings = context_checks.check_case(case, parsed)
+    if ctx_counts.get("checked"):
+        metrics["context"] = ctx_counts
+    notes += [make_note(code, text) for code, text in ctx_findings]
     if problems:
         tail = " (+%d more)" % (len(problems) - MAX_SCHEMA_NOTES) if len(problems) > MAX_SCHEMA_NOTES else ""
         notes.append(make_note("schema", "schema: " + "; ".join(problems[:MAX_SCHEMA_NOTES]) + tail))

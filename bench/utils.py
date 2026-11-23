@@ -83,3 +83,13 @@ def version_string():
         except (OSError, subprocess.SubprocessError):
             pass
     return version
+
+
+def message_text(msg):
+    """The text of a chat message whose content is a string or a list of parts."""
+    c = (msg or {}).get("content")
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return "\n".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+    return ""

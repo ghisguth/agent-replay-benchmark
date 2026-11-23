@@ -605,6 +605,13 @@ class NoteCodes(unittest.TestCase):
         report_case = make_case("Fals1", "turn", (), content=REPORT)
         pattern_case = make_case(checks=dict(INTENT, accepted={"main/0/turn/1": ["look"]}))
         write_case = make_case(recorded=("write",))
+        ctx_pool = [
+            {"role": "user", "content": "See c.cs"},
+            {"role": "assistant", "content": "", "tool_calls": [call("read", {"path": "a.cs"})]},
+            {"role": "tool", "tool_call_id": "c_read", "content": "int x = 1;"},
+        ]
+        ctx_entry = dict(entry("main/e0", "turn", [call("edit")], ""), messages=[0, 1, 2])
+        ctx_case = replay.make_case({"turns": [ctx_entry], "messages": ctx_pool, "checks": {}}, 1, ctx_entry)
         leak = call("bash", None, raw=json.dumps({
             "command": "ls", "i": "look", "k\n</parameter": "<parameter=i>x"}))
 
@@ -638,6 +645,12 @@ class NoteCodes(unittest.TestCase):
             ("compaction_heading", comp_case, summary(HEADINGS[:4] + HEADINGS[5:]), None, {}),
             ("compaction_preamble", comp_case, "Preamble:\n" + BODY, None, {}),
             ("compaction_long", comp_case, summary(HEADINGS * 4), None, {}),
+            ("edit_no_match", ctx_case, "",
+             [call("edit", {"path": "a.cs", "old_string": "missing", "new_string": "y"})], {}),
+            ("edit_unseen_file", ctx_case, "",
+             [call("edit", {"path": "c.cs", "old_string": "x", "new_string": "y"})], {}),
+            ("edit_noop", ctx_case, "",
+             [call("edit", {"path": "a.cs", "old_string": "int x = 1;", "new_string": "int x = 1;"})], {}),
         ]
         seen = set()
         for expected_code, c, content, calls, extra in cases:
@@ -651,9 +664,15 @@ class NoteCodes(unittest.TestCase):
             fb = grading.notes_from_reason(v, r)
             self.assertEqual(fb, m["notes"], expected_code)
 
-        # Every replay code in CODES was covered; PASS carries no notes
-        replay_codes = {k for k in grading.CODES if k not in ("ref_diff", "validator")}
+        # Every emitted replay code in CODES was covered; path_unknown is count-only (no note) with fallback
+        # support; PASS carries no notes
+        replay_codes = {k for k in grading.CODES if k not in ("ref_diff", "validator", "path_unknown")}
         self.assertEqual(seen, replay_codes)
+        self.assertIn("path_unknown", grading.CODES)
+        self.assertEqual(
+            grading.notes_from_reason("WARN", "path not seen in history: missing.cs"),
+            [grading.make_note("path_unknown", "path not seen in history: missing.cs")],
+        )
         (v, _), m = grade(make_case(), "", [bash()])
         self.assertEqual((v, m["notes"]), ("PASS", []))
 

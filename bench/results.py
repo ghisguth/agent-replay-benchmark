@@ -507,11 +507,12 @@ STREAM_GROUPS = ("main", "compaction", "subagent")
 
 BREAKDOWN_HEADER = [
     "Stream", "Band", "Cases", "PASS", "WARN", "FAIL", "SKIP",
-    "Same tools %", "In line N/M (%)", "Decode tok/s p50", "Prefill tok/s p50"
+    "Same tools %", "In line N/M (%)", "Ctx ok %", "Decode tok/s p50", "Prefill tok/s p50"
 ]
-BREAKDOWN_ALIGNS = ["l", "l", "r", "r", "r", "r", "r", "r", "r", "r", "r"]
+BREAKDOWN_ALIGNS = ["l", "l", "r", "r", "r", "r", "r", "r", "r", "r", "r", "r"]
 BREAKDOWN_SHRINK = (("Stream", 8),)
-BREAKDOWN_DROP = ("Δ", "ms/cycle", "Cycles/s", "Tok/cycle", "Prefill tok/s p50", "Decode tok/s p50", "In line N/M (%)", "SKIP", "Same tools %")
+BREAKDOWN_DROP = ("Δ", "ms/cycle", "Cycles/s", "Tok/cycle", "Ctx ok %", "Prefill tok/s p50", "Decode tok/s p50",
+                  "In line N/M (%)", "SKIP", "Same tools %")
 
 
 def speculation(r):
@@ -582,6 +583,10 @@ def breakdown_rows(results, base_results=None):
         pre_tps = sorted(r["native_prefill_tps"] for r in ran if r.get("native_prefill_tps") is not None)
         p50_dec = F.p50(dec_tps)
         p50_pre = F.p50(pre_tps)
+        ctx_ok = sum((r["context"].get("edit_ok") or 0) + (r["context"].get("path_ok") or 0)
+                     for r in ran if isinstance(r.get("context"), dict) and not r.get("error"))
+        ctx_tot = sum((r["context"].get("edits") or 0) + (r["context"].get("paths") or 0)
+                      for r in ran if isinstance(r.get("context"), dict) and not r.get("error"))
 
         row = [
             Cell(sg, "code"),
@@ -593,6 +598,7 @@ def breakdown_rows(results, base_results=None):
             Cell(F.num(counts["SKIP"]), "skip" if counts["SKIP"] else ""),
             Cell(F.pct(agr, ".0f") if agr is not None else F.DASH),
             Cell("%d/%d (%d%%)" % (con[0], con[1], round(con[2])) if con is not None else F.DASH),
+            Cell(F.pct(100.0 * ctx_ok / ctx_tot, ".0f") if ctx_tot else F.DASH),
             Cell(F.flt(p50_dec, ".1f") if p50_dec is not None else F.DASH, F.speed_style(p50_dec, F.DECODE_TPS)),
         ]
         if has_base:
@@ -634,11 +640,11 @@ def breakdown_table(results, base_results=None):
     has_spec = any(speculation(r) is not None for r in res_list)
     base_header = (
         ["Stream", "Band", "Cases", "PASS", "WARN", "FAIL", "SKIP",
-         "Same tools %", "In line N/M (%)", "Decode tok/s p50", "Δ", "Prefill tok/s p50", "Δ"]
+         "Same tools %", "In line N/M (%)", "Ctx ok %", "Decode tok/s p50", "Δ", "Prefill tok/s p50", "Δ"]
         if has_base else list(BREAKDOWN_HEADER)
     )
     base_aligns = (
-        ["l", "l", "r", "r", "r", "r", "r", "r", "r", "r", "r", "r", "r"]
+        ["l", "l", "r", "r", "r", "r", "r", "r", "r", "r", "r", "r", "r", "r"]
         if has_base else list(BREAKDOWN_ALIGNS)
     )
     if has_spec:

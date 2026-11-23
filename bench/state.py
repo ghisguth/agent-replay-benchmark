@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 
 from . import device, paths, telemetry
 from . import results as R
-from .cases import grading
+from .cases import context_checks, grading
 from .utils import UserError
 
 SCHEMA = 1
@@ -584,6 +584,7 @@ def regrade(block, state_path=None):
             if first_error is None:
                 first_error = str(e).strip().replace("\n", " ") or type(e).__name__
     _fill_fallback_notes(results)
+    context_checks.attach_recorded(block, fixture, results)
     return failed_count, first_error, "ok", None
 
 
@@ -682,6 +683,8 @@ def load_state(state_path: str):
         t = _target(h["backend"], h["model"], url, h.get("n_ctx"), key, header=h)
         t["end"] = b["end"]
         t["state_path"] = state_path  # so the chat formats find the fixture the header names beside this file
+        if b.get("recorded_context"):
+            t["recorded_context"] = b["recorded_context"]
         ordered_keys.append(t)
         raw_results[key] = b["results"]
     return raw_results, ordered_keys

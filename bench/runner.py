@@ -16,7 +16,7 @@ from . import reference as reference_mod
 from . import results as R
 from . import state as state_mod
 from .baseline import check_baseline, load_baseline
-from .cases import get_warmup_case, grading, select_cases, smoke
+from .cases import context_checks, get_warmup_case, grading, select_cases, smoke
 from .cases import replay as replay_cases
 from .colors import Clr
 from .discovery import discover_and_report
@@ -417,6 +417,7 @@ def _run_target(ctx, tr):
         tr.started = True
         for shown in results.values():
             out.case_done(target, shown, False)
+    context_checks.attach_recorded(target, ctx.test_cases[0].get("fixture") if ctx.test_cases else None, results)
     finish_target(out, target, ctx.targets, ctx.raw_results, tr.base_run, tr.has_stats, ctx.mdcat)
     if tr.writer:  # a complete resumed file has no writer: it stays as it is
         tr.writer.write(state_mod.end_record(results))
@@ -544,6 +545,9 @@ def run_benchmark(mode, target_test_ids=None,
                         tr.writer.write(state_mod.end_record(ctx.raw_results[key], interrupted=interrupted))
                         tr.writer.close()
                     if tr.started:
+                        context_checks.attach_recorded(
+                            tr.target, ctx.test_cases[0].get("fixture") if ctx.test_cases else None,
+                            ctx.raw_results.get(key))
                         finish_target(out, tr.target, ctx.targets, ctx.raw_results, tr.base_run, tr.has_stats, mdcat,
                                       interrupted=interrupted)
                     else:  # nothing shown for it yet

@@ -136,6 +136,16 @@ Custom selection options apply to replay suites (`coding` and `judge`); `smoke` 
   - *Off-pattern*: `off pattern: change (reference models: look)` when the model attempts to write or edit files before reading or investigating (where all reference models investigated).
   - *Early finish / stopped*: The model generated text where the agent framework expected continued tool calls, or a subagent concluded prematurely.
   - *Syntactic validation*: A write to a `.json`, `.py`, or `.csproj` file that produces invalid syntax.
+  - *Reference-free context checks*: Checks each tool call against what the agent has seen in its prompt history (with
+    no reference model needed; post-compaction epochs inherit earlier epochs of the same stream):
+    - `edit_no_match`: `edit old_string not found in seen text` (after undoing read/edit/grep/bash rendering, with a
+      95% fuzzy line-window fallback matching omp's threshold; fuzzy matches are counted in
+      `metrics["context"]["edit_fuzzy"]`).
+    - `edit_unseen_file`: `edit target not read or written in history` (never read, written, or created in the session).
+    - `edit_noop`: `edit is a no-op (old_string == new_string)`.
+    - `path_unknown` *(count only, no `WARN` note)*: counted in `metrics["context"]`, the `Paths known %` Metrics row,
+      and `Ctx ok %` in By context; counts paths not seen in history (unverified paths), so a correct guess (such as a
+      file inferred from abbreviated `git --stat` output or repository naming conventions) can lower `Paths known %`.
 - **`FAIL`**: Fatal error or unusable generation:
   - Empty response or reasoning only with no completion.
   - Generation cut off by token limit (`finish_reason: length`).
@@ -192,9 +202,15 @@ Custom selection options apply to replay suites (`coding` and `judge`); `smoke` 
    - `Verdict`: `PASS`, `WARN`, `FAIL`, or `SKIP`.
    - `Reason / Preview`: Failure/warning details or a preview snippet of the generation.
 2. **Metrics Table**:
-   - Wall time, median (p50) and 90th percentile (p90) for TTFT and total latency, total prompt/output/cached tokens, cache hit rate, end-to-end client tok/s, server native decode and prefill speeds.
+   - Wall time, median (p50) and 90th percentile (p90) for TTFT and total latency, total prompt/output/cached tokens,
+     cache hit rate, end-to-end client tok/s, server native decode and prefill speeds, plus
+     `Edits that match seen text %` and `Paths known %` (`k/n`) with a footnote giving the recorded session's own rate
+     as the yardstick (for example `recorded: 97% (140/145)`). The paths row counts unverified paths (paths not seen
+     in history), and a correct guess can lower it without raising a `WARN`.
 3. **By Context Breakdown Table**:
-   - Aggregates cases in 32k token context bands (`0-32k`, `32-64k`, `64-96k`, etc.; k = 1024). Shows verdict counts, agreement rates, decode speeds, and prefill speeds across context depths.
+   - Aggregates cases in 32k token context bands (`0-32k`, `32-64k`, `64-96k`, etc.; k = 1024). Shows verdict counts,
+     agreement rates, context-check pass rate (`Ctx ok %`, shown when terminal width allows), decode speeds, and
+     prefill speeds across context depths.
 4. **Performance by Append Size Table**:
    - Breaks down prefill performance by the size of the newly appended (uncached) tokens: `< 1k`, `1-5k`, `>= 5k`.
 

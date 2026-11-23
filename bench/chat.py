@@ -20,6 +20,7 @@ import re
 import textwrap
 
 from . import glyphs
+from .cases.tools import arg_path, call_name
 from .colors import Clr
 from .fmt import (
     clip,
@@ -59,16 +60,6 @@ def recorded_text(text, width):
     """`(no call)`, or a one-line preview of the text the recorded answer had instead of a call."""
     text = " ".join(str(text or "").split())
     return 'text "%s"' % clip(text, max(10, width - 7)) if text else "(no call)"
-
-
-def message_text(msg):
-    """The text of a chat message whose content is a string or a list of parts."""
-    c = (msg or {}).get("content")
-    if isinstance(c, str):
-        return c
-    if isinstance(c, list):
-        return "\n".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
-    return ""
 
 
 _INLINE = re.compile(r"\*\*(.+?)\*\*|`([^`]+)`")
@@ -131,26 +122,7 @@ def box(width, rows, sections=(), title=None, footer=None, color=None):
 
 
 # ---------------------------------------------------------------------------
-# Tool calls
-# ---------------------------------------------------------------------------
-
-# Other agents' tool names (Qwen Code) mapped to the omp ones the renderers know.
-ALIASES = {"run_shell_command": "bash", "read_file": "read", "write_file": "write", "replace": "edit",
-           "todo_write": "todo", "grep_search": "grep", "list_directory": "glob", "web_fetch": "fetch",
-           "read_many_files": "read"}
-
-
-def call_name(call):
-    name = (call.get("function") or {}).get("name", "") or "?"
-    return ALIASES.get(name, name)
-
-
-def arg_path(args):
-    """The file or target of a call: path, file_path, absolute_path, skill or url."""
-    for k in ("path", "file_path", "absolute_path", "skill", "url"):
-        if args.get(k):
-            return str(args[k])
-    return ""
+# Tool calls (shared alias/path helpers live in bench.cases.tools)
 
 
 def call_args(call):

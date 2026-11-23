@@ -20,7 +20,12 @@ notes: layout, rules and the design decisions below. User documentation is `READ
   with `--state FILE` and compare with `--compare-state FILE` or `tools/replay_divergence.py`; both take a path or a
   name found in the states folder, `./states` (0.1.0 back-compat), `fixtures/refs/`, `fixtures/samples/`.
 - `replay-bench`: POSIX sh launcher (finds the checkout through symlinks and a Python 3.9+, `.venv` first); same as `python3 replay_bench.py`. `pip install -e .` installs the same entry point as `replay-bench`.
-- `bench/`: runner, transport, outputs, live line, display, telemetry, state (JSONL; a `route` line records an LM Studio /api/v0 to /v1 switch after the header), endpoint parsing, `backend.py` (server and model probes), `discovery.py`, `compare.py` (comparison against a baseline), `reference.py` (`--reference`: one answer against another run's answer, the agreement numbers), `report.py` (markdown & TUI tables), `perf.py` (context and append breakdown tables); `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `replay.py`, `grading.py`, `judge.py`).
+- `bench/`: runner, transport, outputs, live line, display, telemetry, state (JSONL; a `route` line records an LM
+  Studio /api/v0 to /v1 switch after the header), endpoint parsing, `backend.py` (server and model probes),
+  `discovery.py`, `compare.py` (comparison against a baseline), `reference.py` (`--reference`: one answer against
+  another run's answer, the agreement numbers), `report.py` (markdown & TUI tables), `perf.py` (context and append
+  breakdown tables); `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `replay.py`, `grading.py`,
+  `context_checks.py`, `tools.py`, `judge.py`).
 - `tools/`: maintainer tools.
   - Results: `triage_states.py` (incremental triage of states/), `add_ref.py` (scrubs and adds a reference run, or a sample with `--sample`), `build_checks.py` (rebuilds the expectation sidecar from the reference states; counts distinct models), `replay_divergence.py` (divergence matrix and split turns).
   - Checks: `check.py` with `ruff-strict.toml` (`make check`, `check-task`, `check-release`; see Agent workflow).
@@ -106,7 +111,8 @@ gitignored `--names` file. The user decides what session content may be publishe
     `compaction_calls`, `compaction_short`, `compaction_headings`, `judge_verdict`.
   - WARN: `intent_long`, `markup_args`, `path_dir`, `path_glob`, `write_syntax`, `schema`, `call_twice`,
     `reported_early`*, `stopped`*, `text_for_call`*, `report_parts`, `off_pattern`*, `compaction_heading`,
-    `compaction_preamble`, `compaction_long`, `ref_diff` (`--reference`).
+    `compaction_preamble`, `compaction_long`, `edit_no_match`, `edit_unseen_file`,
+    `path_unknown` (count only, no note), `edit_noop`, `ref_diff` (`--reference`).
   - FAIL/WARN: `validator` (smoke/sanity).
   - Codes marked `*` have `compares_with_recording=True`; `reference._kept_notes` filters by this flag while
     `build_checks.broken()` keeps only `off_pattern` WARNs usable (`code != "off_pattern"`). Legacy state files

@@ -15,7 +15,6 @@ from .chat import (
     call_args,
     call_name,
     describe_call,
-    message_text,
     recorded_text,
     render_call,
     render_prose,
@@ -26,6 +25,7 @@ from .chat import (
 )
 from .colors import Clr
 from .fmt import clip, hard_wrap, term_width, vlen
+from .utils import message_text
 
 USER_ROWS = chat.USER_ROWS
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)

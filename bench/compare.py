@@ -23,7 +23,7 @@ from .state import model_label, with_note
 
 
 def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=None, path=None, note=None, server=None,
-          preset=None, model_info=None):
+          preset=None, model_info=None, recorded_context=None):
     """One comparison row from a target's raw results dict ({case id: metrics}) or list of results; `note` is the run note,
     `server` the server's label (`Splash 1.6.0-m1`). The label is the model and its note; run_labels() makes labels of runs
     of one model differ by what differs."""
@@ -35,7 +35,8 @@ def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=N
     return {"label": label or with_note(m_lbl, note), "note": note, "backend": backend_label, "name": name,
             "server": server, "preset": preset, "model_info": model_info,
             "results": res_dict,
-            "suite": suite, "fixture_sha256": fixture_sha256, "path": path}
+            "suite": suite, "fixture_sha256": fixture_sha256, "path": path,
+            "recorded_context": recorded_context}
 
 
 def run_labels(entries):
@@ -72,7 +73,8 @@ def _entry_of_header(backend_label, name, results, h, **kw):
 
 def entries_from_run(ordered_targets, raw_results):
     """The entries of the models of one run, labelled so that runs of one model differ by what differs (run_labels)."""
-    return run_labels([_entry_of_header(t["backend"], t["name"], raw_results.get(t["key"], {}), t.get("header"))
+    return run_labels([_entry_of_header(t["backend"], t["name"], raw_results.get(t["key"], {}), t.get("header"),
+                                        recorded_context=t.get("recorded_context"))
                        for t in ordered_targets])
 
 
@@ -511,6 +513,63 @@ def _by_tool_rows(label, ref_key, this_results, base_results, t_groups, b_groups
     return rows
 
 
+def context_totals(results):
+    """Sum reference-free context-check counts across finished non-SKIP/non-error results."""
+    totals = {"checked": 0, "edits": 0, "edit_ok": 0, "edit_fuzzy": 0,
+              "edit_no_match": 0, "edit_unseen_file": 0, "edit_noop": 0,
+              "paths": 0, "path_ok": 0, "path_unknown": 0}
+    for r in results or ():
+        if r.get("eval_result") == "SKIP" or r.get("error"):
+            continue
+        ctx = r.get("context")
+        if not isinstance(ctx, dict):
+            continue
+        for k in totals:
+            totals[k] += ctx.get(k) or 0
+    return totals
+
+
+def context_rows(this_results, base_results=None):
+    """Metrics rows for reference-free context checks (`Edits that match seen text %`, `Paths known %`),
+    shown when any call was checked on either side."""
+    t = context_totals(this_results)
+    b = context_totals(base_results) if base_results is not None else None
+    rows = []
+    for label, ok_key, den_key in (("Edits that match seen text %", "edit_ok", "edits"),
+                                   ("Paths known %", "path_ok", "paths")):
+        tn = t[den_key]
+        bn = b[den_key] if b is not None else 0
+        if not tn and not bn:
+            continue
+        tk = t[ok_key]
+        tcell = _count_share_cell(tk, tn)
+        if b is not None:
+            bk = b[ok_key]
+            bcell = _count_share_cell(bk, bn)
+            if tn and bn:
+                dcell = Cell(F.signed_pt(100.0 * tk / tn, 100.0 * bk / bn), "dim")
+            else:
+                dcell = Cell(F.DASH, "dim")
+        else:
+            bcell, dcell = "", ""
+        rows.append((label, bcell, tcell, dcell))
+    return rows
+
+
+def recorded_context_note(rec):
+    """One-line yardstick note showing the recorded agent's own edit/path rates, or None."""
+    if not isinstance(rec, dict):
+        return None
+    parts = []
+    if rec.get("edits"):
+        ek, en = rec.get("edit_ok") or 0, rec["edits"]
+        parts.append("Edits that match seen text — recorded: %d%% (%d/%d)" % (round(100.0 * ek / en), ek, en))
+    if rec.get("paths"):
+        pk, pn = rec.get("path_ok") or 0, rec["paths"]
+        parts.append("paths known — recorded: %d%% (%d/%d)" % (round(100.0 * pk / pn), pk, pn))
+    return "; ".join(parts) + "." if parts else None
+
+
 def reference_rows(this_results, base_results=None):
     """The Metrics rows of the agreement with the --reference run, [(label, baseline cell, this cell, change)]; empty when
     the results were not judged against one."""
@@ -602,11 +661,18 @@ def run_blocks(e, comparison=None, cases=None, anomalies=None, titles=True, inte
     if b and not b["requests"]:
         b = None
     base_label = comparison.base["label"] if b else None
-    metric_shares = ((share_rows(res, bres) + reference_rows(res, bres)) if b
-                     else (single_share_rows(res) + reference_rows(res)))
+    ctx_rows = context_rows(res, bres)
+    metric_shares = (
+        (share_rows(res, bres) + ctx_rows + reference_rows(res, bres))
+        if b else (single_share_rows(res) + ctx_rows + reference_rows(res))
+    )
     out += ["### Metrics"] + client_table(s, b, "This run" if b else e["label"], base_label,
                                           metric_shares,
                                           this_results=res if b else None, base_results=bres if b else None)
+    if ctx_rows:
+        rec_note = recorded_context_note(e.get("recorded_context"))
+        if rec_note:
+            out.append(Note(rec_note))
     if s["paused_note"]:
         out.append(Note(s["paused_note"]))
     changes = R.verdict_changes(res, bres) if bres else []
