@@ -266,7 +266,7 @@ class RunTableTests(unittest.TestCase):
         self.assertRegex(text, r"\| Metric\s*\|\s*alpha \|\s*This run \|\s*\u0394 \|")  # the baseline's label heads its column
         self.assertIn("Baseline: alpha.", text)
         # a faster wall time is a gain: bold
-        self.assertRegex(text, r"Wall time \*\(sum of requests\)\*\s*\|\s*4.00s \|\s*2.00s \|\s*\*\*-50.0%\*\*")
+        self.assertRegex(text, r"Wall time \*\(sum of requests\)\*\s*\|\s*4.00s \|\s*2.00s \|\s*\*\*-50.0%\\\*\*\*")
         self.assertIn("2 PASS \u00b7 1 WARN \u00b7 **1 FAIL** \u00b7 1 SKIP", text)
 
     def test_anomalies_once(self):
@@ -491,6 +491,24 @@ class QualityPerfTableTests(unittest.TestCase):
         self.assertEqual(s_zero["cache"], 0.0)
         c_cell_zero = compare.client_cell(s_zero, "cache", lambda v: F.pct(v, ".1f"))
         self.assertEqual(str(c_cell_zero), "0.0%")
+
+    def test_single_run_wilson_intervals_and_narrow_drop(self):
+        rs = [dict(res("R%02d" % i, "PASS" if i < 3 else "WARN"), matches_recorded=(i < 3), in_line=(i < 5))
+              for i in range(6)]
+        e = compare.entry("h:1", "m", {r["id"]: r for r in rs})
+        blocks = compare.run_blocks(e)
+        md = report.blocks_markdown(blocks)
+        self.assertIn("50% (19-81)", md)
+        self.assertIn("83% (44-97)", md)
+        # Summary lines stay one-line without intervals
+        self.assertIn("3 PASS · 3 WARN · 0 FAIL · 0 SKIP · same tools as recorded 50% · "
+                      "in line with reference models 5/6 (83%)", md)
+        metrics_tbl = next(b for b in blocks if isinstance(b, report.Table) and b.header == ["Metric", "Value"])
+        with mock.patch.object(report, "term_limit", return_value=24):
+            narrow = metrics_tbl.tui()
+        self.assertIn("50%", narrow)
+        self.assertNotIn("(19-81)", narrow)
+        self.assertNotIn("(1…", narrow)
 
 
 if __name__ == "__main__":

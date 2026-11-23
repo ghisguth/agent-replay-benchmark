@@ -152,6 +152,27 @@ Custom selection options apply to replay suites (`coding` and `judge`); `smoke` 
 - **`in line with reference models`**: Percentage of turns where the model's first action matches an accepted action category (`look`, `wait`, `change`, `delegate`, `plan`, `<text>`).
   - *The two-model rule*: An action category is accepted for a given turn if the original recording took that kind of step, or at least two distinct reference models did (Qwen3.8-27B and Qwen3.8-Flash-Next: several quants or runs of one model count once). `look` (reading, searching, inspecting) is always accepted.
 
+### Reading the numbers
+
+- **Intervals on shares (`50% (38-62)`)**: Every percentage over a set of requests (`PASS %`, `Not FAIL %`,
+  `Same tools as recorded %`, `In line %`, and the `--reference` shares) shows its 95% Wilson score interval in
+  parentheses. On the default 58-request `large` preset, a 50% rate has an interval of roughly ±12–13 points, so small
+  differences between runs are usually within sampling noise. On narrow terminals the interval drops off first so the
+  percentage itself stays readable.
+- **Paired tests (`--compare-state`)**: Both runs are compared on the same request ids, which removes per-request
+  difficulty differences.
+  - Share rows test the discordant pairs (requests where only one run succeeded) with an exact two-sided McNemar test
+    (`p < 0.05`).
+  - Speed rows (`Wall time`, `TTFT`, `Request time`, `Decode tok/s`, `End-to-end tok/s`, `Native decode`,
+    `Native prefill`) report the exact change between the two columns and resample the paired requests (2,000
+    resamples, fixed seed) to recompute each row's displayed statistic on both sides (median for p50 rows, sum of
+    tokens ÷ sum of time for client tok/s rows, sum for wall time) and take the 95% interval of their ratio. Requests
+    where either side lacks the value, paused, or mixes native server telemetry with a client-clock estimate are left
+    out and counted under the table.
+- **Significance marker (`*`)**: In the terminal, a change in color (green/red) with `*` means statistically
+  significant at 95% (McNemar `p < 0.05` for shares; bootstrap interval excluding zero change for speeds), while dim
+  means within noise. In `--report-format markdown`, significant changes carry `*` and bold/italic styling.
+
 ### Symbols in the tables
 
 - `–`: no value: the server does not report it, or the figure does not apply to the row (for example the cache share on LM Studio, or the prompt size of a generic case).
@@ -252,9 +273,11 @@ reference is a view, and the state header records its file, sha256 and `--match`
 
 Under the summary line a `vs reference` line gives the per-turn agreement, and the same numbers are rows of Metrics
 (with the baseline and the change when `--compare-state` is used): same first step, same tools (the ordered tool
-names), same targets, same calls, same text (turns where the reference answered in text), args similarity (1.00 = identical, over
-turns whose tools match; "same targets" is computed for every `--match`), output tokens as a ratio of the reference's, broken calls and loops. Two more rows, `Same calls by first tool` and `Same targets by first tool`, group the turns by
-the reference's first tool and show `read 8/12 · bash 8/27 · ...` (agreeing turns / turns, most frequent first).
+names), same targets, same calls, same text (turns where the reference answered in text), args similarity (1.00 =
+identical, over turns whose tools match; "same targets" is computed for every `--match`), output tokens as a ratio of
+the reference's, broken calls and loops. Two heading rows, `Same calls by first tool` and
+`Same targets by first tool`, expand into indented per-tool sub-rows (top 5 by turn count, the rest folded into
+`other`) showing `k/n (pct%)` and, with `--compare-state`, McNemar significance.
 
 Above temperature 0 sampling noise dominates: a model compared with itself at temperature 0.6 agrees on only about
 four in five calls. `--match targets`, `calls` and `exact` therefore warn when the run or the reference was not sent at
@@ -398,40 +421,44 @@ compared with: Splash 1.6.0-m1 · unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M (splash-1.6
 ┌────────────────────┬─────────┬──────────┬──────────┬──────────┬──────────┬─────────┬──────────┬───────────┬─────────┬─────────────┬──────────────┐
 │ Case               │ Stream  │     TTFT │     Time │   Decode │  Prefill │   ΔTime │  ΔDecode │  ΔPrefill │ Verdict │ Base        │ Reason       │
 ├────────────────────┼─────────┼──────────┼──────────┼──────────┼──────────┼─────────┼──────────┼───────────┼─────────┼─────────────┼──────────────┤
-│ R001_main_e0_t000  │ main/e0 │    1m43s │    1m52s │     26.9 │    176.6 │  +31.9% │   -53.2% │    -20.2% │ ✅ PASS │ =           │ call bash, … │
+│ R001_main_e0_t000  │ main/e0 │    1m43s │    1m52s │     26.9 │    176.6 │  +31.9% │   -53.2% │    -20.2% │ ✅ PASS │ =           │ call bash,…  │
 │ R002_main_e0_t001  │ main/e0 │    4.32s │    6.84s │     27.8 │    145.7 │  +54.8% │   -55.0% │    -20.1% │ ✅ PASS │ =           │ call read    │
 │ R003_main_e0_t002  │ main/e0 │    21.4s │    49.1s │     22.3 │    152.9 │  +83.2% │   -45.7% │    -21.5% │ ⚠️ WARN │ ⚠ todo      │ off pattern… │
 │ …                  │         │          │          │          │          │         │          │           │         │             │              │
 ├────────────────────┼─────────┼──────────┼──────────┼──────────┼──────────┼─────────┼──────────┼───────────┼─────────┼─────────────┼──────────────┤
-│ Baseline           │         │    10.8s │   52m16s │     34.5 │    120.3 │         │          │           │ 55/3/0  │             │ Splash 1.6.… │
-│ This run           │         │    14.4s │    1h35m │     15.4 │     93.9 │         │          │           │ 56/2/0  │             │              │
-│ Δ                  │         │   +33.1% │   +82.0% │   -55.5% │   -21.9% │         │          │           │         │             │              │
+│ Baseline           │         │   16m19s │   52m16s │     34.5 │    120.3 │         │          │           │ 55/3/0  │             │ Splash 1.6.… │
+│ This run           │         │   21m18s │    1h35m │     15.4 │     93.9 │         │          │           │ 56/2/0  │             │              │
+│ Δ                  │         │   +30.6% │   +82.0% │   -55.5% │   -21.9% │         │          │           │         │             │              │
 └────────────────────┴─────────┴──────────┴──────────┴──────────┴──────────┴─────────┴──────────┴───────────┴─────────┴─────────────┴──────────────┘
 
 56 PASS · 2 WARN · 0 FAIL · 0 SKIP · same tools as recorded 50% · in line with reference models 56/58 (97%)
 
 ▸ Metrics
 
-┌─────────────────────────────────────┬──────────────────────────────────┬────────────────────┬─────────┐
-│ Metric                              │ Splash 1.6.0-m1 · unsloth/Qwen3… │           This run │       Δ │
-├─────────────────────────────────────┼──────────────────────────────────┼────────────────────┼─────────┤
-│ Requests                            │                               58 │                 58 │         │
-│ P/W/F                               │                           55/3/0 │             56/2/0 │         │
-│ Same tools as recorded %            │                              43% │                50% │ +6.9 pt │
-│ In line %                           │                              97% │                97% │ +0.0 pt │
-│ Wall time (sum of requests)         │                           52m16s │              1h35m │  +82.0% │
-│ TTFT p50 / p90                      │                    10.8s / 35.1s │      14.4s / 46.2s │  +33.1% │
-│ Request time p50 / p90              │                    30.8s / 2m01s │      1m04s / 4m01s │ +106.3% │
-│ Prompt tokens                       │                        4,323,252 │          4,325,456 │   +0.1% │
-│ Cache hit (cached ÷ prompt)         │                            97.0% │              97.1% │ +0.0 pt │
-│ Output tokens                       │                           67,855 │             64,897 │   -4.4% │
-│ Output per request                  │                            1,170 │              1,119 │   -4.4% │
-│ Decode tok/s (client)               │                             31.5 │               14.7 │  -53.4% │
-│ End-to-end tok/s                    │                             21.6 │               11.4 │  -47.5% │
-│ Native decode tok/s p25 / p50 / p75 │               28.8 / 34.5 / 40.4 │ 14.0 / 15.4 / 18.1 │  -55.5% │
-│ Native prefill tok/s p50            │                              120 │                 94 │  -21.9% │
-└─────────────────────────────────────┴──────────────────────────────────┴────────────────────┴─────────┘
+┌─────────────────────────────────────┬──────────────────────────────────┬────────────────────┬──────────────────────┐
+│ Metric                              │ Splash 1.6.0-m1 · unsloth/Qwen3… │           This run │                    Δ │
+├─────────────────────────────────────┼──────────────────────────────────┼────────────────────┼──────────────────────┤
+│ Requests                            │                               58 │                 58 │                      │
+│ P/W/F                               │                           55/3/0 │             56/2/0 │                      │
+│ PASS %                              │                      95% (86-98) │        97% (88-99) │              +1.7 pt │
+│ Not FAIL %                          │                    100% (94-100) │      100% (94-100) │              +0.0 pt │
+│ Same tools as recorded %            │                      43% (31-56) │        50% (38-62) │              +6.9 pt │
+│ In line %                           │                      97% (88-99) │        97% (88-99) │              +0.0 pt │
+│ Wall time (sum of requests)         │                           52m16s │              1h35m │  +82.0%* (+43..+134) │
+│ TTFT p50 / p90                      │                    10.8s / 35.1s │      14.4s / 46.2s │   +33.1%* (+15..+35) │
+│ Request time p50 / p90              │                    30.8s / 2m01s │      1m04s / 4m01s │ +106.3%* (+39..+157) │
+│ Prompt tokens                       │                        4,323,252 │          4,325,456 │                +0.1% │
+│ Cache hit (cached ÷ prompt)         │                            97.0% │              97.1% │              +0.0 pt │
+│ Output tokens                       │                           67,855 │             64,897 │                -4.4% │
+│ Output per request                  │                            1,170 │              1,119 │                -4.4% │
+│ Decode tok/s (client)               │                             31.5 │               14.7 │   -53.4%* (-56..-50) │
+│ End-to-end tok/s                    │                             21.6 │               11.4 │   -47.5%* (-52..-42) │
+│ Native decode tok/s p25 / p50 / p75 │               28.8 / 34.5 / 40.4 │ 14.0 / 15.4 / 18.1 │   -55.5%* (-59..-50) │
+│ Native prefill tok/s p50            │                              120 │                 94 │   -21.9%* (-26..-16) │
+│ Draft acceptance                    │                            44.2% │                  – │                    – │
+└─────────────────────────────────────┴──────────────────────────────────┴────────────────────┴──────────────────────┘
 Baseline: Splash 1.6.0-m1 · unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M.
+Δ in color (*): significant at 95% (paired by request, 58 common requests); dim: within noise
 
 … (the By context, Verdict changes, Anomalies and Prefill by append size tables follow)
 ```

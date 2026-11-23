@@ -460,7 +460,8 @@ def stats(results):
             "loops": sum(1 for r in fails if any(n.get("code") in _LOOP_CODES for n in grading.result_notes(r)))}
 
 
-BY_TOOL_ROWS = (("Same calls by first tool", "calls_by_tool"), ("Same targets by first tool", "targets_by_tool"))
+BY_TOOL_ROWS = (("Same calls by first tool", "calls_by_tool", "calls"),
+                ("Same targets by first tool", "targets_by_tool", "targets"))
 ROWS = (("Same first step %", "step", "pct"), ("Same tools %", "tools", "pct"), ("Same targets %", "targets", "pct"),
         ("Same calls %", "calls", "pct"),
         ("Same text %", "text", "pct"), ("Args similarity", "sim", "ratio"), ("Output tokens vs reference", "tokens", "ratio"),

@@ -329,24 +329,28 @@ class AgainstReference(Base):
         self.assertIn("vs reference ref: same first step 100% · same tools 83% · same targets 83% · same calls 83%", out)
         row = lambda label: next(ln for ln in out.splitlines() if ln.lstrip("│ ").startswith(label))
         cells = [c.strip() for c in row("Same calls %").strip("│").split("│")]
-        self.assertEqual(cells, ["Same calls %", "67%", "83%", "+16.7 pt"])  # B (baseline), A, change
+        self.assertEqual(cells, ["Same calls %", "67% (30-90)", "83% (44-97)", "+16.7 pt"])  # B (baseline), A, change
         self.assertEqual([c.strip() for c in row("Broken calls").strip("│").split("│")][1:], ["0", "0", "+0"])
         self.assertIn("R000_main_e0_t000  WARN  call 1: read, reference bash", out)
 
     def test_the_agreement_rows_have_the_targets_and_per_tool_rows(self):
         a, b, ref = self.files()
         out, _ = run("--state", a, "--compare-state", b, "--reference", ref, "--match", "targets", "--no-mdcat")
-        row = lambda label: next(ln for ln in out.splitlines() if ln.lstrip("│ ").startswith(label))
+        lines = out.splitlines()
+        row = lambda label: next(ln for ln in lines if ln.lstrip("│ ").startswith(label))
         cells = [c.strip() for c in row("Same targets %").strip("│").split("│")]
         self.assertEqual(cells[0], "Same targets %")
         self.assertIn("pt", cells[3])
         for label in ("Same calls by first tool", "Same targets by first tool"):
-            cells = [c.strip() for c in row(label).strip("│").split("│")]
-            self.assertEqual(len(cells), 4)
-            self.assertRegex(cells[1], r"\w+ \d+/\d+")   # baseline
-            self.assertRegex(cells[2], r"\w+ \d+/\d+")   # this run
-            self.assertEqual(cells[3], "")                 # no change cell
-        names = [ln.lstrip("│ ") for ln in out.splitlines()]
+            idx = next(i for i, ln in enumerate(lines) if ln.lstrip("│ ").startswith(label))
+            head_cells = [c.strip() for c in lines[idx].strip("│").split("│")]
+            self.assertEqual(head_cells, [label, "", "", ""])
+            sub_cells = [c.strip() for c in lines[idx + 1].strip("│").split("│")]
+            self.assertEqual(sub_cells[0], "bash")
+            self.assertRegex(sub_cells[1], r"\d+/\d+ \(\d+%\)")  # baseline
+            self.assertRegex(sub_cells[2], r"\d+/\d+ \(\d+%\)")  # this run
+            self.assertIn("pt", sub_cells[3])
+        names = [ln.lstrip("│ ") for ln in lines]
         order = [next(i for i, n in enumerate(names) if n.startswith(x)) for x in ("Same tools %", "Same targets %", "Same calls %")]
         self.assertEqual(order, sorted(order))
 
@@ -443,6 +447,211 @@ class BaseCell(unittest.TestCase):
         self.assertEqual(h[-4:], ["ΔPrefill", "Verdict", "Base", "Reason / Preview"])
         self.assertIn("ΔPrefill", h)
         self.assertNotIn("ΔPrefill", R.CaseLayout(False, base=True).header)
+
+
+class SignificanceIntegration(Base):
+    """Shipped sample comparisons: self-comparison has no significant row; Q8_0 vs Q4_K_M shows speed significant."""
+
+    Q4 = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "samples",
+        "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0.6_20261107-222306.jsonl",
+    )
+    Q8 = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "refs",
+        "llamacpp-b12117_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0.6_20261108-161443.jsonl",
+    )
+
+    def _metrics_rows(self, text):
+        block = text.split("### Metrics")[1].split("### ")[0]
+        return [ln for ln in block.splitlines() if ln.startswith("| ") and not ln.startswith("| Metric")]
+
+    def test_self_comparison_has_no_significant_row(self):
+        out, _ = run("--state", self.Q4, "--compare-state", self.Q4, "--report-format", "markdown", "--no-mdcat")
+        rows = self._metrics_rows(out)
+        self.assertTrue(rows)
+        for ln in rows:
+            delta_col = ln.strip("|").split("|")[-1]
+            self.assertNotIn("\\*", delta_col, ln)
+        self.assertIn("significant at 95% (paired by request, 58 common requests)", out)
+
+        with mock.patch.dict(os.environ, {"COLUMNS": "150"}):
+            tui, _ = run("--state", self.Q4, "--compare-state", self.Q4, "--no-mdcat")
+        metrics_tui = tui.split("▸ Metrics")[1].split("▸ ")[0]
+        for ln in metrics_tui.splitlines():
+            if ln.startswith("│ ") and not ln.startswith("│ Metric"):
+                delta_col = ln.strip("│").split("│")[-1]
+                self.assertNotIn("*", delta_col, ln)
+
+    def test_q8_vs_q4_shows_speed_significant_and_fits_150_cols(self):
+        out, _ = run("--state", self.Q8, "--compare-state", self.Q4, "--report-format", "markdown", "--no-mdcat")
+        rows = {ln.strip("|").split("|")[0].strip(): ln.strip("|").split("|")[-1].strip()
+                for ln in self._metrics_rows(out)}
+        self.assertIn("\\*", rows["Wall time *(sum of requests)*"])
+        self.assertIn("\\*", rows["TTFT p50 / p90"])
+        self.assertIn("\\*", rows["Decode tok/s *(client)*"])
+        self.assertIn("\\*", rows["Native decode tok/s p25 / p50 / p75"])
+        self.assertIn("\\*", rows["Native prefill tok/s p50"])
+        self.assertNotIn("\\*", rows["Same tools as recorded %"])
+        self.assertNotIn("\\*", rows["In line %"])
+        self.assertIn("Δ marked \\*: significant at 95% (paired by request, 58 common requests)", out)
+
+        with mock.patch.dict(os.environ, {"COLUMNS": "150"}):
+            tui, _ = run("--state", self.Q8, "--compare-state", self.Q4, "--no-mdcat")
+        metrics_tui = tui.split("▸ Metrics")[1].split("▸ ")[0]
+        self.assertIn("Δ in color (*): significant at 95% (paired by request, 58 common requests); dim: within noise",
+                      metrics_tui)
+        for ln in metrics_tui.splitlines():
+            if ln.startswith(("┌", "├", "│", "└")):
+                self.assertLessEqual(report.vlen(ln), 150, ln)
+
+    def test_mixed_native_and_estimate_excluded_and_counted(self):
+        # Baseline has native decode/prefill; candidate has only client-clock estimate (no native speeds).
+        est_blocks = [("est", {}, 40.0, None, None)]
+        nat = self.make("nat.jsonl", [("nat", {}, 20.0, None, None)])
+        est = self.make("est.jsonl", est_blocks)
+        with open(est, encoding="utf-8") as f:
+            lines = []
+            for ln in f:
+                line = ln
+                if '"type": "result"' in line:
+                    line = line.replace('"native_decode_tps": 40.0', '"native_decode_tps": null')
+                    line = line.replace('"native_prefill_tps": 100.0', '"native_prefill_tps": null')
+                lines.append(line)
+        with open(est, "w", encoding="utf-8") as f:
+            f.write("".join(lines))
+        out, _ = run("--state", est, "--compare-state", nat, "--report-format", "markdown", "--no-mdcat")
+        self.assertIn("left out of paired Δ (missing or mixed native/estimate): native decode 6, native prefill 6", out)
+
+    def test_speed_deltas_match_old_client_delta_exactly(self):
+        from bench import compare, state
+        ra, ta = state.load_state(self.Q8)
+        rb, tb = state.load_state(self.Q4)
+        a_res = list(ra[ta[0]["key"]].values())
+        b_res = list(rb[tb[0]["key"]].values())
+        sa, sb = compare.stats(a_res), compare.stats(b_res)
+        expected = {}
+        for label, key, _f, kind in compare._client_rows(sa, sb):
+            if label in compare._SPEED_ROWS:
+                expected[label] = str(compare.client_delta(sa, sb, key, kind))
+        with mock.patch.dict(os.environ, {"COLUMNS": "150"}):
+            tui, _ = run("--state", self.Q8, "--compare-state", self.Q4, "--no-mdcat")
+        metrics_tui = tui.split("▸ Metrics")[1].split("▸ ")[0]
+        for label, old_text in expected.items():
+            row_line = next(ln for ln in metrics_tui.splitlines() if ln.startswith("│ " + label))
+            delta_cell = row_line.strip("│").split("│")[-1].strip()
+            self.assertTrue(delta_cell.split()[0].rstrip("*") == old_text, (label, old_text, delta_cell))
+
+    def test_150_col_reference_keeps_by_tool_rows_whole(self):
+        q4 = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "samples",
+            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0_20261110-124535.jsonl",
+        )
+        q8 = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "samples",
+            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-165042.jsonl",
+        )
+        ref_p = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "refs",
+            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-101551.jsonl",
+        )
+        with mock.patch.dict(os.environ, {"COLUMNS": "150"}):
+            tui, _ = run("--state", q4, "--compare-state", q8, "--reference", ref_p, "--match", "targets", "--no-mdcat")
+        metrics_tui = tui.split("▸ Metrics")[1].split("▸ ")[0]
+        table_lines = [ln for ln in metrics_tui.splitlines() if ln.startswith(("┌", "├", "│", "└"))]
+        for ln in table_lines:
+            self.assertLessEqual(report.vlen(ln), 150, ln)
+        calls_section = metrics_tui.split("Same calls by first tool")[1].split("Same targets by first tool")[0]
+        bash_calls = next(ln for ln in calls_section.splitlines() if ln.startswith("│   bash"))
+        cells = [c.strip() for c in bash_calls.strip("│").split("│")]
+        self.assertEqual(cells, ["bash", "27/27 (100%)", "2/27 (7%)", "-92.6 pt*"])
+        targets_section = metrics_tui.split("Same targets by first tool")[1].split("Wall time")[0]
+        bash_targets = next(ln for ln in targets_section.splitlines() if ln.startswith("│   bash"))
+        tcells = [c.strip() for c in bash_targets.strip("│").split("│")]
+        self.assertEqual(tcells, ["bash", "27/27 (100%)", "9/27 (33%)", "-66.7 pt*"])
+
+        md, _ = run("--state", q4, "--compare-state", q8, "--reference", ref_p, "--match", "targets",
+                    "--report-format", "markdown", "--no-mdcat")
+        self.assertIn("| ↳ bash", md)
+
+    def test_more_than_five_first_tools_folds_into_other(self):
+        tools_7 = ("bash", "read", "write", "edit", "grep", "find", "todo")
+        # Counts descending so top 5 are bash(7), read(6), write(5), edit(4), grep(3); find(2) + todo(1) -> other(3).
+        ids = ["R%03d_main_e0_t%03d" % (i, i) for i in range(28)]
+        ref_rows = {}
+        base_rows = {}
+        this_rows = {}
+        idx = 0
+        for rank, tool in enumerate(tools_7):
+            cnt = 7 - rank
+            for _j in range(cnt):
+                cid = ids[idx]
+                idx += 1
+                ref_rows[cid] = result(cid, 30.0, (tool,), "PASS")
+                base_rows[cid] = result(cid, 30.0, (tool,), "PASS")
+                # This run differs on `find` (2 of 3 folded turns) so other gets 1/3 (33%)
+                this_tool = "ls" if tool == "find" else tool
+                this_rows[cid] = result(cid, 30.0, (this_tool,), "PASS")
+
+        def write_dict(name, mname, row_dict):
+            p = self.path(name)
+            w = state.StateWriter(p)
+            w.write(state.make_header("coding", target(mname), request={"temperature": 0},
+                                      fixture_path=None, argv=[], selection=None))
+            for r in row_dict.values():
+                w.write(state.result_record(r))
+            w.write(state.end_record(row_dict))
+            w.close()
+            return p
+
+        ref_p = write_dict("r7.jsonl", "ref", ref_rows)
+        base_p = write_dict("b7.jsonl", "base", base_rows)
+        this_p = write_dict("t7.jsonl", "this", this_rows)
+
+        with mock.patch.dict(os.environ, {"COLUMNS": "150"}):
+            tui, _ = run("--state", this_p, "--compare-state", base_p, "--reference", ref_p, "--match", "targets",
+                         "--no-mdcat")
+        calls_sec = tui.split("Same calls by first tool")[1].split("Same targets by first tool")[0]
+        sub_labels = [ln.strip("│").split("│")[0].strip() for ln in calls_sec.splitlines() if ln.startswith("│   ")]
+        self.assertEqual(sub_labels, ["bash", "read", "write", "edit", "grep", "other"])
+        other_row = next(ln for ln in calls_sec.splitlines() if ln.startswith("│   other"))
+        self.assertEqual([c.strip() for c in other_row.strip("│").split("│")],
+                         ["other", "3/3 (100%)", "1/3 (33%)", "-66.7 pt"])
+
+        # Single run has the same layout without Δ
+        with mock.patch.dict(os.environ, {"COLUMNS": "150"}):
+            single_tui, _ = run("--state", this_p, "--reference", ref_p, "--match", "targets", "--no-mdcat")
+        single_calls = single_tui.split("Same calls by first tool")[1].split("Same targets by first tool")[0]
+        single_other = next(ln for ln in single_calls.splitlines() if ln.startswith("│   other"))
+        self.assertEqual([c.strip() for c in single_other.strip("│").split("│")], ["other", "1/3 (33%)"])
+
+        md, _ = run("--state", this_p, "--compare-state", base_p, "--reference", ref_p, "--match", "targets",
+                    "--report-format", "markdown", "--no-mdcat")
+        self.assertIn("| ↳ other", md)
+
+    def test_narrow_terminal_note_mentions_wider_terminals(self):
+        with mock.patch.dict(os.environ, {"COLUMNS": "90"}):
+            narrow, _ = run("--state", self.Q8, "--compare-state", self.Q4, "--no-mdcat")
+        self.assertIn("intervals shown on wider terminals", narrow)
+        with mock.patch.dict(os.environ, {"COLUMNS": "150"}):
+            wide, _ = run("--state", self.Q8, "--compare-state", self.Q4, "--no-mdcat")
+        self.assertNotIn("intervals shown on wider terminals", wide)
+        md, _ = run("--state", self.Q8, "--compare-state", self.Q4, "--report-format", "markdown", "--no-mdcat")
+        self.assertNotIn("intervals shown on wider terminals", md)
+
+    def test_client_decode_getter_reports_estimate_honestly(self):
+        from bench import compare
+        from bench import stats as S
+        nat = {"id": "R1", "eval_result": "PASS", "tokens": 100, "ttft_ms": 100, "total_ms": 1100,
+               "native_decode_tps": 100.0}
+        est = {"id": "R1", "eval_result": "PASS", "tokens": 100, "ttft_ms": 100, "total_ms": 1100}
+        val, is_est = compare._client_decode_pair(est)
+        self.assertTrue(is_est)
+        self.assertEqual(val, (100.0, 1.0))
+        pairs, excl = S.paired_values([est], [nat], lambda r: (
+            (r["native_decode_tps"], False) if r.get("native_decode_tps") is not None
+            else compare._client_decode_pair(r)))
+        self.assertEqual(pairs, [])
+        self.assertEqual(excl, 1)
 
 
 if __name__ == "__main__":

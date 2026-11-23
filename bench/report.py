@@ -165,23 +165,40 @@ def fit_columns(header, w, limit, shrink=(), drop=(), late=()):
 
 
 class Cell(str):
-    """A table cell: the plain text, a style, and optionally its own markdown form."""
+    """A table cell: the plain text, a style, optionally its own markdown form, and an optional droppable `tail`
+    rendered dim in the terminal and omitted when the column narrows."""
 
-    def __new__(cls, text="", style="", md=None):
-        obj = super().__new__(cls, text)
+    def __new__(cls, text="", style="", md=None, tail=""):
+        head, tail = str(text), str(tail or "")
+        obj = super().__new__(cls, head + tail)
+        obj.head, obj.tail = head, tail
         obj.style, obj.md_text = style, md
         return obj
 
     def markdown(self):
         if self.md_text is not None:
             return self.md_text.replace("|", "\\|").replace("\n", " ")
-        text = str(self).replace("|", "\\|").replace("\n", " ").replace("*", "\\*")
+        text = self.head.replace("|", "\\|").replace("\n", " ").replace("*", "\\*")
         fmt = _STYLE_MD.get(self.style)
-        return fmt % text if fmt and text.strip() not in ("", DASH, "-") else text
+        styled = fmt % text if fmt and text.strip() not in ("", DASH, "-") else text
+        if self.tail:
+            styled += self.tail.replace("|", "\\|").replace("\n", " ").replace("*", "\\*")
+        return styled
 
     def tui(self, text):
         col = _STYLE_TUI.get(self.style, lambda: "")()
         return f"{col}{text}{Clr.RST}" if col else text
+
+    def tui_fitted(self, width, align="l", mid=False):
+        if self.tail:
+            hw, tw = vlen(self.head), vlen(self.tail)
+            if hw + tw <= width:
+                gap = " " * (width - hw - tw)
+                head_s = self.tui(self.head)
+                tail_s = f"{Clr.DIM}{self.tail}{Clr.RST}" if Clr.DIM else self.tail
+                return (gap + head_s + tail_s) if align == "r" else (head_s + tail_s + gap)
+            return self.tui(fit(self.head, width, align, mid))
+        return self.tui(fit(str(self), width, align, mid))
 
 
 class Line(str):
@@ -200,7 +217,8 @@ class Line(str):
 
 
 class Note(Line):
-    """A one-line footnote or legend: italic in markdown, dim in the terminal."""
+    """A one-line footnote or legend: italic in markdown, dim in the terminal. `tui` may be a zero-argument
+    callable evaluated at render time."""
 
     def markdown(self):
         if self.md_text is not None:
@@ -211,7 +229,8 @@ class Note(Line):
         return "\n".join("*%s*" % l if l.strip() else "" for l in text.split("\n"))
 
     def tui(self):
-        return f"{Clr.DIM}{self}{Clr.RST}"
+        text = self.tui_text() if callable(self.tui_text) else (str(self) if self.tui_text is None else self.tui_text)
+        return f"{Clr.DIM}{text}{Clr.RST}"
 
 
 _NUM = re.compile(r"^(base|[-+\u00b1\u2265<>\u2264]?\s*[\d.,]+\s*[a-zA-Z%]{0,3}(\s*pt)?|[-\u2013\u2014])$")
@@ -254,7 +273,7 @@ class Table:
         if c.style or c.md_text is not None:
             return c
         if i in self.dim_cols:
-            return Cell(str(c), "dim")
+            return Cell(c.head, "dim", tail=c.tail)
         return c
 
     def widths(self, markdown=False):
@@ -282,8 +301,8 @@ class Table:
         """Column widths `w` narrowed to the terminal (`limit`, default stdout's): the reason column first, then the
         Stream and Case ids (ellipsis in the middle), then columns drop (DROP) and the last resort. Never wider."""
         limit = term_limit() if limit is None else limit
-        if self.drop is not None:
-            return fit_columns(self.header, w, limit, self.shrink or (), self.drop, self.late or ())
+        if self.drop is not None or self.shrink is not None:
+            return fit_columns(self.header, w, limit, self.shrink or (), self.drop or (), self.late or ())
         if "Reason / Preview" in self.header:
             return fit_columns(self.header, w, limit, self.SHRINK, self.DROP, self.LATE)
         text = [i for i, a in enumerate(self.aligns) if a == "l"]
@@ -310,11 +329,11 @@ class Table:
         for i, c in enumerate(row):
             if w[i] is None:
                 continue
-            c = self._style(i, c if isinstance(c, Cell) else Cell(str(c)))
-            if not c.style and i == 0:
-                c = Cell(str(c), "id")
+            styled = self._style(i, c if isinstance(c, Cell) else Cell(str(c)))
+            if not styled.style and i == 0:
+                styled = Cell(styled.head, "id", md=styled.md_text, tail=styled.tail)
             mid = i < len(self.header) and self.header[i] in self.MID_COLS
-            cells.append(" " + c.tui(fit(str(c), w[i], self.aligns[i], mid)) + " ")
+            cells.append(" " + styled.tui_fitted(w[i], self.aligns[i], mid) + " ")
         return bar + bar.join(cells) + bar
 
     def tui_sep(self, w):
@@ -322,6 +341,15 @@ class Table:
 
     def tui_bottom(self, w):
         return self._rule(w, "\u2514", "\u2534", "\u2518")
+
+    def tails_dropped(self, limit=None):
+        """True when fitting this table to `limit` (default terminal width) drops any cell's `tail`."""
+        w = self.fitted(self.widths(), limit=limit)
+        for r in self.rows:
+            for i, c in enumerate(r):
+                if w[i] is not None and isinstance(c, Cell) and c.tail and vlen(c.head) + vlen(c.tail) > w[i]:
+                    return True
+        return False
 
     def tui(self, w=None):
         w = self.fitted(w or self.widths())

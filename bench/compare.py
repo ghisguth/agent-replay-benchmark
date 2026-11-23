@@ -15,6 +15,8 @@ from . import backend, perf, report
 from . import fmt as F
 from . import reference as ref
 from . import results as R
+from . import stats as S
+from .cases import grading
 from .report import Cell, Note, Table
 from .state import _decoded as decoded_name
 from .state import model_label, with_note
@@ -236,6 +238,8 @@ def _client_rows(*runs):
 
 def _label_cell(label):
     """A metric name; its parenthetical (the unit or definition) is italic in markdown."""
+    if isinstance(label, Cell):
+        return label
     head, sep, rest = label.partition(" (")
     return Cell(label, md=head + " *(" + rest + "*" if sep else None)
 
@@ -246,35 +250,264 @@ def _extra_rows(s):
     return [(label, F.num(n)) for label, n in (("Skipped", s["skip"]), ("Telemetry drops", drops)) if n]
 
 
-def client_table(s, b, name, base_name, shares=None, ref_rows=None):
-    """Per-run vertical metrics view, against the baseline's numbers when there is one. `shares`: rows for the verdicts and
-    the agreement shares of both runs, [(label, baseline cell, this cell, change)], shown with a baseline."""
+def _share_cell(k, n):
+    """Percentage with 95% Wilson interval as a droppable dim tail (`50% (37-63)`), or dash when n == 0."""
+    if not n:
+        return F.DASH
+    pct_val = 100.0 * k / n
+    ci = S.wilson(k, n)
+    if ci is None:
+        return F.pct(pct_val)
+    return Cell(F.pct(pct_val), tail=" (%d-%d)" % (round(ci[0]), round(ci[1])))
+
+
+def _mcnemar_delta_cell(t_pct, b_pct, b_disc, c_disc):
+    """Point change between two paired shares, marked and colored only when exact McNemar p < 0.05."""
+    if t_pct is None or b_pct is None:
+        return ""
+    diff = t_pct - b_pct
+    text = "+0.0 pt" if abs(diff) < 0.05 else "%+.1f pt" % diff
+    p = S.mcnemar(b_disc, c_disc)
+    if p is None or p >= 0.05 or abs(diff) < 0.05:
+        return Cell(text, "dim")
+    return Cell(text + "*", "good" if diff > 0 else "bad")
+
+
+def _fmt_ci_pct(lo_ratio, hi_ratio):
+    """Format a ratio bootstrap interval as signed percentage change (` (+16..+21)` or ` (+1.9..+2.1)`)."""
+    lo = (lo_ratio - 1.0) * 100.0
+    hi = (hi_ratio - 1.0) * 100.0
+    if abs(lo) < 10.0 and abs(hi) < 10.0:
+        f = lambda x: "%+.1f" % (0.0 if abs(x) < 0.05 else x)
+        return " (%s..%s)" % (f(lo), f(hi))
+    f = lambda x: ("%+d" % round(x)) if round(x) else "0"
+    return " (%s..%s)" % (f(lo), f(hi))
+
+
+def _speed_delta_cell(old_delta, comp):
+    """Attach a 95% bootstrap interval to `old_delta`; colored and marked `*` only when CI excludes 1.0."""
+    if comp is None or str(old_delta) == F.DASH:
+        return Cell(F.DASH, "dim")
+    base_text = str(old_delta)
+    tail = _fmt_ci_pct(*comp["ci"]) if comp["ci"] is not None else ""
+    if comp["significant"] and old_delta.style in ("good", "bad"):
+        return Cell(base_text + "*", old_delta.style, tail=tail)
+    return Cell(base_text, "dim", tail=tail)
+
+
+def _unpaused(getter):
+    """Wrap a getter to exclude requests during which the server paused."""
+    return lambda r: (None, False) if perf.server_paused_ms(r) is not None else getter(r)
+
+
+def _total_ms(r):
+    """Request wall duration in ms on the client clock."""
+    v = r.get("total_ms")
+    return (float(v), False) if v and v > 0 else (None, False)
+
+
+def _ttft_ms(r):
+    """Time to first token in ms on the client clock."""
+    v = r.get("ttft_ms")
+    return (float(v), False) if v and v > 0 else (None, False)
+
+
+def _client_decode_pair(r):
+    """Client-clock (output tokens, generation seconds), reported as an estimate."""
+    ttft, tot = r.get("ttft_ms"), r.get("total_ms")
+    if ttft is not None and tot is not None and tot > 0:
+        return (float(r.get("tokens") or 0), max(tot - ttft, 0) / 1000.0), True
+    return None, True
+
+
+def _e2e_pair(r):
+    """Client-clock (output tokens, wall seconds), reported as an estimate."""
+    tot = r.get("total_ms")
+    if tot and tot > 0:
+        return (float(r.get("tokens") or 0), tot / 1000.0), True
+    return None, True
+
+
+_SPEED_ROWS = {
+    "Wall time (sum of requests)": ("wall time", _unpaused(_total_ms), S.ratio_of_sums),
+    "TTFT p50 / p90": ("TTFT", _unpaused(_ttft_ms), S.ratio_of_medians),
+    "Request time p50 / p90": ("request time", _unpaused(_total_ms), S.ratio_of_medians),
+    "Decode tok/s (client)": ("client decode", _unpaused(_client_decode_pair), S.ratio_of_rates),
+    "End-to-end tok/s": ("e2e tok/s", _unpaused(_e2e_pair), S.ratio_of_rates),
+    "Native decode tok/s p25 / p50 / p75": ("native decode", R.request_decode_speed, S.ratio_of_medians),
+    "Native prefill tok/s p50": ("native prefill", R.request_prefill_speed, S.ratio_of_medians),
+}
+
+
+def _col_no_tail(rows, col_i, header_text):
+    """Width needed for column `col_i` after dropping dim CI tails."""
+    return max([report.vlen(header_text)]
+               + [report.vlen(r[col_i].head if isinstance(r[col_i], Cell) else str(r[col_i])) for r in rows])
+
+
+def client_table(s, b, name, base_name, shares=None, this_results=None, base_results=None):
+    """Per-run vertical metrics view, against the baseline's numbers when there is one. `shares`: verdict, share and
+    --reference rows `[(label, baseline cell, this cell, change)]` inserted under Requests (with a baseline,
+    columns 1-3; single run, column 2)."""
     extra = _extra_rows(s)
     if b:
-        rows = [[_label_cell(label), client_cell(b, key, f), client_cell(s, key, f), client_delta(s, b, key, kind)]
-                for label, key, f, kind in _client_rows(s, b)]
+        excluded_notes = []
+        rows = []
+        for label, key, f, kind in _client_rows(s, b):
+            dcell = client_delta(s, b, key, kind)
+            if label in _SPEED_ROWS and this_results is not None and base_results is not None:
+                short_lbl, getter, stat_fn = _SPEED_ROWS[label]
+                pairs, excl = S.paired_values(this_results, base_results, getter)
+                if excl:
+                    excluded_notes.append("%s %d" % (short_lbl, excl))
+                dcell = _speed_delta_cell(dcell, S.speed_comparison(pairs, stat=stat_fn))
+            rows.append([_label_cell(label), client_cell(b, key, f), client_cell(s, key, f), dcell])
         rows[1:1] = [[_label_cell(label), bc, tc, d] for label, bc, tc, d in shares or []]
         rows += [[l, "", v, ""] for l, v in extra]
         head = R.clip(base_name, 32) if base_name else "Baseline"
-        return [Table(["Metric", head, name, "\u0394"], rows, aligns=["l", "r", "r", "r"]),
-                Note("Baseline: %s." % base_name)]
+        shrink = (("\u0394", _col_no_tail(rows, 3, "\u0394")),
+                  (name, _col_no_tail(rows, 2, name)),
+                  (head, _col_no_tail(rows, 1, head)),
+                  ("Metric", 10))
+        n_common = (sum(1 for _ in S.common_pairs(this_results, base_results))
+                    if this_results is not None and base_results is not None else s["requests"])
+        excl_tail = ("; left out of paired \u0394 (missing or mixed native/estimate): "
+                     + ", ".join(excluded_notes)) if excluded_notes else ""
+        sig_tui = ("\u0394 in color (*): significant at 95%% (paired by request, %d common requests); "
+                   "dim: within noise%s" % (n_common, excl_tail))
+        sig_md = ("*\u0394 marked \\*: significant at 95%% (paired by request, %d common requests); "
+                  "unmarked: within noise%s*" % (n_common, excl_tail.replace("*", "\\*")))
+        tbl = Table(["Metric", head, name, "\u0394"], rows, aligns=["l", "r", "r", "r"], shrink=shrink)
+        sig_note = Note(
+            sig_tui,
+            md=sig_md,
+            tui=lambda: sig_tui + ("; intervals shown on wider terminals" if tbl.tails_dropped() else ""),
+        )
+        return [tbl, Note("Baseline: %s." % base_name), sig_note]
     rows = [[_label_cell(label), client_cell(s, key, f)] for label, key, f, _ in _client_rows(s)]
-    rows[1:1] = [[_label_cell(label), v] for label, _, v, _ in ref_rows or []]
+    rows[1:1] = [[_label_cell(label), v] for label, _, v, _ in shares or []]
     rows += [[l, v] for l, v in extra]
-    return [Table(["Metric", "Value"], rows, aligns=["l", "r"])]
+    return [Table(["Metric", "Value"], rows, aligns=["l", "r"],
+                  shrink=(("Value", _col_no_tail(rows, 1, "Value")), ("Metric", 10)))]
+
+
+def _bool_counts(results, pred):
+    """(k, n) over results where `pred(r)` returns True/False (None excludes the result)."""
+    k = n = 0
+    for r in results or []:
+        v = pred(r)
+        if v is not None:
+            n += 1
+            if v:
+                k += 1
+    return k, n
+
+
+def _discordant(this_results, base_results, pred):
+    """(b, c) discordant pair counts by request id: `b` baseline-only yes, `c` this-run-only yes."""
+    b_cnt = c_cnt = 0
+    for t, b in S.common_pairs(this_results, base_results):
+        vt, vb = pred(t), pred(b)
+        if vt is None or vb is None:
+            continue
+        if vb and not vt:
+            b_cnt += 1
+        elif vt and not vb:
+            c_cnt += 1
+    return b_cnt, c_cnt
+
+
+def _pred_pass(r):
+    return None if r.get("eval_result") == "SKIP" else r.get("eval_result") == "PASS"
+
+
+def _pred_not_fail(r):
+    return None if r.get("eval_result") == "SKIP" else r.get("eval_result") != "FAIL"
+
+
+def _pred_same_tools(r):
+    if (r.get("matches_recorded") is None or r.get("kind") == "compaction" or r.get("eval_result") == "SKIP"
+            or r.get("error")):
+        return None
+    return bool(r["matches_recorded"])
+
+
+def _pred_in_line(r):
+    if r.get("in_line") is None or r.get("kind") == "compaction" or r.get("eval_result") == "SKIP" or r.get("error"):
+        return None
+    return bool(r["in_line"])
+
+
+def single_share_rows(results):
+    """Share rows with 95% Wilson intervals for a single-run Metrics table (no P/W/F)."""
+    rows = []
+    for label, pred in (("PASS %", _pred_pass), ("Same tools as recorded %", _pred_same_tools),
+                        ("In line %", _pred_in_line)):
+        k, n = _bool_counts(results, pred)
+        if n:
+            rows.append((label, "", _share_cell(k, n), ""))
+    return rows
 
 
 def share_rows(this_results, base_results):
-    """The Metrics rows only the verdicts can give: P/W/F, the share of turns with the recorded tools, the share of
-    accepted first steps; the last two with their change in percentage points."""
+    """The Metrics rows only the verdicts can give: P/W/F, PASS %, Not FAIL %, same tools as recorded, in line;
+    each share with its 95% Wilson interval and exact McNemar change in percentage points."""
     def pwf(rs):
         c = R.verdict_counts(rs)
         return "%d/%d/%d" % (c["PASS"], c["WARN"], c["FAIL"])
-    il = lambda rs: (R.in_line_share(rs) or (None, None, None))[2]
     rows = [("P/W/F", pwf(base_results), pwf(this_results), "")]
-    for label, f in (("Same tools as recorded %", R.tools_agreement), ("In line %", il)):
-        b, t = f(base_results), f(this_results)
-        rows.append((label, F.pct(b), F.pct(t), Cell(F.signed_pt(t, b), "dim") if None not in (b, t) else ""))
+    for label, pred in (("PASS %", _pred_pass),
+                        ("Not FAIL %", _pred_not_fail),
+                        ("Same tools as recorded %", _pred_same_tools),
+                        ("In line %", _pred_in_line)):
+        kb, nb = _bool_counts(base_results, pred)
+        kt, nt = _bool_counts(this_results, pred)
+        b_pct = 100.0 * kb / nb if nb else None
+        t_pct = 100.0 * kt / nt if nt else None
+        b_disc, c_disc = _discordant(this_results, base_results, pred)
+        rows.append((label, _share_cell(kb, nb), _share_cell(kt, nt),
+                     _mcnemar_delta_cell(t_pct, b_pct, b_disc, c_disc)))
+    return rows
+
+
+def _count_share_cell(k, n):
+    """`k/n (pct%)` for a per-tool row, or dash when n == 0."""
+    return "%d/%d (%s)" % (k, n, F.pct(100.0 * k / n)) if n else F.DASH
+
+
+def _by_tool_rows(label, ref_key, this_results, base_results, t_groups, b_groups):
+    """Heading row followed by indented per-tool sub-rows (top 5 by baseline count descending, rest in `other`)."""
+    b_map = {tool: (k, n) for tool, k, n in (b_groups or [])}
+    t_map = {tool: (k, n) for tool, k, n in (t_groups or [])}
+    if base_results is not None:
+        ordered = sorted(set(b_map) | set(t_map),
+                         key=lambda tool: (-b_map.get(tool, (0, 0))[1], -t_map.get(tool, (0, 0))[1], tool))
+    else:
+        ordered = sorted(t_map, key=lambda tool: (-t_map[tool][1], tool))
+    if not ordered:
+        return []
+    buckets = [(tool, {tool}) for tool in ordered[:5]]
+    if len(ordered) > 5:
+        buckets.append(("other", set(ordered[5:])))
+    rows = [(label, "", "", "")]
+    for name, tool_set in buckets:
+        pred = lambda r, k=ref_key, ts=tool_set: (
+            bool(r["ref"][k])
+            if (r.get("ref") and r["ref"].get("ok") and (r["ref"].get("first") or grading.TEXT_ONLY) in ts)
+            else None
+        )
+        kt, nt = _bool_counts(this_results, pred)
+        tcell = _count_share_cell(kt, nt)
+        if base_results is not None:
+            kb, nb = _bool_counts(base_results, pred)
+            bcell = _count_share_cell(kb, nb)
+            b_pct = 100.0 * kb / nb if nb else None
+            t_pct = 100.0 * kt / nt if nt else None
+            b_disc, c_disc = _discordant(this_results, base_results, pred)
+            dcell = _mcnemar_delta_cell(t_pct, b_pct, b_disc, c_disc)
+        else:
+            bcell, dcell = "", ""
+        rows.append((Cell("  " + name, md="\u21b3 " + name), bcell, tcell, dcell))
     return rows
 
 
@@ -287,11 +520,27 @@ def reference_rows(this_results, base_results=None):
     b = ref.stats(base_results) if base_results else None
     rows = []
     for label, key, kind in ref.ROWS:
-        bv = b[key] if b else None
-        rows.append((label, ref.value_text(bv, kind) if b else "", ref.value_text(t[key], kind),
-                     Cell(ref.delta_text(t[key], bv, kind), "dim") if b else ""))
-    for label, key in ref.BY_TOOL_ROWS:
-        rows.append((label, ref.by_tool_text(b[key]) if b else "", ref.by_tool_text(t[key]), ""))
+        if kind == "pct":
+            pred = lambda r, k=key: (bool(r["ref"][k])
+                                     if (r.get("ref") and r["ref"].get("ok") and r["ref"].get(k) is not None)
+                                     else None)
+            kt, nt = _bool_counts(this_results, pred)
+            tcell = _share_cell(kt, nt)
+            if b:
+                kb, nb = _bool_counts(base_results, pred)
+                bcell = _share_cell(kb, nb)
+                b_disc, c_disc = _discordant(this_results, base_results, pred)
+                dcell = _mcnemar_delta_cell(t[key], b[key], b_disc, c_disc)
+            else:
+                bcell, dcell = "", ""
+            rows.append((label, bcell, tcell, dcell))
+        else:
+            bv = b[key] if b else None
+            rows.append((label, ref.value_text(bv, kind) if b else "", ref.value_text(t[key], kind),
+                         Cell(ref.delta_text(t[key], bv, kind), "dim") if b else ""))
+    for label, key, ref_key in ref.BY_TOOL_ROWS:
+        rows.extend(_by_tool_rows(label, ref_key, this_results, base_results if b else None,
+                                  t[key], b[key] if b else None))
     return rows
 
 
@@ -353,9 +602,11 @@ def run_blocks(e, comparison=None, cases=None, anomalies=None, titles=True, inte
     if b and not b["requests"]:
         b = None
     base_label = comparison.base["label"] if b else None
+    metric_shares = ((share_rows(res, bres) + reference_rows(res, bres)) if b
+                     else (single_share_rows(res) + reference_rows(res)))
     out += ["### Metrics"] + client_table(s, b, "This run" if b else e["label"], base_label,
-                                          (share_rows(res, bres) + reference_rows(res, bres)) if b else None,
-                                          reference_rows(res))
+                                          metric_shares,
+                                          this_results=res if b else None, base_results=bres if b else None)
     if s["paused_note"]:
         out.append(Note(s["paused_note"]))
     changes = R.verdict_changes(res, bres) if bres else []
