@@ -80,18 +80,74 @@ def load_reference(path, suite, sha, match):
     return Reference(baseline, match)
 
 
-def temperature_warning(reference, run_header, match):
-    """One line when `--match calls|exact` compares a run, or the reference, that was not sent at temperature 0 (sampling
-    noise then dominates the differences); None otherwise. `run_header`: the run's state header."""
-    if match == "step":
+def run_label(header):
+    """The state label of a run header (model label with note, if any)."""
+    h = header or {}
+    return with_note(model_label(h.get("model"), h.get("model_info")), h.get("note"))
+
+
+def baseline_name(base_run):
+    """Role label for a --compare-state baseline run in reference warnings."""
+    return "the baseline (%s)" % os.path.basename(base_run.path) if base_run.path else "the baseline"
+
+
+def _temp_clause(who, temp, plural=False):
+    """Describe why `who` was not sent at temperature 0 (`temp` is None for server default or a non-zero number)."""
+    if temp is None:
+        return "%s had temperature not set (server default)" % who
+    return "%s %s sent at temperature %g" % (who, "were" if plural else "was", temp)
+
+
+def temperature_warning(ref_run, run_header, match, run_name=None):
+    """One line when `--match targets|calls|exact` compares a run, or the picked reference, that was not sent at
+    temperature 0 (sampling noise then dominates the differences); None otherwise."""
+    if match == "step" or ref_run is None:
         return None
-    temps = {"this run": (run_header.get("request") or {}).get("temperature"),
-             "the reference": (reference.baseline.blocks()[0].header.get("request") or {}).get("temperature")}
-    bad = [who for who, t in temps.items() if t != 0]
-    if not bad:
+    run_t = ((run_header or {}).get("request") or {}).get("temperature")
+    ref_t = ref_run.temperature
+    if run_t == 0 and ref_t == 0:
         return None
-    return ("--match %s: %s %s not sent at temperature 0, so sampling noise dominates the differences "
-            "(use --temperature 0 for both)" % (match, " and ".join(bad), "were" if len(bad) > 1 else "was"))
+    who = run_name or "this run"
+    if run_t == ref_t:
+        detail = _temp_clause("%s and the reference" % who, run_t, plural=True)
+    else:
+        sides = [(who, run_t), ("the reference", ref_t)]
+        detail = " and ".join(_temp_clause(w, t) for w, t in sides if t != 0)
+    return ("--match %s: %s, so sampling noise dominates the differences "
+            "(use --temperature 0 for both)" % (match, detail))
+
+
+_UNSET_REQUEST = {"thinking": "as recorded", "reasoning_effort": "server default"}
+
+
+def _req_value(req, key):
+    """Readable value of a request setting (`thinking` or `reasoning_effort`), naming unset defaults clearly."""
+    v = req.get(key)
+    return _UNSET_REQUEST[key] if v is None else str(v)
+
+
+def thinking_warning(ref_run, run_header, run_name=None):
+    """One line when `request.thinking` or `request.reasoning_effort` differ between the run and the picked reference;
+    None otherwise."""
+    if ref_run is None:
+        return None
+    run_req = (run_header or {}).get("request") or {}
+    ref_req = (ref_run.header or {}).get("request") or {}
+    who = run_name or "this run"
+    diffs = []
+    for key in ("thinking", "reasoning_effort"):
+        if run_req.get(key) != ref_req.get(key):
+            diffs.append("%s (%s: %s, reference: %s)"
+                         % (key.replace("_", " "), who, _req_value(run_req, key), _req_value(ref_req, key)))
+    if not diffs:
+        return None
+    return "--reference: different %s" % "; ".join(diffs)
+
+
+def warnings(ref_run, run_header, match, run_name=None):
+    """All warnings for judging a run against `ref_run`."""
+    return [w for w in (temperature_warning(ref_run, run_header, match, run_name=run_name),
+                        thinking_warning(ref_run, run_header, run_name=run_name)) if w]
 
 
 # -- one answer against another ------------------------------------------------------------------------------
@@ -332,7 +388,6 @@ def judge(m, ref, match, label=""):
         text = not calls and _flat(_text(m)) == _flat(_text(ref))
     out["ref"] = {"ok": True, "label": label, "step": cat == rcat, "tools": names == rnames, "targets": targets_diff is None,
                   "calls": calls_diff is None, "first": rnames[0] if rnames else grading.TEXT_ONLY,
-                  "first_calls": calls_diff is None, "first_targets": targets_diff is None,
                   "text": text, "tokens": ref.get("tokens"),
                   "sim": args_similarity(calls, rcalls) if calls and names == rnames else None}
     if m.get("eval_result") == "FAIL":
@@ -428,3 +483,13 @@ def line(st):
              for name, key, kind in ROWS]
     tail = " (%d turns%s)" % (st["turns"], ", %d without a reference answer" % st["missing"] if st["missing"] else "")
     return "vs reference %s: %s%s" % (st["label"], " · ".join(parts), tail)
+
+
+def coverage_note(st):
+    """A note when more than 10% of judged turns have no reference answer (the percentages then describe a subset);
+    None otherwise."""
+    total = st["turns"] + st["missing"]
+    if not total or st["missing"] * 10 <= total:
+        return None
+    return ("%d of %d judged turns (%s) had no reference answer; the percentages above describe the %d covered turns"
+            % (st["missing"], total, F.pct(100 * st["missing"] / total), st["turns"]))

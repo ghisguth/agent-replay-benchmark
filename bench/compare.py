@@ -327,6 +327,9 @@ def run_blocks(e, comparison=None, cases=None, anomalies=None, titles=True, inte
     ref_stats = ref.stats(all_res)
     if ref_stats:
         out.append(report.Line(ref.line(ref_stats)))
+        cov_note = ref.coverage_note(ref_stats)
+        if cov_note:
+            out.append(report.Note(cov_note))
     if interrupted:
         out.append(R.interrupted_line(interrupted, len(all_res)))
     if cases is not None:

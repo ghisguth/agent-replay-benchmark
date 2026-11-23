@@ -7,12 +7,20 @@ follow, and the agreement numbers. Canned results, no server.
 import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import isolation  # noqa: E402,F401
+import isolation  # noqa: F401 imported for its side effect (test isolation)
 
-from bench import reference as ref  # noqa: E402
+from bench import (
+    compare,
+    report,
+    state,
+)
+from bench import (
+    reference as ref,
+)
 
 
 def call(name, **args):
@@ -249,6 +257,83 @@ class Programs(unittest.TestCase):
 
 
 P2 = ref.programs
+
+
+class WarningsAndCoverage(unittest.TestCase):
+    """Per-block temperature warnings, thinking/reasoning_effort mismatch warnings, and missing-reference notes."""
+
+    def _write_two_block_ref(self, td):
+        path = os.path.join(td, "ref.jsonl")
+        w = state.StateWriter(path)
+        for model, temp in (("model-a", 0), ("model-b", 0.6)):
+            w.write({
+                "type": "run", "schema": 1, "suite": "coding",
+                "backend": "h:1", "model": model,
+                "fixture": {"file": "fx.json.gz", "sha256": "abc"},
+                "request": {"temperature": temp, "thinking": "on"},
+            })
+            w.write(state.result_record(res([call("bash", command="ls")])))
+        w.close()
+        return path
+
+    def test_two_block_reference_warning_follows_picked_block(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = self._write_two_block_ref(td)
+            loaded = ref.load_reference(path, "coding", "abc", "calls")
+            run_hdr = {"request": {"temperature": 0, "thinking": "on"}}
+            # Picking model-a (temperature 0): no warning
+            ref_a = loaded.run_for("h:1", "model-a")
+            self.assertIsNone(ref.temperature_warning(ref_a, run_hdr, "calls"))
+            # Picking model-b (temperature 0.6): warns about the reference
+            ref_b = loaded.run_for("h:1", "model-b")
+            w = ref.temperature_warning(ref_b, run_hdr, "calls")
+            self.assertIsNotNone(w)
+            self.assertIn("the reference was sent at temperature 0.6", w)
+
+    def test_temperature_none_against_zero_reference_says_not_set(self):
+        ref_run = ref.ReferenceRun({}, {"request": {"temperature": 0}}, "r.jsonl", "REF")
+        w = ref.temperature_warning(ref_run, {"request": {"temperature": None}}, "calls")
+        self.assertIsNotNone(w)
+        self.assertIn("temperature not set (server default)", w)
+        self.assertNotIn("the reference", w)
+
+    def test_thinking_and_reasoning_effort_mismatch(self):
+        ref_on = ref.ReferenceRun({}, {"request": {"temperature": 0, "thinking": "on"}}, "r.jsonl", "REF")
+        w = ref.thinking_warning(ref_on, {"request": {"temperature": 0, "thinking": "off"}})
+        self.assertIsNotNone(w)
+        self.assertEqual(len(w.splitlines()), 1)
+        self.assertIn("thinking", w)
+        self.assertIsNone(ref.thinking_warning(ref_on, {"request": {"temperature": 0, "thinking": "on"}}))
+        # Unset thinking says "as recorded"; unset reasoning_effort says "server default"
+        ref_rec = ref.ReferenceRun({}, {"request": {"thinking": None}}, "r.jsonl", "REF")
+        w_rec = ref.thinking_warning(ref_rec, {"request": {"thinking": "off"}})
+        self.assertIn("reference: as recorded", w_rec)
+        ref_eff = ref.ReferenceRun({}, {"request": {"reasoning_effort": "high"}}, "r.jsonl", "REF")
+        w_eff = ref.thinking_warning(ref_eff, {"request": {"reasoning_effort": None}})
+        self.assertIsNotNone(w_eff)
+        self.assertIn("reasoning effort", w_eff)
+        self.assertIn("this run: server default", w_eff)
+
+    def test_coverage_note_above_ten_percent(self):
+        good = res([call("bash", command="ls")])
+        # 3 of 10 without a reference answer -> note appears
+        judged_partial = ([ref.judge(good, good, "calls", "REF") for _ in range(7)]
+                          + [ref.judge(good, None, "calls", "REF") for _ in range(3)])
+        st_partial = ref.stats(judged_partial)
+        note = ref.coverage_note(st_partial)
+        self.assertIsNotNone(note)
+        self.assertIn("3 of 10", note)
+        entry_partial = {"name": "m", "label": "m", "results": {f"t{i}": r for i, r in enumerate(judged_partial)}}
+        blocks = compare.run_blocks(entry_partial)
+        notes = [b for b in blocks if isinstance(b, report.Note) and "no reference answer" in str(b)]
+        self.assertEqual(len(notes), 1)
+        # 0 of 10 without a reference answer -> no note
+        judged_full = [ref.judge(good, good, "calls", "REF") for _ in range(10)]
+        self.assertIsNone(ref.coverage_note(ref.stats(judged_full)))
+        entry_full = {"name": "m", "label": "m", "results": {f"t{i}": r for i, r in enumerate(judged_full)}}
+        blocks_full = compare.run_blocks(entry_full)
+        notes_full = [b for b in blocks_full if isinstance(b, report.Note) and "no reference answer" in str(b)]
+        self.assertEqual(notes_full, [])
 
 
 if __name__ == "__main__":

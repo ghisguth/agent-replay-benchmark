@@ -85,9 +85,11 @@ def display_state(load_state_path, target_test_ids=None, compare_state_path=None
         h = targets[0].get("header") or {} if targets else {}
         reference = reference_mod.load_reference(reference_path, h.get("suite"), (h.get("fixture") or {}).get("sha256"), match)
         for t in targets:
+            ref_run = reference.run_for(t["backend"], t["name"])
             raw_results[t["key"]] = reference.judge_all(raw_results[t["key"]], t["backend"], t["name"])
-            warning = reference_mod.temperature_warning(reference, t.get("header") or {}, match)
-            if warning:
+            th = t.get("header") or {}
+            run_name = None if len(targets) == 1 else reference_mod.run_label(th)
+            for warning in reference_mod.warnings(ref_run, th, match, run_name=run_name):
                 report.warn(warning)
     out = output()
     ids = sorted({i for results in raw_results.values() for i in results})
@@ -103,7 +105,11 @@ def display_state(load_state_path, target_test_ids=None, compare_state_path=None
         if base_run:
             if reference:
                 bh = base_run.header
+                base_ref = reference.run_for(bh.get("backend"), bh.get("model"))
                 base_run.results = reference.judge_all(base_run.results, bh.get("backend"), bh.get("model"))
+                for warning in reference_mod.warnings(base_ref, bh, match,
+                                                      run_name=reference_mod.baseline_name(base_run)):
+                    report.warn(warning)
             base_runs[key] = base_run
         out.target_start(target, has_stats, shown, base_run)
         for metrics in shown:

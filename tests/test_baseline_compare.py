@@ -41,8 +41,10 @@ def result(cid, speed, tools=("bash",), verdict="PASS", i=0):
 def write(path, blocks, suite="coding"):
     """blocks: [(model, kwargs of target(), speed, {case id: (tools, verdict)}, note)]; one file, one block each."""
     w = state.StateWriter(path)
-    for model, tkw, speed, special, note in blocks:
-        h = state.make_header(suite, target(model, **tkw), request={"temperature": None, "reasoning_effort": None},
+    for model, tkw0, speed, special, note in blocks:
+        tkw = dict(tkw0)
+        req = tkw.pop("request", {"temperature": None, "reasoning_effort": None})
+        h = state.make_header(suite, target(model, **tkw), request=req,
                               fixture_path=None, argv=[], selection=None, started_at="2026-11-07T10:00:00+00:00", note=note)
         w.write(h)
         raw = {}
@@ -63,6 +65,10 @@ def run(*argv):
             if e.code not in (0, None):
                 raise
     return ANSI.sub("", out.getvalue()), err.getvalue()
+
+
+def warning_lines(err):
+    return [ln for ln in err.splitlines() if ln.startswith("warning:")]
 
 
 class Base(unittest.TestCase):
@@ -375,9 +381,50 @@ class AgainstReference(Base):
     def test_temperature_warning_with_calls_but_not_with_step(self):
         a, _, ref = self.files()
         _, err = run("--state", a, "--reference", ref, "--match", "calls", "--no-mdcat")
-        self.assertIn("not sent at temperature 0", err)
+        self.assertIn("temperature not set (server default)", err)
         _, err = run("--state", a, "--reference", ref, "--no-mdcat")
         self.assertNotIn("temperature", err)
+
+    def test_two_block_reference_picks_matching_block_for_warning(self):
+        ref = self.make("r.jsonl", [
+            ("model-a", {"request": {"temperature": 0, "thinking": None}}, 30.0, None, None),
+            ("model-b", {"request": {"temperature": 0.6, "thinking": None}}, 30.0, None, None),
+        ])
+        a = self.make("a.jsonl", [("model-b", {"request": {"temperature": 0, "thinking": None}}, 30.0, None, None)])
+        _, err = run("--state", a, "--reference", ref, "--match", "calls", "--no-mdcat")
+        warns = warning_lines(err)
+        self.assertEqual(len(warns), 1)
+        self.assertIn("0.6", warns[0])
+
+    def test_thinking_mismatch_warning_and_same_settings_silent(self):
+        ref = self.make("r.jsonl", [("ref", {"request": {"temperature": 0, "thinking": "on"}}, 30.0, None, None)])
+        off = self.make("off.jsonl", [("a", {"request": {"temperature": 0, "thinking": "off"}}, 30.0, None, None)])
+        on = self.make("on.jsonl", [("a", {"request": {"temperature": 0, "thinking": "on"}}, 30.0, None, None)])
+        _, err = run("--state", off, "--reference", ref, "--match", "targets", "--no-mdcat")
+        warns = warning_lines(err)
+        self.assertEqual(len(warns), 1)
+        self.assertIn("thinking", warns[0])
+        _, err = run("--state", on, "--reference", ref, "--match", "targets", "--no-mdcat")
+        self.assertEqual(warning_lines(err), [])
+
+    # passes-at-base: guards that a clean --reference run prints none of the new warnings
+    def test_readme_workflow_has_no_warnings(self):
+        ref = self.make("r.jsonl", [("ref", {"request": {"temperature": 0, "thinking": None}}, 30.0, None, None)])
+        a = self.make("a.jsonl", [("a", {"request": {"temperature": 0, "thinking": None}}, 30.0, None, None)])
+        _, err = run("--state", a, "--reference", ref, "--match", "targets", "--no-mdcat")
+        self.assertEqual(warning_lines(err), [])
+
+    def test_compare_state_baseline_same_model_warns_as_the_baseline(self):
+        ref = self.make("r.jsonl", [("ref", {"request": {"temperature": 0, "thinking": "on"}}, 30.0, None, None)])
+        a = self.make("a.jsonl", [("same-model", {"request": {"temperature": 0, "thinking": "on"}}, 30.0, None, None)])
+        b = self.make("b.jsonl", [
+            ("same-model", {"request": {"temperature": 0.6, "thinking": "on"}}, 30.0, None, None),
+        ])
+        _, err = run("--state", a, "--compare-state", b, "--reference", ref, "--match", "calls", "--no-mdcat")
+        warns = warning_lines(err)
+        self.assertEqual(len(warns), 1)
+        self.assertIn("the baseline (b.jsonl)", warns[0])
+        self.assertIn("0.6", warns[0])
 
 
 class BaseCell(unittest.TestCase):

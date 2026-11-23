@@ -191,6 +191,16 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(shown.returncode, 0, shown.stdout[-1500:] + shown.stderr[-1500:])
         self.assertIn("same calls 100%", shown.stdout)
 
+    def test_reference_warns_about_live_run_temperature(self):
+        srv = self.server()
+        ref = self.path("ref.jsonl")
+        self.run_ok(srv, *REPLAY, "--temperature", "0", "--state-file", ref)
+        r = self.run_ok(srv, *REPLAY, "--temperature", "0.6", "--reference", ref,
+                        "--match", "targets", "--no-save-state")
+        warns = [ln for ln in r.stderr.splitlines() if ln.startswith("warning:")]
+        self.assertEqual(len(warns), 1, warns)
+        self.assertIn("this run was sent at temperature 0.6", warns[0])
+
     def test_state_replays_without_a_server(self):
         srv = self.server()
         state = self.path("s.jsonl")

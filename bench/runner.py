@@ -345,9 +345,18 @@ def _run_target(ctx, tr):
     if tr.base_run:
         if ctx.reference:  # the baseline is judged against the reference too
             bh = tr.base_run.header
+            base_ref = ctx.reference.run_for(bh.get("backend"), bh.get("model"))
             tr.base_run.results = ctx.reference.judge_all(tr.base_run.results, bh.get("backend"), bh.get("model"))
+            for warning in reference_mod.warnings(base_ref, bh, ctx.reference.match,
+                                                  run_name=reference_mod.baseline_name(tr.base_run)):
+                report.warn(warning)
         ctx.base_runs[key] = tr.base_run
     ref_run = ctx.reference.run_for(target["backend"], target["name"]) if ctx.reference else None
+    if ref_run is not None:
+        th = target.get("header") or {}
+        run_name = None if ctx.n_targets == 1 else reference_mod.run_label(th)
+        for warning in reference_mod.warnings(ref_run, th, ctx.reference.match, run_name=run_name):
+            report.warn(warning)
     if not deferred:
         out.target_start(target, tr.has_stats, ctx.test_cases, tr.base_run)
         tr.started = True
@@ -476,9 +485,6 @@ def run_benchmark(mode, target_test_ids=None,
     if reference_path:
         reference = reference_mod.load_reference(
             reference_path, mode, state_mod.file_sha256(replay["fixture"]) if replay and os.path.exists(replay["fixture"]) else None, match)
-        warning = reference_mod.temperature_warning(reference, {"request": {"temperature": temperature}}, match)
-        if warning:
-            report.warn(warning)
     test_cases, selection_summary = _select_cases(mode, target_test_ids, replay, out)
 
     spinner = ProgressAnimation()
