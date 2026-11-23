@@ -26,14 +26,14 @@ if ROOT not in sys.path:
 
 from bench import fmt as F  # noqa: E402
 from bench import (  # noqa: E402
-    paths,  # noqa: E402
+    noise,
+    paths,
     report,
     results,
 )
 from bench.cases import grading, replay  # noqa: E402
 from bench.report import Cell, Note, Table  # noqa: E402
-from bench.resume import resolve_state  # noqa: E402
-from bench.state import read_blocks, same_suite  # noqa: E402
+from bench.state import same_suite  # noqa: E402 the repo root is put on sys.path above
 
 
 def run_first_step(r):
@@ -82,53 +82,11 @@ def stream_group_of(r):
 
 
 def load_runs(paths_or_args, user_labels=None):
-    user_labels = dict(user_labels or {})
-    raw_runs = []
-
-    files_to_load = []
-    for item in paths_or_args:
-        if "=" in item and not os.path.exists(item):
-            lbl, path = item.split("=", 1)
-            user_labels[path] = lbl
-            user_labels[os.path.basename(path)] = lbl
-            files_to_load.append(path)
-        else:
-            files_to_load.append(item)
-
-    for p in files_to_load:
-        try:
-            p = resolve_state(p)  # a path, or a name found in states/, fixtures/refs/ or fixtures/samples/
-            blocks = read_blocks(p)
-        except Exception as e:
-            print(f"warning: cannot read {p}: {e}", file=sys.stderr)
-            continue
-        stem = os.path.splitext(os.path.basename(p))[0]
-        for idx, b in enumerate(blocks):
-            h = b.get("header") or {}
-            model = h.get("model") or "unknown"
-            dev = ((h.get("device") or {}) if isinstance(h.get("device"), dict) else {}).get("name") or (
-                h.get("device") if isinstance(h.get("device"), str) else ""
-            )
-            server = h.get("server") or {}
-            server_version = server.get("version") if isinstance(server, dict) else (server if isinstance(server, str) else None)
-            fixture = h.get("fixture") or {}
-            fixture_sha = fixture.get("sha256") if isinstance(fixture, dict) else None
-            fixture_file = fixture.get("file") if isinstance(fixture, dict) else (fixture if isinstance(fixture, str) else None)
-
-            raw_runs.append({
-                "path": p,
-                "stem": stem,
-                "index": idx,
-                "header": h,
-                "results": b.get("results") or {},
-                "model": model,
-                "device": dev,
-                "server_version": server_version,
-                "suite": h.get("suite"),
-                "fixture_sha": fixture_sha,
-                "fixture_file": fixture_file,
-            })
-
+    files_to_load, labels = noise.parse_state_args(paths_or_args, user_labels)
+    raw_runs = noise.read_run_blocks(
+        files_to_load,
+        on_error=lambda p, e: print(f"warning: cannot read {p}: {e}", file=sys.stderr),
+    )
     if not raw_runs:
         return []
 
@@ -153,32 +111,7 @@ def load_runs(paths_or_args, user_labels=None):
     if not runs:
         return []
 
-    # Assign initial labels
-    for r in runs:
-        override = user_labels.get(r["path"]) or user_labels.get(os.path.basename(r["path"])) or user_labels.get(r["stem"])
-        if override:
-            r["label"] = f"{override} #{r['index']+1}" if r["index"] > 0 else override
-        else:
-            r["label"] = f"{r['model']}@{r['device']}" if r["device"] else r["model"]
-
-    # Disambiguate if duplicate labels
-    counts = {}
-    for r in runs:
-        counts[r["label"]] = counts.get(r["label"], 0) + 1
-
-    for r in runs:
-        override = user_labels.get(r["path"]) or user_labels.get(os.path.basename(r["path"])) or user_labels.get(r["stem"])
-        if not override and counts[r["label"]] > 1:
-            r["label"] = f"{r['stem']} #{r['index']+1}" if r["index"] > 0 else r["stem"]
-
-    seen = {}
-    for r in runs:
-        n = seen.get(r["label"], 0) + 1
-        seen[r["label"]] = n
-        if n > 1:
-            r["label"] = f"{r['label']} #{n}"
-
-    return runs
+    return noise.assign_run_labels(runs, labels)
 
 
 def load_checks(runs):

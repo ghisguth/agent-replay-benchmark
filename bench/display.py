@@ -3,7 +3,7 @@
 import os
 import shlex
 
-from . import compare, perf, report
+from . import compare, noise, perf, report
 from . import reference as reference_mod
 from . import results as R
 from . import state as state_mod
@@ -61,13 +61,8 @@ def print_final(out, ordered_targets, raw_results, base_runs, mdcat, state_paths
              est=perf.has_new_estimate(saved + entries))
 
 
-def display_state(load_state_path, target_test_ids=None, compare_state_path=None, mdcat=True, reference_path=None,
-                  match="step"):
-    """Show a saved run again (no server): each model block of the file as a finished run, compared case by case with
-    the --compare-state file when given. `target_test_ids` narrows a smoke state to those cases. With `reference_path`
-    (--reference) the run and its baseline are both judged against that run by `match`."""
-    raw_results, targets = load_state(load_state_path)
-    baseline = load_baseline(compare_state_path) if compare_state_path else None
+def _narrow_and_check(load_state_path, raw_results, targets, target_test_ids, baseline):
+    """Narrow each block to the --test ids (smoke or sanity only) and check the baseline matches its suite."""
     for t in targets:
         h = t.get("header") or {}
         if target_test_ids:
@@ -80,17 +75,62 @@ def display_state(load_state_path, target_test_ids=None, compare_state_path=None
             raw_results[t["key"]] = {i: raw_results[t["key"]][i] for i in target_test_ids}
         if baseline:
             check_baseline(baseline, h.get("suite"), (h.get("fixture") or {}).get("sha256"))
+
+
+def _warn_floor_once(floor, ref_run, warned_floor):
+    """The noise floor's config warning for this reference run, printed once per distinct text."""
+    fw = noise.config_warning(floor, ref_run)
+    if fw and fw not in warned_floor:
+        warned_floor.add(fw)
+        report.warn(fw)
+
+
+def _judge_by_reference(reference_path, noise_floor_path, raw_results, targets, match, warned_floor):
+    """--reference: judge every block against the reference run. Returns (reference, noise floor or None)."""
+    h = targets[0].get("header") or {} if targets else {}
+    suite = h.get("suite")
+    sha = (h.get("fixture") or {}).get("sha256")
+    reference = reference_mod.load_reference(reference_path, suite, sha, match)
+    floor = noise.load_floor(noise_floor_path, suite=suite, sha=sha) if noise_floor_path else None
+    for t in targets:
+        t["noise_floor"] = floor
+        ref_run = reference.run_for(t["backend"], t["name"])
+        raw_results[t["key"]] = reference.judge_all(raw_results[t["key"]], t["backend"], t["name"])
+        th = t.get("header") or {}
+        run_name = None if len(targets) == 1 else reference_mod.run_label(th)
+        for warning in reference_mod.warnings(ref_run, th, match, run_name=run_name):
+            report.warn(warning)
+        _warn_floor_once(floor, ref_run, warned_floor)
+    return reference, floor
+
+
+def _judge_baseline(base_run, reference, floor, match, warned_floor):
+    """Judge the --compare-state baseline against the same reference run."""
+    bh = base_run.header
+    base_ref = reference.run_for(bh.get("backend"), bh.get("model"))
+    base_run.results = reference.judge_all(base_run.results, bh.get("backend"), bh.get("model"))
+    base_name = reference_mod.baseline_name(base_run)
+    for warning in reference_mod.warnings(base_ref, bh, match, run_name=base_name):
+        report.warn(warning)
+    _warn_floor_once(floor, base_ref, warned_floor)
+
+
+def display_state(load_state_path, target_test_ids=None, compare_state_path=None, mdcat=True, reference_path=None,
+                  match="step", noise_floor_path=None):
+    """Show a saved run again (no server): each model block of the file as a finished run, compared case by case with
+    the --compare-state file when given. `target_test_ids` narrows a smoke state to those cases. With `reference_path`
+    (--reference) the run and its baseline are both judged against that run by `match`."""
+    if noise_floor_path and not reference_path:
+        raise UserError("--noise-floor needs --reference")
+    raw_results, targets = load_state(load_state_path)
+    baseline = load_baseline(compare_state_path) if compare_state_path else None
+    _narrow_and_check(load_state_path, raw_results, targets, target_test_ids, baseline)
     reference = None
+    floor = None
+    warned_floor = set()
     if reference_path:
-        h = targets[0].get("header") or {} if targets else {}
-        reference = reference_mod.load_reference(reference_path, h.get("suite"), (h.get("fixture") or {}).get("sha256"), match)
-        for t in targets:
-            ref_run = reference.run_for(t["backend"], t["name"])
-            raw_results[t["key"]] = reference.judge_all(raw_results[t["key"]], t["backend"], t["name"])
-            th = t.get("header") or {}
-            run_name = None if len(targets) == 1 else reference_mod.run_label(th)
-            for warning in reference_mod.warnings(ref_run, th, match, run_name=run_name):
-                report.warn(warning)
+        reference, floor = _judge_by_reference(reference_path, noise_floor_path, raw_results, targets, match,
+                                               warned_floor)
     out = output()
     ids = sorted({i for results in raw_results.values() for i in results})
     infos = [R.run_info("smoke", t) for t in targets]
@@ -104,12 +144,7 @@ def display_state(load_state_path, target_test_ids=None, compare_state_path=None
         base_run = baseline.run_for(target, info) if baseline else None
         if base_run:
             if reference:
-                bh = base_run.header
-                base_ref = reference.run_for(bh.get("backend"), bh.get("model"))
-                base_run.results = reference.judge_all(base_run.results, bh.get("backend"), bh.get("model"))
-                for warning in reference_mod.warnings(base_ref, bh, match,
-                                                      run_name=reference_mod.baseline_name(base_run)):
-                    report.warn(warning)
+                _judge_baseline(base_run, reference, floor, match, warned_floor)
             base_runs[key] = base_run
         out.target_start(target, has_stats, shown, base_run)
         for metrics in shown:

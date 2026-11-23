@@ -17,6 +17,7 @@ import re
 import shlex
 
 from . import fmt as F
+from . import noise
 from .baseline import check_baseline, load_baseline
 from .cases import grading
 from .state import file_sha256, model_label, with_note
@@ -436,11 +437,12 @@ def by_tool_text(groups, limit=6):
     return " \u00b7 ".join(shown)
 
 
-def stats(results):
+def stats(results, floor=None):
     """The agreement of a list of judged results with their reference, or None when none was judged: `turns` (answers
     compared, compactions and turns without a reference answer left out), `missing` (turns without one), `step`, `tools`,
     `targets`, `calls`, `text` (percent), `sim` (mean arguments similarity), `tokens` (output tokens as a ratio of the reference's),
-    `broken` (FAIL answers) and `loops` (FAILs for repeated calls or text)."""
+    `broken` (FAIL answers) and `loops` (FAILs for repeated calls or text). With `floor`, also `calls_stable` and
+    `calls_stable_turns` over turns stable in the noise floor."""
     judged = [r for r in results if r.get("ref") is not None]
     if not judged:
         return None
@@ -450,14 +452,19 @@ def stats(results):
     sims = [r["ref"]["sim"] for r in ok if r["ref"].get("sim") is not None]
     ref_tokens = sum(r["ref"].get("tokens") or 0 for r in ok)
     fails = [r for r in results if r.get("eval_result") == "FAIL" and r.get("kind") != "compaction"]
-    return {"label": judged[0]["ref"].get("label") or "reference", "turns": len(ok), "missing": len(judged) - len(ok),
-            "step": share("step", ok), "tools": share("tools", ok), "targets": share("targets", ok),
-            "calls": share("calls", ok), "text": share("text", texts),
-            "calls_by_tool": by_tool(ok, "calls"), "targets_by_tool": by_tool(ok, "targets"),
-            "sim": sum(sims) / len(sims) if sims else None,
-            "tokens": sum(r.get("tokens") or 0 for r in ok) / ref_tokens if ref_tokens else None,
-            "broken": len(fails),
-            "loops": sum(1 for r in fails if any(n.get("code") in _LOOP_CODES for n in grading.result_notes(r)))}
+    out = {"label": judged[0]["ref"].get("label") or "reference", "turns": len(ok), "missing": len(judged) - len(ok),
+           "step": share("step", ok), "tools": share("tools", ok), "targets": share("targets", ok),
+           "calls": share("calls", ok), "text": share("text", texts),
+           "calls_by_tool": by_tool(ok, "calls"), "targets_by_tool": by_tool(ok, "targets"),
+           "sim": sum(sims) / len(sims) if sims else None,
+           "tokens": sum(r.get("tokens") or 0 for r in ok) / ref_tokens if ref_tokens else None,
+           "broken": len(fails),
+           "loops": sum(1 for r in fails if any(n.get("code") in _LOOP_CODES for n in grading.result_notes(r)))}
+    if floor is not None:
+        stable_ok = [r for r in ok if floor.is_stable(r.get("id"), "calls")]
+        out["calls_stable"] = share("calls", stable_ok)
+        out["calls_stable_turns"] = len(stable_ok)
+    return out
 
 
 BY_TOOL_ROWS = (("Same calls by first tool", "calls_by_tool", "calls"),
@@ -480,11 +487,20 @@ def delta_text(t, b, kind):
     return F.signed_pt(t, b) if kind == "pct" else "%+.2f" % (t - b) if kind == "ratio" else "%+d" % (t - b)
 
 
-def line(st):
-    """The `vs reference <label>: ...` summary line of stats()."""
-    parts = ["%s %s" % (name.lower().replace(" %", "").replace("output tokens vs reference", "output tokens"),
-                        value_text(st[key], kind) if kind != "ratio" or key == "sim" else "x" + value_text(st[key], kind))
-             for name, key, kind in ROWS]
+def line(st, floor=None):
+    """The `vs reference <label>: ...` summary line of stats(), with self-agreement ratios when `floor` is set."""
+    parts = []
+    for name, key, kind in ROWS:
+        label = name.lower().replace(" %", "").replace("output tokens vs reference", "output tokens")
+        val = value_text(st[key], kind) if kind != "ratio" or key == "sim" else "x" + value_text(st[key], kind)
+        if floor is not None and key in noise.LEVELS and st[key] is not None:
+            share = noise.floor_share_text(st[key], floor.level_mean(key))
+            if share:
+                val += " \u00b7 " + share
+        parts.append("%s %s" % (label, val))
+        if floor is not None and key == "calls" and st.get("calls_stable_turns"):
+            parts.append("same calls on stable turns %s (%d turns)"
+                         % (value_text(st.get("calls_stable"), "pct"), st["calls_stable_turns"]))
     tail = " (%d turns%s)" % (st["turns"], ", %d without a reference answer" % st["missing"] if st["missing"] else "")
     return "vs reference %s: %s%s" % (st["label"], " · ".join(parts), tail)
 

@@ -10,7 +10,7 @@ import traceback
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from . import backend, paths, perf, report
+from . import backend, noise, paths, perf, report
 from . import fmt as F
 from . import reference as reference_mod
 from . import results as R
@@ -340,17 +340,23 @@ def _run_target(ctx, tr):
     deferred = warm is None and out.layout_needs_stats  # the columns wait for the first real result
     tr.writer, tr.path = _open_state(ctx, tr)
     tr.target["state_writer"] = tr.writer
+    tr.target["noise_floor"] = ctx.noise_floor
     if tr.path and tr.path not in ctx.state_paths:
         ctx.state_paths.append(tr.path)
     tr.base_run = ctx.baseline.run_for(target, ctx.infos[key]) if ctx.baseline else None
+    warned_floor = set()
     if tr.base_run:
         if ctx.reference:  # the baseline is judged against the reference too
             bh = tr.base_run.header
             base_ref = ctx.reference.run_for(bh.get("backend"), bh.get("model"))
             tr.base_run.results = ctx.reference.judge_all(tr.base_run.results, bh.get("backend"), bh.get("model"))
-            for warning in reference_mod.warnings(base_ref, bh, ctx.reference.match,
-                                                  run_name=reference_mod.baseline_name(tr.base_run)):
+            base_name = reference_mod.baseline_name(tr.base_run)
+            for warning in reference_mod.warnings(base_ref, bh, ctx.reference.match, run_name=base_name):
                 report.warn(warning)
+            fw = noise.config_warning(ctx.noise_floor, base_ref)
+            if fw and fw not in warned_floor:
+                warned_floor.add(fw)
+                report.warn(fw)
         ctx.base_runs[key] = tr.base_run
     ref_run = ctx.reference.run_for(target["backend"], target["name"]) if ctx.reference else None
     if ref_run is not None:
@@ -358,6 +364,10 @@ def _run_target(ctx, tr):
         run_name = None if ctx.n_targets == 1 else reference_mod.run_label(th)
         for warning in reference_mod.warnings(ref_run, th, ctx.reference.match, run_name=run_name):
             report.warn(warning)
+        fw = noise.config_warning(ctx.noise_floor, ref_run)
+        if fw and fw not in warned_floor:
+            warned_floor.add(fw)
+            report.warn(fw)
     if not deferred:
         out.target_start(target, tr.has_stats, ctx.test_cases, tr.base_run)
         tr.started = True
@@ -454,7 +464,8 @@ def run_benchmark(mode, target_test_ids=None,
                   compare_state_path=None, load_state_path=None,
                   warmup_first_test=False, reasoning_effort=None, temperature=None, thinking=None,
                   mdcat=True, replay=None, report_format="tui", prompt_progress=True, resume=None,
-                  preset=None, run_note=None, server_version=None, reference_path=None, match="step"):
+                  preset=None, run_note=None, server_version=None, reference_path=None, match="step",
+                  noise_floor_path=None):
     """Run a suite. ``replay`` ({"fixture": path, "max_context", "no_subagents", "turns"}) selects the
     replay suite named by ``mode`` (e.g. "coding") instead of the smoke cases.
 
@@ -475,18 +486,23 @@ def run_benchmark(mode, target_test_ids=None,
     report.configure(report_format)
     if load_state_path:  # no discovery, no requests: show the saved run again
         display_state(load_state_path, target_test_ids=target_test_ids, compare_state_path=compare_state_path, mdcat=mdcat,
-                      reference_path=reference_path, match=match)
+                      reference_path=reference_path, match=match, noise_floor_path=noise_floor_path)
         return
 
     out = output()
+    fixture_sha = state_mod.file_sha256(replay["fixture"]) if replay and os.path.exists(replay["fixture"]) else None
     baseline = None
     if compare_state_path:
         baseline = load_baseline(compare_state_path)
-        check_baseline(baseline, mode, state_mod.file_sha256(replay["fixture"]) if replay and os.path.exists(replay["fixture"]) else None)
+        check_baseline(baseline, mode, fixture_sha)
     reference = None
     if reference_path:
-        reference = reference_mod.load_reference(
-            reference_path, mode, state_mod.file_sha256(replay["fixture"]) if replay and os.path.exists(replay["fixture"]) else None, match)
+        reference = reference_mod.load_reference(reference_path, mode, fixture_sha, match)
+    floor = None
+    if noise_floor_path:
+        if not reference_path:
+            raise UserError("--noise-floor needs --reference")
+        floor = noise.load_floor(noise_floor_path, mode, fixture_sha)
     test_cases, selection_summary = _select_cases(mode, target_test_ids, replay, out)
 
     spinner = ProgressAnimation()
@@ -513,7 +529,8 @@ def run_benchmark(mode, target_test_ids=None,
     ctx = SimpleNamespace(
         mode=mode, out=out, spinner=spinner, progress_policy=PromptProgress(prompt_progress), test_cases=test_cases,
         resume=_resume_plan(resume, mode, replay, targets, test_cases) if resume else None, baseline=baseline,
-        reference=reference, infos={t["key"]: i for t, i in zip(targets, infos)}, replay=replay, preset=preset, run_note=run_note,
+        reference=reference, noise_floor=floor, infos={t["key"]: i for t, i in zip(targets, infos)},
+        replay=replay, preset=preset, run_note=run_note,
         selection=selection, request_settings=request_settings, cmdline=cmdline, run_started=datetime.now(),
         save_state=save_state, state_file=state_file, states_dir=states_dir or paths.default_states_dir(), reasoning_effort=reasoning_effort, thinking=thinking,
         temperature=temperature, warmup_first_test=warmup_first_test, mdcat=mdcat,

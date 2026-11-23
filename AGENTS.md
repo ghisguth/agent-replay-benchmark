@@ -23,12 +23,14 @@ notes: layout, rules and the design decisions below. User documentation is `READ
 - `bench/`: runner, transport, outputs, live line, display, telemetry, state (JSONL; a `route` line records an LM
   Studio /api/v0 to /v1 switch after the header), endpoint parsing, `backend.py` (server and model probes),
   `discovery.py`, `compare.py` (comparison against a baseline), `reference.py` (`--reference`: one answer against
-  another run's answer, the agreement numbers), `report.py` (markdown & TUI tables), `perf.py` (context and append
-  breakdown tables); `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `replay.py`, `grading.py`,
-  `context_checks.py`, `tools.py`, `judge.py`).
+  another run's answer, the agreement numbers), `noise.py` (noise floor measurement and `--noise-floor` support),
+  `report.py` (markdown & TUI tables), `perf.py` (context and append breakdown tables); `bench/cases/` suites and
+  grading (`smoke.py`, `sanity.py`, `replay.py`, `grading.py`, `context_checks.py`, `tools.py`, `judge.py`).
 - `tools/`: maintainer tools.
-  - Results: `triage_states.py` (incremental triage of states/), `add_ref.py` (scrubs and adds a reference run, or a sample with `--sample`), `build_checks.py` (rebuilds the expectation sidecar from the reference states; counts distinct models), `replay_divergence.py` (divergence matrix and split turns).
-  - Checks: `check.py` with `ruff-strict.toml` (`make check`, `check-task`, `check-release`; see Agent workflow).
+  - Results: `triage_states.py` (incremental triage of states/), `add_ref.py` (scrubs and adds a reference run, or a
+    sample with `--sample`), `build_checks.py` (rebuilds the expectation sidecar from the reference states; counts
+    distinct models), `replay_divergence.py` (divergence matrix and split turns), `noise_floor.py` (pairwise noise
+    floor across repeated runs of one configuration).
   - Testing: `mock_server.py` (llamacpp, mtplx, generic, ollama, lmstudio, mlx-dspark, mlx_lm flavours on 127.0.0.1, used by `make integration`).
   - Capture and fixture build (`docs/capture-traces.md`): `proxy.py` (records request/response pairs), `omp_session.py`, `omp_requests.py`, `omp_tokens.py`, `omp_fixture.py` (session to fixture), `judge_fixture.py` (the `judge` fixture), `omp_session_pii_scan.py` with `pii_patterns.py` (PII scan), `omp-prompt-digest.ts` (independent check of omp's prompt digest).
 - `fixtures/`: built replay fixtures (`conv-3.json.gz` for `coding`, `judge.json.gz` for `judge`), redacted, committed. `fixtures/refs/`: reference runs of high-fidelity models, the expected answers (host names scrubbed before adding; only these feed `conv-3.checks.json`). `fixtures/samples/`: shipped runs of other models and engines, among them the quickstart run of every engine on an M2 Max 64GB, to compare with `--compare-state`, never used for grading. `sources/` is gitignored scratch for raw inputs.
@@ -121,14 +123,18 @@ gitignored `--names` file. The user decides what session content may be publishe
   recording took it or at least two distinct reference models did. Several quants or runs of one model count once.
   Argument-level agreement is not built.
 - `--reference STATE` (`bench/reference.py`) replaces the recording and the accepted steps with one run as the
-  yardstick, `--match step|targets|calls|exact` says what is the same answer (first step category; same tools in order on the same
-  targets: file without line range, set of bash programs, path; same calls in order, `i`
-  ignored, whitespace-normalised text; exact text and `i`). It is a post-pass view over the normal grading, like
+  yardstick, `--match step|targets|calls|exact` says what is the same answer (first step category; same tools in
+  order on the same targets: file without line range, set of bash programs, path; same calls in order, `i` ignored,
+  whitespace-normalised text; exact text and `i`). It is a post-pass view over the normal grading, like
   `--compare-state`: stored verdicts stay the normal ones (the header records `reference`), FAIL stays FAIL, a
   compaction or a turn the reference has no usable answer to keeps its normal verdict. It applies to a live run, to
   `--state` and to the `--compare-state` baseline. Per-turn agreement (first step, tools, calls, text, args
-  similarity, tokens, broken, loops; same targets for every level, and calls/targets by the reference's first tool) feeds a `vs reference` line and Metrics rows. `targets`, `calls` and `exact` warn when a
-  side was not run at temperature 0.
+  similarity, tokens, broken, loops; same targets for every level, and calls/targets by the reference's first tool)
+  feeds a `vs reference` line and Metrics rows. `targets`, `calls` and `exact` warn when a side was not run at
+  temperature 0. `--noise-floor FILE` (`bench/noise.py`, written by `tools/noise_floor.py --write`) adds share-of-floor
+  figures and `Same calls on stable turns %` to `--reference` reports, validating fixture sha256 and warning when the
+  floor's config (model, quant, server, temperature, thinking, reasoning effort) differs from the reference. A share
+  above 100% indicates sampling noise at small `n` or a floor from another configuration.
 - References (`fixtures/refs/`) are the expected answers and the only input of `tools/build_checks.py`. Samples
   (`fixtures/samples/`) are for comparison only.
 

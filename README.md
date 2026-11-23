@@ -295,9 +295,26 @@ the reference's, broken calls and loops. Two heading rows, `Same calls by first 
 `Same targets by first tool`, expand into indented per-tool sub-rows (top 5 by turn count, the rest folded into
 `other`) showing `k/n (pct%)` and, with `--compare-state`, McNemar significance.
 
-Above temperature 0 sampling noise dominates: a model compared with itself at temperature 0.6 agrees on only about
-four in five calls. `--match targets`, `calls` and `exact` therefore warn when the run or the reference was not sent at
-temperature 0.
+Above temperature 0 sampling noise dominates: on the shipped 58-request `large` pairs, `Q8_0` at temperature 0.6
+(`llama.cpp b12117`, two runs with different speculative decoders — run notes `MTP` and `DFlash2`, so this floor mixes
+sampling noise with any decoder effect) agrees with itself on 88% (`77-94%`) of first steps, 48% (`36-61%`) of tool
+lists, 28% (`18-40%`) of targets, and 14% (`7-25%`) of full calls (only 8/58 turns agree on calls). At temperature 0,
+both shipped `UD-Q8_K_XL` pairs (with thinking and with `--thinking off`) are 100% (`94-100%`) identical across all
+58 turns at every level. `--match targets`, `calls`, and `exact` therefore warn when the run or the reference was not
+sent at temperature 0.
+
+To measure self-agreement from repeated runs of a configuration and normalize `--reference` reports against it:
+
+```bash
+python3 tools/noise_floor.py --write states/floor.json run1.jsonl run2.jsonl run3.jsonl
+python3 replay_bench.py --state quant.jsonl --reference ref.jsonl --match targets \
+    --noise-floor states/floor.json
+```
+
+`--noise-floor FILE` adds the share of the self-agreement floor next to each level (`step`, `tools`, `targets`, `calls`)
+in `vs reference` and Metrics, and inserts a `Same calls on stable turns %` row restricted to turns where every repeat
+of the reference configuration produced the same calls. A share of the floor above 100% reflects sampling noise at small
+`n`, or a floor measured on a different configuration (which emits a warning).
 
 ---
 
@@ -621,6 +638,8 @@ These need a git checkout (see "Before you start").
   into `fixtures/refs/` and rebuilds `conv-3.checks.json`.
 - `make add-sample FILE=states/run.jsonl`: the same into `fixtures/samples/`, checks untouched.
 - `tools/replay_divergence.py`: tool-choice divergence matrix across saved runs.
+- `tools/noise_floor.py`: self-agreement noise floor across repeated runs of one configuration (`--write` feeds
+  `--noise-floor`).
 - `tools/mock_server.py`: mock servers (llama.cpp, MTPLX, Ollama, LM Studio, mlx-dspark, mlx_lm, generic) on 127.0.0.1 for tests.
 - `tools/proxy.py`, `tools/omp_*.py`, `tools/pii_patterns.py`: capture proxy and fixture build pipeline, see
   `docs/capture-traces.md`.

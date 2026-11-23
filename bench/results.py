@@ -542,7 +542,8 @@ def _stream_group(r):
     return "subagent"
 
 
-def _prompt_tokens(r):
+def prompt_tokens(r):
+    """Prompt token count of a result (live prompt_tokens, else recorded_prompt_tokens, else 0)."""
     pt = r.get("prompt_tokens")
     if pt is not None:
         return pt
@@ -558,10 +559,10 @@ def breakdown_groups(results):
         sg_res = [r for r in results if _stream_group(r) == sg]
         if not sg_res:
             continue
-        band_indices = sorted({(_prompt_tokens(r) // BAND_STEP) for r in sg_res})
+        band_indices = sorted({(prompt_tokens(r) // BAND_STEP) for r in sg_res})
         for b in band_indices:
             label = "%d-%dk" % (b * 32, (b + 1) * 32)
-            part = [r for r in sg_res if (_prompt_tokens(r) // BAND_STEP) == b]
+            part = [r for r in sg_res if (prompt_tokens(r) // BAND_STEP) == b]
             if part:
                 out.append((sg, label, part))
     return out

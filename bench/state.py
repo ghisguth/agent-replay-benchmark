@@ -181,7 +181,7 @@ def with_note(label, note):
     return "%s \u00b7 %s" % (label, note) if note else label
 
 
-def _decoded(model, model_info):
+def decoded_model(model, model_info):
     """The model id, or model_info["label"] (ORG/NAME of an MLX server's hash or path id, never a local path)."""
     label = model_info.get("label") if isinstance(model_info, dict) else None
     return label if isinstance(label, str) and label else model
@@ -191,7 +191,7 @@ def model_label(model, model_info=None):
     """The model's display label: appends the quant (`qwen3.8:27b-256k · Q4_K_M`) when not already in the model id."""
     if not model:
         return model
-    model = _decoded(model, model_info)
+    model = decoded_model(model, model_info)
     quant = (model_info or {}).get("quant") if isinstance(model_info, dict) else None
     if quant and isinstance(quant, str) and quant.lower() not in model.lower():
         return "%s \u00b7 %s" % (model, quant)
@@ -200,7 +200,7 @@ def model_label(model, model_info=None):
 
 def model_file_slug(model, model_info=None):
     """Filesystem slug for the model: appends quant when not already in model id."""
-    model = _decoded(model, model_info)
+    model = decoded_model(model, model_info)
     quant = (model_info or {}).get("quant") if isinstance(model_info, dict) else None
     if quant and isinstance(quant, str) and model and quant.lower() not in model.lower():
         return slug("%s-%s" % (model, quant))

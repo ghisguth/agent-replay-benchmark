@@ -11,19 +11,18 @@ import shutil
 import subprocess
 import sys
 
-from . import backend, perf, report
+from . import backend, noise, perf, report
 from . import fmt as F
 from . import reference as ref
 from . import results as R
 from . import stats as S
 from .cases import grading
 from .report import Cell, Note, Table
-from .state import _decoded as decoded_name
-from .state import model_label, with_note
+from .state import decoded_model, model_label, with_note
 
 
 def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=None, path=None, note=None, server=None,
-          preset=None, model_info=None, recorded_context=None):
+          preset=None, model_info=None, recorded_context=None, noise_floor=None):
     """One comparison row from a target's raw results dict ({case id: metrics}) or list of results; `note` is the run note,
     `server` the server's label (`Splash 1.6.0-m1`). The label is the model and its note; run_labels() makes labels of runs
     of one model differ by what differs."""
@@ -36,7 +35,7 @@ def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=N
             "server": server, "preset": preset, "model_info": model_info,
             "results": res_dict,
             "suite": suite, "fixture_sha256": fixture_sha256, "path": path,
-            "recorded_context": recorded_context}
+            "recorded_context": recorded_context, "noise_floor": noise_floor}
 
 
 def run_labels(entries):
@@ -74,7 +73,8 @@ def _entry_of_header(backend_label, name, results, h, **kw):
 def entries_from_run(ordered_targets, raw_results):
     """The entries of the models of one run, labelled so that runs of one model differ by what differs (run_labels)."""
     return run_labels([_entry_of_header(t["backend"], t["name"], raw_results.get(t["key"], {}), t.get("header"),
-                                        recorded_context=t.get("recorded_context"))
+                                        recorded_context=t.get("recorded_context"),
+                                        noise_floor=t.get("noise_floor"))
                        for t in ordered_targets])
 
 
@@ -161,7 +161,7 @@ def table(header, rows, dirs=None, aligns=None, dim_cols=()):
 def labels(entries):
     """Short labels of the entries: the model names with their common prefix stripped (and the run note after), or the
     entries' own labels when two runs serve the same model name (run_labels)."""
-    names = [decoded_name(e["name"], e.get("model_info")) for e in entries]
+    names = [decoded_model(e["name"], e.get("model_info")) for e in entries]
     if len(set(names)) != len(names):
         return [e["label"] for e in entries]
     return [with_note(n, e.get("note")) for n, e in zip(F.short_names(names), entries)]
@@ -252,7 +252,7 @@ def _extra_rows(s):
     return [(label, F.num(n)) for label, n in (("Skipped", s["skip"]), ("Telemetry drops", drops)) if n]
 
 
-def _share_cell(k, n):
+def _share_cell(k, n, floor_pct=None):
     """Percentage with 95% Wilson interval as a droppable dim tail (`50% (37-63)`), or dash when n == 0."""
     if not n:
         return F.DASH
@@ -260,7 +260,11 @@ def _share_cell(k, n):
     ci = S.wilson(k, n)
     if ci is None:
         return F.pct(pct_val)
-    return Cell(F.pct(pct_val), tail=" (%d-%d)" % (round(ci[0]), round(ci[1])))
+    tail = " (%d-%d)" % (round(ci[0]), round(ci[1]))
+    share = noise.floor_share_text(pct_val, floor_pct, short=True)
+    if share:
+        tail += " \u00b7 " + share
+    return Cell(F.pct(pct_val), tail=tail)
 
 
 def _mcnemar_delta_cell(t_pct, b_pct, b_disc, c_disc):
@@ -570,29 +574,44 @@ def recorded_context_note(rec):
     return "; ".join(parts) + "." if parts else None
 
 
-def reference_rows(this_results, base_results=None):
+def reference_rows(this_results, base_results=None, floor=None):
     """The Metrics rows of the agreement with the --reference run, [(label, baseline cell, this cell, change)]; empty when
     the results were not judged against one."""
-    t = ref.stats(this_results)
+    t = ref.stats(this_results, floor=floor)
     if t is None:
         return []
-    b = ref.stats(base_results) if base_results else None
+    b = ref.stats(base_results, floor=floor) if base_results else None
     rows = []
     for label, key, kind in ref.ROWS:
         if kind == "pct":
             pred = lambda r, k=key: (bool(r["ref"][k])
                                      if (r.get("ref") and r["ref"].get("ok") and r["ref"].get(k) is not None)
                                      else None)
+            floor_pct = floor.level_mean(key) if (floor is not None and key in noise.LEVELS) else None
             kt, nt = _bool_counts(this_results, pred)
-            tcell = _share_cell(kt, nt)
+            tcell = _share_cell(kt, nt, floor_pct=floor_pct)
             if b:
                 kb, nb = _bool_counts(base_results, pred)
-                bcell = _share_cell(kb, nb)
+                bcell = _share_cell(kb, nb, floor_pct=floor_pct)
                 b_disc, c_disc = _discordant(this_results, base_results, pred)
                 dcell = _mcnemar_delta_cell(t[key], b[key], b_disc, c_disc)
             else:
                 bcell, dcell = "", ""
             rows.append((label, bcell, tcell, dcell))
+            if floor is not None and key == "calls":
+                spred = lambda r: (bool(r["ref"]["calls"])
+                                   if (r.get("ref") and r["ref"].get("ok") and floor.is_stable(r.get("id"), "calls"))
+                                   else None)
+                skt, snt = _bool_counts(this_results, spred)
+                stcell = _share_cell(skt, snt)
+                if b:
+                    skb, snb = _bool_counts(base_results, spred)
+                    sbcell = _share_cell(skb, snb)
+                    sb_disc, sc_disc = _discordant(this_results, base_results, spred)
+                    sdcell = _mcnemar_delta_cell(t.get("calls_stable"), b.get("calls_stable"), sb_disc, sc_disc)
+                else:
+                    sbcell, sdcell = "", ""
+                rows.append(("Same calls on stable turns %", sbcell, stcell, sdcell))
         else:
             bv = b[key] if b else None
             rows.append((label, ref.value_text(bv, kind) if b else "", ref.value_text(t[key], kind),
@@ -630,11 +649,12 @@ def run_blocks(e, comparison=None, cases=None, anomalies=None, titles=True, inte
                                       % (len(comparison.ids), comparison.n_base, comparison.n_this))
     out = []
     if titles:
-        out += ["## " + decoded_name(e["name"], e.get("model_info")), "### Results"]
+        out += ["## " + decoded_model(e["name"], e.get("model_info")), "### Results"]
     out.append(R.counts_line(R.verdict_counts(all_res), R.tools_agreement(all_res), R.in_line_share(all_res)))
-    ref_stats = ref.stats(all_res)
+    floor = e.get("noise_floor")
+    ref_stats = ref.stats(all_res, floor=floor)
     if ref_stats:
-        out.append(report.Line(ref.line(ref_stats)))
+        out.append(report.Line(ref.line(ref_stats, floor=floor)))
         cov_note = ref.coverage_note(ref_stats)
         if cov_note:
             out.append(report.Note(cov_note))
@@ -663,12 +683,14 @@ def run_blocks(e, comparison=None, cases=None, anomalies=None, titles=True, inte
     base_label = comparison.base["label"] if b else None
     ctx_rows = context_rows(res, bres)
     metric_shares = (
-        (share_rows(res, bres) + ctx_rows + reference_rows(res, bres))
-        if b else (single_share_rows(res) + ctx_rows + reference_rows(res))
+        (share_rows(res, bres) + ctx_rows + reference_rows(res, bres, floor=floor))
+        if b else (single_share_rows(res) + ctx_rows + reference_rows(res, floor=floor))
     )
     out += ["### Metrics"] + client_table(s, b, "This run" if b else e["label"], base_label,
                                           metric_shares,
                                           this_results=res if b else None, base_results=bres if b else None)
+    if floor is not None and ref_stats:
+        out.append(Note(noise.floor_note(floor)))
     if ctx_rows:
         rec_note = recorded_context_note(e.get("recorded_context"))
         if rec_note:

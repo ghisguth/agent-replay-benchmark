@@ -191,6 +191,40 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(shown.returncode, 0, shown.stdout[-1500:] + shown.stderr[-1500:])
         self.assertIn("same calls 100%", shown.stdout)
 
+    def test_noise_floor_from_two_mock_runs_feeds_reference_report(self):
+        srv = self.server()
+        r1 = self.path("r1.jsonl")
+        r2 = self.path("r2.jsonl")
+        cand = self.path("cand.jsonl")
+        floor = self.path("floor.json")
+        self.run_ok(srv, *REPLAY, "--temperature", "0", "--state-file", r1)
+        self.run_ok(srv, *REPLAY, "--temperature", "0", "--state-file", r2)
+        self.run_ok(srv, *REPLAY, "--temperature", "0", "--state-file", cand)
+
+        nf_tool = os.path.join(ROOT, "tools", "noise_floor.py")
+        nf = subprocess.run([sys.executable, nf_tool, "--write", floor, r1, r2],
+                            capture_output=True, text=True, env=ENV, timeout=TIMEOUT)
+        self.assertEqual(nf.returncode, 0, nf.stdout + nf.stderr)
+        self.assertIn("100% (61-100)", nf.stdout)
+        self.assertIn("2 runs give 1 pair", nf.stdout)
+        with open(floor, encoding="utf-8") as f:
+            floor_data = json.load(f)
+        self.assertEqual(floor_data["turns"], 6)
+        self.assertEqual(floor_data["levels"]["calls"]["mean"], 100.0)
+
+        shown = cli("--state", cand, "--reference", r1, "--match", "calls", "--noise-floor", floor, "--no-mdcat")
+        self.assertEqual(shown.returncode, 0, shown.stdout[-1500:] + shown.stderr[-1500:])
+        self.assertEqual(shown.stderr.strip(), "")
+        self.assertNotIn("of 100%", shown.stdout)
+        self.assertNotIn("of the self-agreement 100%", shown.stdout)
+        self.assertIn("same calls on stable turns 100% (6 turns)", shown.stdout)
+        self.assertIn("Same calls on stable turns %", shown.stdout)
+        self.assertIn(
+            "Noise floor: floor.json (self-agreement: step 100%, tools 100%, targets 100%, calls 100%; "
+            "6/6 turns stable on calls).",
+            shown.stdout,
+        )
+
     def test_reference_warns_about_live_run_temperature(self):
         srv = self.server()
         ref = self.path("ref.jsonl")

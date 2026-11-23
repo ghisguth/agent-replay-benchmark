@@ -302,6 +302,10 @@ def build_parser():
                         "(see README, Comparing quants against one reference)")
     g.add_argument("--match", choices=reference.MATCHES, default=None, metavar="RULE",
                    help="What counts as the same answer as the reference's\n  step   the same kind of first step (look, change, ...) (default)\n  targets  the same tools in the same order on the same targets: read/write/edit the file (line range ignored), bash the set of programs, grep/find/glob/ls the path\n  calls  the same tool calls in the same order with the same arguments (the intent argument i ignored), the same text after whitespace normalisation\n  exact  as calls, with i and the exact text; reasoning text is not stored, so it is not compared\nwith: --reference (sampling noise dominates unless both runs use --temperature 0)")
+    g.add_argument("--noise-floor", metavar="FILE", dest="noise_floor", default=None,
+                   help="Noise-floor JSON from tools/noise_floor.py --write: shows agreement as a share of the "
+                        "reference's self-agreement and adds a Same calls on stable turns %% row\n"
+                        "with: --reference; same suite and fixture as the run\nnot with: --resume")
 
     g = parser.add_argument_group("Output")
     g.add_argument("--report-format", choices=report.FORMATS, default="tui", dest="report_format", metavar="F",
@@ -359,6 +363,8 @@ def _main(argv=None):
         args.compare_state = resolve_state(args.compare_state, states_dir=STATES_DIR)
     if args.match and not args.reference:
         parser.error("--match needs --reference")
+    if args.noise_floor and not args.reference:
+        parser.error("--noise-floor needs --reference")
     if args.reference:
         args.reference = resolve_state(args.reference, states_dir=STATES_DIR)
     if args.load_state and args.state_file:
@@ -435,6 +441,7 @@ def _main(argv=None):
         cmdline=list(sys.argv[1:] if argv is None else argv),
         compare_state_path=args.compare_state,
         reference_path=args.reference, match=args.match or "step",
+        noise_floor_path=args.noise_floor,
         load_state_path=args.load_state,
         mdcat=not args.no_mdcat,
         warmup_first_test=args.warmup_first_test,
