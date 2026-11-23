@@ -19,7 +19,7 @@ import json
 import re
 import textwrap
 
-from . import glyphs, paths
+from . import glyphs
 from .colors import Clr
 from .fmt import (
     clip,
@@ -51,7 +51,6 @@ from .live import (
     term_cols,
 )
 
-FIXTURE_DIRS = [paths.FIXTURES_DIR]
 OUTPUT_ROWS = 10   # omp shows the last 10 lines of a bash output
 USER_ROWS = 8
 
@@ -448,7 +447,6 @@ from .transcript import (  # noqa: E402
 )
 
 __all__ = [
-    "FIXTURE_DIRS",
     "OUTPUT_ROWS",
     "USER_ROWS",
     "badge",

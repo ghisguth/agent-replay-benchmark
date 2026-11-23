@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -17,16 +18,18 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import isolation  # noqa: E402,F401
+import isolation  # noqa: F401 imported for its side effect (test isolation)
+from test_replay import synthetic_fixture, write_fixture
 
-import replay_bench  # noqa: E402
+import replay_bench
 from bench import (
-    discovery,  # noqa: E402
-    runner,  # noqa: E402
+    discovery,
+    runner,
+    state,
 )
-from bench.cli_args import parse_max_context, parse_turns_range  # noqa: E402
-from bench.endpoints import DEFAULT_ENDPOINT, parse_endpoint, resolve_endpoints  # noqa: E402
-from bench.state import load_state  # noqa: E402
+from bench.cli_args import parse_max_context, parse_turns_range
+from bench.endpoints import DEFAULT_ENDPOINT, parse_endpoint, resolve_endpoints
+from bench.state import load_state
 
 
 def run_main(*argv):
@@ -510,3 +513,87 @@ class AuthHeaderTests(unittest.TestCase):
         run_main("--api-key", "cli-key-999")
         self.assertEqual(auth.api_key(), "cli-key-999")
         auth.set_api_key(None)
+
+
+class ShowRunOnCustomFixture(unittest.TestCase):
+    """--state FILE with --fixture FILE names the fixture a saved run was made on, so a run of a fixture built outside
+    fixtures/ shows, regrades and compares instead of being warned about as changed."""
+
+    CID = "R001_main_e0_t000"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.build = os.path.join(self.tmp.name, "build")  # holds the fixture; no searched folder does
+        run = os.path.join(self.tmp.name, "run")           # holds the state file
+        os.makedirs(self.build)
+        os.makedirs(run)
+        self.fx = write_fixture(synthetic_fixture(), self.build, "own.json.gz")
+        self.path = os.path.join(run, "s.jsonl")
+        calls = [{"id": "c1", "type": "function", "function": {"name": "bash", "arguments": '{"command": "ls"}'}}]
+        w = state.StateWriter(self.path)
+        w.write(state.make_header("coding", {"backend": "h:1", "name": "m",
+                                             "url": "http://h:1/v1/chat/completions", "n_ctx": 262144},
+                                  request={"temperature": 0.0}, fixture_path=self.fx,
+                                  argv=["--suite", "coding", "--fixture", self.fx]))
+        w.write(state.result_record({"id": self.CID, "eval_result": "FAIL", "fail_reason": "stale verdict",
+                                     "text": json.dumps(calls), "tool_calls": calls, "finish_reason": "tool_calls",
+                                     "ttft_ms": 10.0, "total_ms": 20.0, "tokens": 5, "prompt_tokens": 10,
+                                     "cached_tokens": 0}))
+        w.write(state.end_record({}))
+        w.close()
+        state.set_explicit_fixture(None)
+        self.addCleanup(lambda: state.set_explicit_fixture(None))
+
+    def show(self, *extra):
+        """main() showing the saved run (no server): (exit code or None, stdout, stderr)."""
+        out, err = io.StringIO(), io.StringIO()
+        code = None
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                replay_bench.main(["--state", self.path, "--no-mdcat", "--report-format", "markdown"] + list(extra))
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_stored_verdicts_stand_when_the_fixture_is_not_to_be_found(self):
+        code, out, err = self.show()
+        self.assertIsNone(code)
+        self.assertIn("fixture own.json.gz not found (looked in", err)
+        self.assertIn("pass --fixture FILE to regrade", err)
+        self.assertNotIn("changed since this run", err)  # nothing changed: the file was simply not in any folder
+        self.assertIn("FAIL", out)
+        self.assertIn("stale verdict", out)
+
+    def test_the_given_fixture_regrades_the_saved_run(self):
+        code, out, err = self.show("--fixture", self.fx)
+        self.assertIsNone(code)
+        self.assertEqual(err, "")
+        self.assertIn("✅ PASS", out)
+        self.assertNotIn("stale verdict", out)
+
+    def test_the_baseline_is_regraded_on_the_given_fixture_too(self):
+        base = os.path.join(self.tmp.name, "base.jsonl")  # another folder: its own search finds nothing
+        shutil.copyfile(self.path, base)
+        code, out, err = self.show("--fixture", self.fx, "--compare-state", base)
+        self.assertIsNone(code)
+        self.assertEqual(err, "")
+        self.assertIn("1 common request", out)  # the baseline's verdicts are graded too
+
+    def test_a_fixture_with_another_sha_is_refused_naming_both_digests(self):
+        wrong = write_fixture(synthetic_fixture(), self.tmp.name, "other.json.gz")  # same shape, another file
+        code, out, err = self.show("--fixture", wrong)
+        self.assertEqual(code, 2)
+        self.assertIn(state.file_sha256(wrong), err)
+        self.assertIn(state.file_sha256(self.fx), err)
+        self.assertNotIn("## m", out)  # nothing is shown from the wrong file
+
+    def test_a_missing_fixture_file_is_an_error(self):
+        code, _, err = self.show("--fixture", os.path.join(self.tmp.name, "nowhere.json.gz"))
+        self.assertEqual(code, 2)
+        self.assertIn("fixture file not found", err)
+
+    def test_selection_options_are_still_rejected_with_state(self):
+        code, _, err = self.show("--turns", "1-3")
+        self.assertEqual(code, 2)
+        self.assertIn("selection options don't apply to --state", err)

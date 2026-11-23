@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -381,38 +382,73 @@ class Outputs(unittest.TestCase):
         self.assertTrue(any("| id" in i for i in calls))
 
     def test_state_redisplay_with_and_without_the_fixture(self):
-        path = os.path.join(self.tmp.name, "s.jsonl")
+        path = os.path.join(self.tmp.name, "s.jsonl")  # beside the fixture the run was made on: found by name and sha
         with SplashLike(self.behaviour) as srv:
             run_main("--suite", "coding", "--fixture", self.fixture, "--endpoint", srv.url, "--state-file", path)
         for fmt in ("chat", "chat-compact"):
-            with mock.patch.object(chat, "FIXTURE_DIRS", [self.tmp.name]):
-                out, err = run_main("--state", path, "--report-format", fmt, "--no-mdcat")
+            out, err = run_main("--state", path, "--report-format", fmt, "--no-mdcat")
             self.assertIn("Thinking.", out)
             self.assertIn("── S1 · subagent", out)
             self.assertIn("Metrics", out)
             if fmt == "chat":
                 self.assertIn("├─── Output", out)
                 self.assertIn("❯ task", out)
-                self.assertRegex(out, r"(PASS|WARN|FAIL)\s+R003_main_e0_t001")
-        with mock.patch.object(chat, "FIXTURE_DIRS", [os.path.join(self.tmp.name, "nowhere")]):
-            out, _ = run_main("--state", path, "--report-format", "chat", "--no-mdcat")
+            self.assertNotIn("changed since this run", err)
+            self.assertNotIn("not found", err)
+        run = os.path.join(self.tmp.name, "run")  # the same state in a folder that holds no fixture
+        os.makedirs(run)
+        other = os.path.join(run, "s.jsonl")
+        shutil.copyfile(path, other)
+        out, err = run_main("--state", other, "--report-format", "chat", "--no-mdcat")
         self.assertIn("Thinking.", out)
         self.assertIn("│ $ echo hi", out)
         self.assertNotIn("Output", out.split("Metrics")[0])
         self.assertNotIn("❯", out)
+        self.assertIn("fixture fx.json.gz not found (looked in", err)
+        self.assertIn("pass --fixture FILE to regrade", err)
+        out, _ = run_main("--state", other, "--fixture", self.fixture, "--report-format", "chat", "--no-mdcat")
+        self.assertIn("❯ task", out)  # the fixture given on the command line makes the transcript whole again
 
     def test_a_fixture_with_another_hash_is_not_used(self):
-        path = os.path.join(self.tmp.name, "s.jsonl")
+        run = os.path.join(self.tmp.name, "run")
+        os.makedirs(run)
+        path = os.path.join(run, "s.jsonl")
         with SplashLike(self.behaviour) as srv:
             run_main("--suite", "coding", "--fixture", self.fixture, "--endpoint", srv.url, "--state-file", path)
         other = copy.deepcopy(self.fx)
         other["turns"][0]["recorded_answer"]["content"] = "changed"
-        d = os.path.join(self.tmp.name, "other")
-        os.makedirs(d)
-        write_fixture(other, d)
-        with mock.patch.object(chat, "FIXTURE_DIRS", [d]):
-            out, _ = run_main("--state", path, "--report-format", "chat", "--no-mdcat")
+        write_fixture(other, run)  # same name, other content, in the state file's folder
+        out, err = run_main("--state", path, "--report-format", "chat", "--no-mdcat")
         self.assertNotIn("❯", out)
+        self.assertIn("changed since this run", err)
+
+    def test_a_live_run_compares_a_state_made_on_the_same_homegrown_fixture(self):
+        """A live run's --fixture FILE is the fixture the --compare-state file was made on too, so a run of a fixture
+        built outside fixtures/ is comparable with a saved run of it: the baseline regrades, and there is no warning."""
+        fxdir = os.path.join(self.tmp.name, "myfixtures")
+        saved = os.path.join(self.tmp.name, "saved")  # a folder that holds no fixture
+        os.makedirs(fxdir)
+        os.makedirs(saved)
+        fx = write_fixture(self.fx, fxdir, "my-coding.json.gz")
+        base = os.path.join(saved, "first.jsonl")
+        with SplashLike(self.behaviour) as srv:
+            run_main("--suite", "coding", "--fixture", fx, "--turns", "1-2", "--endpoint", srv.url,
+                     "--state-file", base, "--no-mdcat")
+        # an old verdict a run of today's grading gives no reason for, in a state whose fixture no folder searches
+        with open(base, encoding="utf-8") as f:
+            recs = [json.loads(line) for line in f if line.strip()]
+        for r in recs:
+            if r["type"] == "result":
+                r["eval_result"], r["fail_reason"] = "FAIL", "stale verdict"
+        with open(base, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in recs))
+        with SplashLike(self.behaviour) as srv:
+            out, err = run_main("--suite", "coding", "--fixture", fx, "--turns", "1-2", "--endpoint", srv.url,
+                                "--compare-state", base, "--no-save-state", "--no-mdcat")
+        self.assertIn("common requests", out)
+        self.assertNotIn("Verdict changes", out)  # the baseline graded like this run: no case reads as changed
+        self.assertNotIn("stale verdict", out)
+        self.assertNotIn("warning", err)
 
 
 class Help(unittest.TestCase):

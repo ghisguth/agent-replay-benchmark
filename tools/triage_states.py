@@ -49,7 +49,7 @@ def save_memory(path, files):
     os.replace(tmp, path)
 
 
-def collect(blocks):
+def collect(blocks, state_path=None):
     """({key: metrics}, header, end, fixture_missing) of the file's blocks; ids of later blocks are prefixed `N/`."""
     out = {}
     for i, b in enumerate(blocks):
@@ -58,7 +58,7 @@ def collect(blocks):
     first = blocks[0]
     header = first.get("header") or {}
     end = blocks[-1].get("end")
-    missing = state.fixture_missing(header)
+    missing = state.fixture_missing(header, state_path=state_path)
     if missing:
         missing = missing.split(".")[0]
     return out, header, end, missing
@@ -110,7 +110,7 @@ def triage_file(path, mem, args):
     blocks = state.read_blocks(path)
     if not blocks or not blocks[0].get("header"):
         raise UserError("%s holds no run header" % path)
-    res, header, end, missing = collect(blocks)
+    res, header, end, missing = collect(blocks, state_path=path)
     st = os.stat(path)
     entry = {"size": st.st_size, "mtime": st.st_mtime, "ids": {c: m.get("eval_result") for c, m in res.items()}}
     seen = None if args.all else mem

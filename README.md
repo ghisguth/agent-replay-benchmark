@@ -557,6 +557,15 @@ A name given to `--state` or `--compare-state` is a path, a file name or a uniqu
 the states folder, then `./states` (when it differs), `fixtures/refs/`, `fixtures/samples/`. An ambiguous name lists the matches, an unknown one suggests
 the closest names.
 
+A state records the fixture it ran on by name and sha256, never by path (paths are personal data). Shown again
+with `--state`, that fixture is looked for in `fixtures/`, then in the state file's folder, then in the current
+directory, and the run is regraded with the current grading and the transcript shown when one of them has that
+sha256. A fixture you built is usually in none of them: give it on the command line,
+`--state run.jsonl --fixture my/fixture.json.gz` (it applies to the `--compare-state` and `--reference` files too,
+with `--state` or in a live run). Without it the run keeps its stored verdicts and one line says the fixture was
+not found; a file of that name with another sha256 says it changed since the run, and a `--fixture` whose sha256 is
+not the run's is refused, naming both digests.
+
 ### Tools
 
 These need a git checkout (see "Before you start").

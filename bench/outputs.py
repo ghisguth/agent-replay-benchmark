@@ -230,7 +230,7 @@ class ChatOutput(MarkdownOutput):
         print(f"{Clr.BLD}{Clr.MAG}{R.headline(infos, n_cases)}{Clr.RST}\n")
 
     def target_start(self, target, has_stats, cases, base_run=None):
-        self.tr.start_target(target.get("header"))
+        self.tr.start_target(target.get("header"), state_path=target.get("state_path"))
         print(f"{self.model_line(target)}\n")
 
     def case_done(self, target, metrics, has_stats):

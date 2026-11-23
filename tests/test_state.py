@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -433,56 +434,131 @@ class StateComparisonTests(unittest.TestCase):
 
 
 class RegradeWarningTests(unittest.TestCase):
+    """The fixture a state header names is looked for in the shipped folder, next to the state file and in the current
+    directory, or given with --fixture; one warning line per file says which of those failed."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = self.tmp.name
+        self.shipped = os.path.join(self.dir, "shipped")  # stands for paths.FIXTURES_DIR: empty here
+        self.build = os.path.join(self.dir, "build")      # a fixture the user built: no folder searches it
+        self.work = os.path.join(self.dir, "work")        # where the state files are saved
+        for d in (self.shipped, self.build, self.work):
+            os.makedirs(d)
         self.fx = synthetic_fixture()
-        self.fx_path = write_fixture(self.fx, self.dir, "fx.json.gz")
+        self.fx_path = write_fixture(self.fx, self.build, "fx.json.gz")
+        self.sha = state.file_sha256(self.fx_path)
         old_fixtures = state.FIXTURES_DIR
-        state.FIXTURES_DIR = self.dir
+        state.FIXTURES_DIR = self.shipped
         self.addCleanup(setattr, state, "FIXTURES_DIR", old_fixtures)
         state._fixture_cache.clear()
         self.addCleanup(state._fixture_cache.clear)
+        state.set_explicit_fixture(None)
+        self.addCleanup(lambda: state.set_explicit_fixture(None))
         self.cid = "R001_main_e0_t000"
 
-    def write_jsonl(self, recs, filename="a.jsonl"):
-        path = os.path.join(self.dir, filename)
+    def header(self, name="fx.json.gz", sha=None):
+        return {"type": "run", "schema": 1, "suite": "coding",
+                "fixture": {"file": name, "sha256": self.sha if sha is None else sha},
+                "backend": "mock:8080", "model": "m"}
+
+    def write_jsonl(self, recs, filename="a.jsonl", folder=None):
+        path = os.path.join(folder or self.work, filename)
         with open(path, "w", encoding="utf-8") as f:
             for r in recs:
                 f.write(json.dumps(r) + "\n")
         return path
 
+    def copy_fixture_here(self, name="fx.json.gz"):
+        """Put the fixture in the state folder, the way a run made with --fixture next to its state saves it."""
+        shutil.copyfile(self.fx_path, os.path.join(self.work, name))
+
+    def test_a_fixture_next_to_the_state_file_is_regraded(self):
+        self.copy_fixture_here()
+        r = {"type": "result", "id": self.cid, "eval_result": "FAIL", "fail_reason": "stale"}
+        p = self.write_jsonl([self.header(), r])
+        from bench.cases import grading
+        err = io.StringIO()
+        with mock.patch.object(grading, "grade", return_value=("PASS", "regraded")) as grade:
+            with contextlib.redirect_stderr(err):
+                blocks = state.read_blocks(p)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(grade.call_args[0][0]["id"], self.cid)  # the case came from the fixture beside the state
+        self.assertEqual(blocks[0]["results"][self.cid]["eval_result"], "PASS")
+        self.assertEqual(blocks[0]["results"][self.cid]["fail_reason"], "regraded")
+
+    def test_the_fixture_given_as_explicit_is_used_when_no_folder_holds_it(self):
+        own = write_fixture(self.fx, self.build, "own.json.gz")  # no searched folder holds own.json.gz
+        own_sha = state.file_sha256(own)  # gzip stamps a time, so this file's digest is its own
+        r = {"type": "result", "id": self.cid, "eval_result": "FAIL", "fail_reason": "stale"}
+        p = self.write_jsonl([self.header(name="own.json.gz", sha=own_sha), r])
+        from bench.cases import grading
+        err = io.StringIO()
+        with mock.patch.object(grading, "grade", return_value=("PASS", "regraded")) as grade:
+            with contextlib.redirect_stderr(err):
+                blocks = state.read_blocks(p)  # without the explicit fixture this warns "not found"
+        self.assertIn("own.json.gz not found", err.getvalue())
+        self.assertEqual(grade.call_count, 0)
+        state.set_explicit_fixture(own, checked=True)
+        err2 = io.StringIO()
+        with mock.patch.object(grading, "grade", return_value=("PASS", "regraded")) as grade:
+            with contextlib.redirect_stderr(err2):
+                blocks = state.read_blocks(p)
+        self.assertEqual(err2.getvalue(), "")
+        self.assertEqual(grade.call_args[0][0]["id"], self.cid)
+        self.assertEqual(blocks[0]["results"][self.cid]["eval_result"], "PASS")
+
+    def test_an_explicit_fixture_with_another_sha_is_an_error_naming_both(self):
+        other = json.loads(json.dumps(self.fx))
+        other["turns"][0]["recorded_answer"]["content"] = "changed"
+        wrong = write_fixture(other, self.build, "wrong.json.gz")
+        self.copy_fixture_here()
+        p = self.write_jsonl([self.header(), {"type": "result", "id": self.cid, "eval_result": "PASS"}])
+        state.set_explicit_fixture(wrong, checked=True)
+        from bench.cases import grading
+        with mock.patch.object(grading, "grade", side_effect=AssertionError("must not regrade on the wrong fixture")):
+            with self.assertRaises(UserError) as cm:
+                state.read_blocks(p)
+        msg = str(cm.exception)
+        self.assertIn(state.file_sha256(wrong), msg)
+        self.assertIn(self.sha, msg)
+
+    def test_an_explicit_fixture_for_a_run_without_one_is_an_error(self):
+        h = {"type": "run", "schema": 1, "suite": "smoke", "backend": "mock:8080", "model": "m"}
+        p = self.write_jsonl([h, {"type": "result", "id": "C00", "eval_result": "PASS"}], filename="s.jsonl")
+        state.set_explicit_fixture(self.fx_path, checked=True)
+        with self.assertRaises(UserError) as cm:
+            state.read_blocks(p)
+        self.assertIn("records no fixture", str(cm.exception))
+
     def test_fixture_sha_differs_warns_and_keeps_stored_verdicts(self):
-        h = {"type": "run", "schema": 1, "suite": "coding",
-             "fixture": {"file": "fx.json.gz", "sha256": "0" * 64},
-             "backend": "mock:8080", "model": "m"}
-        r = {"type": "result", "id": self.cid, "eval_result": "PASS", "fail_reason": None}
-        p = self.write_jsonl([h, r])
+        self.copy_fixture_here()
+        p = self.write_jsonl([self.header(sha="0" * 64), {"type": "result", "id": self.cid, "eval_result": "PASS",
+                                                          "fail_reason": None}])
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             blocks = state.read_blocks(p)
         self.assertIn(f"warning: {p}: fixture fx.json.gz changed since this run; showing stored verdicts\n", err.getvalue())
         self.assertEqual(blocks[0]["results"][self.cid]["eval_result"], "PASS")
 
-    def test_fixture_missing_warns(self):
-        h = {"type": "run", "schema": 1, "suite": "coding",
-             "fixture": {"file": "missing.json.gz", "sha256": "abc"},
-             "backend": "mock:8080", "model": "m"}
-        r = {"type": "result", "id": self.cid, "eval_result": "PASS", "fail_reason": None}
-        p = self.write_jsonl([h, r])
+    def test_fixture_not_found_says_so_and_points_at_dash_fixture(self):
+        p = self.write_jsonl([self.header(name="missing.json.gz", sha="abc"),
+                              {"type": "result", "id": self.cid, "eval_result": "PASS", "fail_reason": None}])
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             blocks = state.read_blocks(p)
-        self.assertIn(f"warning: {p}: fixture missing.json.gz changed since this run; showing stored verdicts\n", err.getvalue())
+        text = err.getvalue()
+        self.assertIn(f"warning: {p}: fixture missing.json.gz not found (looked in ", text)
+        self.assertIn(self.shipped, text)  # the folders searched are named
+        self.assertIn("): showing stored verdicts; pass --fixture FILE to regrade\n", text)
+        self.assertNotIn("changed since this run", text)
         self.assertEqual(blocks[0]["results"][self.cid]["eval_result"], "PASS")
 
     def test_grade_raises_warns_with_count_and_keeps_stored_verdicts(self):
-        h = {"type": "run", "schema": 1, "suite": "coding",
-             "fixture": {"file": "fx.json.gz", "sha256": state.file_sha256(self.fx_path)},
-             "backend": "mock:8080", "model": "m"}
-        r = {"type": "result", "id": self.cid, "eval_result": "PASS", "fail_reason": None}
-        p = self.write_jsonl([h, r])
+        self.copy_fixture_here()
+        p = self.write_jsonl([self.header(), {"type": "result", "id": self.cid, "eval_result": "PASS",
+                                              "fail_reason": None}])
         from bench.cases import grading
         err = io.StringIO()
         with mock.patch.object(grading, "grade", side_effect=ValueError("bad syntax")):
@@ -492,22 +568,17 @@ class RegradeWarningTests(unittest.TestCase):
         self.assertEqual(blocks[0]["results"][self.cid]["eval_result"], "PASS")
 
     def test_skip_and_error_results_never_regraded_and_no_warnings(self):
-        h = {"type": "run", "schema": 1, "suite": "coding",
-             "fixture": {"file": "fx.json.gz", "sha256": "0" * 64},
-             "backend": "mock:8080", "model": "m"}
+        self.copy_fixture_here()
         r1 = {"type": "result", "id": self.cid, "eval_result": "SKIP", "fail_reason": "turn skipped"}
         r2 = {"type": "result", "id": "R002_S1_t000", "error": "timeout", "eval_result": "FAIL"}
-        p = self.write_jsonl([h, r1, r2])
+        p = self.write_jsonl([self.header(sha="0" * 64), r1, r2])
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             blocks = state.read_blocks(p)
         self.assertEqual(err.getvalue(), "")
         self.assertEqual(blocks[0]["results"][self.cid]["eval_result"], "SKIP")
 
-        h2 = {"type": "run", "schema": 1, "suite": "coding",
-              "fixture": {"file": "fx.json.gz", "sha256": state.file_sha256(self.fx_path)},
-              "backend": "mock:8080", "model": "m"}
-        p2 = self.write_jsonl([h2, r1, r2], filename="b.jsonl")
+        p2 = self.write_jsonl([self.header(), r1, r2], filename="b.jsonl")
         from bench.cases import grading
         err2 = io.StringIO()
         with mock.patch.object(grading, "grade", side_effect=ValueError("should not be called")):
@@ -516,12 +587,10 @@ class RegradeWarningTests(unittest.TestCase):
         self.assertEqual(err2.getvalue(), "")
 
     def test_multiple_grade_errors_aggregated_once(self):
-        h = {"type": "run", "schema": 1, "suite": "coding",
-             "fixture": {"file": "fx.json.gz", "sha256": state.file_sha256(self.fx_path)},
-             "backend": "mock:8080", "model": "m"}
+        self.copy_fixture_here()
         r1 = {"type": "result", "id": "R001_main_e0_t000", "eval_result": "PASS", "fail_reason": None}
         r2 = {"type": "result", "id": "R002_S1_t000", "eval_result": "PASS", "fail_reason": None}
-        p = self.write_jsonl([h, r1, r2])
+        p = self.write_jsonl([self.header(), r1, r2])
         from bench.cases import grading
         err = io.StringIO()
         with mock.patch.object(grading, "grade", side_effect=RuntimeError("eval crash")):
@@ -530,6 +599,18 @@ class RegradeWarningTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), f"warning: {p}: 2 results could not be re-graded (eval crash)\n")
         self.assertEqual(blocks[0]["results"]["R001_main_e0_t000"]["eval_result"], "PASS")
         self.assertEqual(blocks[0]["results"]["R002_S1_t000"]["eval_result"], "PASS")
+
+    def test_the_status_is_reported_even_when_there_is_nothing_to_regrade(self):
+        """regrade never calls a not-found fixture 'ok'; only read_blocks stays quiet about a block it could not
+        have regraded anyway (all SKIP or errors)."""
+        # fx.json.gz has another sha
+        header = {"suite": "coding", "fixture": {"file": "fx.json.gz", "sha256": "0" * 64}}
+        # a state file in the folder that holds fx.json.gz
+        state_path = os.path.join(self.build, "s.jsonl")
+        self.assertEqual(state.regrade({"header": header, "results": {self.cid: {"eval_result": "SKIP"}}},
+                                       state_path=state_path)[2:], ("changed", None))
+        self.assertEqual(state.regrade({"header": header, "results": {self.cid: {"eval_result": "PASS"}}},
+                                       state_path=state_path)[2:], ("changed", "fx.json.gz"))
 
 
 class StateWriterTest(unittest.TestCase):
@@ -629,7 +710,8 @@ class SanityRegrade(unittest.TestCase):
                 "SC08_ARITHMETIC": {"text": "7", "eval_result": "PASS", "fail_reason": ""},
                 "SC10_UNICODE_ECHO": {"text": "x", "error": "timeout", "eval_result": "FAIL"},
             }
-            self.assertEqual(state.regrade({"header": {"suite": suite}, "results": results}), (0, None, None))
+            self.assertEqual(state.regrade({"header": {"suite": suite}, "results": results}),
+                             (0, None, "none", None))
             self.assertEqual(results["SC05_COUNT_AND_STOP"]["eval_result"], "PASS", suite)
             self.assertEqual(results["SC08_ARITHMETIC"]["eval_result"], "FAIL", suite)
             self.assertEqual(results["SC10_UNICODE_ECHO"]["eval_result"], "FAIL")  # error: verdict kept

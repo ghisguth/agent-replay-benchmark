@@ -11,7 +11,7 @@ import os
 import sys
 import textwrap
 
-from bench import auth, device, paths, reference, report
+from bench import auth, device, paths, reference, report, state
 from bench.cases import replay as replay_cases
 from bench.cli_args import parse_max_context, parse_run_note, parse_server_version, parse_turns_range
 from bench.colors import Clr
@@ -241,9 +241,14 @@ def build_parser():
                    help="Named suite + selection (table under \"Presets\" below)\ndefault: %s\nAn explicit option that contradicts the preset is an error" % DEFAULT_PRESET)
     coding_n = preset_size("full")[0] or 470
     g.add_argument("--suite", default=None, metavar="NAME", type=parse_suite,
-                   help="What to replay:\n  smoke   the first four sanity cases\n  sanity  ten generic cases: format, JSON, tools, math, recall (no replay)\n  coding  the recorded coding session (%d requests)\n  judge   one recorded match-judge case" % coding_n)
+                   help="What to replay:\n  smoke   the first four sanity cases\n"
+                        "  sanity  ten generic cases: format, JSON, tools, math, recall (no replay)\n"
+                        "  coding  the recorded coding session (%d requests)\n"
+                        "  judge   one recorded match-judge case" % coding_n)
     g.add_argument("--fixture", metavar="FILE", default=None,
-                   help="Replay this fixture instead of the suite's own\ndefault: the suite's fixture\nnot with: smoke and sanity suites")
+                   help="Replay this fixture instead of the suite's own\ndefault: the suite's fixture\n"
+                        "with --state: the fixture the saved run was made on\n(its sha256 must match the run's)\n"
+                        "not with: smoke and sanity suites")
     g.add_argument("--max-context", type=parse_max_context, default=UNSET, metavar="LIMIT",
                    dest="max_context",
                    help="Only turns that fit a server with this much context\ndefault: full (no limit; k=1024)\nchoices: 32k, 64k, 128k, 236k, full, or a token count\nnot with: smoke and sanity suites")
@@ -323,12 +328,20 @@ def _main(argv=None):
         parser.error("--compare-state is not supported with --report-format %s (use tui or markdown)" % args.report_format)
     if args.load_state and len(args.load_state) > 1:
         parser.error("--state takes one file (it shows one saved run); to compare two runs use --state A --compare-state B")
+    state.set_explicit_fixture(None)  # _main runs many times in one process (the tests): never inherit a fixture
     if args.load_state:
         if (args.preset is not None or args.turns is not None
                 or args.max_context is not UNSET or args.no_subagents
                 or args.suite is not None):
             parser.error("selection options don't apply to --state; the saved run is shown as recorded")
         args.load_state = resolve_state(args.load_state[0], states_dir=STATES_DIR)
+    # --fixture FILE is the fixture to replay, and the one to look saved runs up on: a state records the fixture it ran
+    # on by name and sha256 only, so --compare-state and --reference files made on it are found through here as well.
+    if args.fixture:
+        given = os.path.expanduser(args.fixture)
+        if args.load_state and not os.path.isfile(given):
+            raise UserError("fixture file not found: %s" % args.fixture)
+        state.set_explicit_fixture(given, checked=bool(args.load_state))  # with --state, its sha256 must be the run's
     if args.compare_state:
         args.compare_state = resolve_state(args.compare_state, states_dir=STATES_DIR)
     if args.match and not args.reference:
@@ -347,7 +360,8 @@ def _main(argv=None):
 
     selection_given = [flag for flag, given in (
         ("--max-context", args.max_context is not UNSET), ("--no-subagents", args.no_subagents),
-        ("--turns", args.turns is not None), ("--fixture", args.fixture is not None),
+        ("--turns", args.turns is not None),
+        ("--fixture", args.fixture is not None and not args.load_state),  # with --state it names the run's fixture
         ("--dry-run", args.dry_run)) if given]
     if not suite and selection_given:
         parser.error("%s can only be used with a replay suite (--suite coding or judge, or a replay preset), "

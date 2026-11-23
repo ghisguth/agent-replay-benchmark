@@ -92,7 +92,9 @@ def git_commit(repo=REPO):
 
 def sanitize_argv(argv, cwd=None):
     """The command line as recorded in a state file: `--api-key VALUE` / `--api-key=VALUE` dropped, and the
-    `--state-file` path made relative to the current directory when under it, else just its basename."""
+    `--state-file` path made relative to the current directory when under it, else just its basename. A `--fixture` path
+    keeps its folder: --resume replays the recorded command, and a fixture the user built is only ever found by the path
+    they gave it (the header's own fixture record holds just the file name and the sha256)."""
     if argv is None:
         return None
     cwd = os.path.realpath(cwd or os.getcwd())
@@ -399,67 +401,159 @@ def _target(backend, name, url, n_ctx, key, header=None):
 
 FIXTURES_DIR = paths.FIXTURES_DIR
 _fixture_cache = {}  # path -> (sha256, fixture, {case id: (position, entry)}); the last one only
+_explicit_fixture = None  # the --fixture FILE given on the command line: the first candidate of every lookup
+_explicit_checked = False  # it was given with --state, so a state whose sha256 differs must be refused
 
 
-def _fixture_lookup(header):
-    """Look up the fixture recorded in header against FIXTURES_DIR.
-    Returns (status, name, found):
-      - status: 'none' (no fixture in header, e.g. smoke), 'ok' (fixture found and sha matched),
-        or 'mismatch' (fixture recorded but file missing or sha differs).
+def set_explicit_fixture(path, checked=False):
+    """Record the fixture the command line names (`--fixture FILE`): it is looked for before the shipped folder, the
+    state file's folder and the current directory, so a saved run of a fixture built outside `fixtures/` regrades.
+    `checked` (--state) also means every state file loaded afterwards must have been made on it; None clears it."""
+    global _explicit_fixture, _explicit_checked
+    _explicit_fixture = os.path.abspath(path) if path else None
+    _explicit_checked = bool(_explicit_fixture and checked)
+
+
+def _fixture_search_dirs(state_path=None):
+    """The folders a recorded fixture is looked for in, in order: `paths.FIXTURES_DIR` (the shipped ones), the folder of
+    the state file (a run made on a fixture kept beside it), the current directory. Duplicates folded; the explicit
+    `--fixture` file is not a folder, so it comes first in _fixture_candidates."""
+    here = os.path.dirname(os.path.abspath(state_path)) if state_path else None
+    seen, out = set(), []
+    for d in (FIXTURES_DIR, here, os.getcwd()):
+        if not d:
+            continue
+        real = os.path.realpath(d)
+        if real not in seen:
+            seen.add(real)
+            out.append(d)
+    return out
+
+
+def _shown_dir(d):
+    """A folder as a warning says it: relative to the checkout when it is in one (`.` for the checkout itself), else
+    with ~ for the home folder."""
+    real, repo = os.path.realpath(d), os.path.realpath(REPO)
+    if real == repo or real.startswith(repo + os.sep):
+        return os.path.relpath(real, repo)
+    return paths.tilde(d)
+
+
+def _fixture_candidates(name, state_path=None):
+    """The existing files a header's fixture `name` could be, in the order they are trusted: the explicit `--fixture`
+    file (any name: the user said this is it), then FIXTURES_DIR, the state file's folder and the current directory by
+    name. A file counted once, so it is hashed once."""
+    out, seen = [], set()
+
+    def add(p):
+        if not p or not os.path.isfile(p):
+            return
+        key = os.path.realpath(p)
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+
+    add(_explicit_fixture)
+    for d in _fixture_search_dirs(state_path):
+        add(os.path.join(d, name))
+    return out
+
+
+def fixture_lookup(header, state_path=None):
+    """Look up the fixture a header records, among the candidates of _fixture_candidates: the `--fixture` file, then
+    the folders. Returns (status, name, found):
+      - status: 'none' (the header names no fixture: a smoke or sanity run), 'ok' (a file with the recorded sha256 was
+        found and loaded), 'missing' (no file by that name, and no explicit `--fixture`, in any search folder) or
+        'changed' (a file by that name is there, but not with that sha256, or the header recorded no sha256 so nothing
+        can match it, or the only file with that sha256 would not load).
       - name: the fixture file name recorded in header, or None.
       - found: (fixture, cases) if status == 'ok', else None.
     """
     fx = (header or {}).get("fixture")
     if not isinstance(fx, dict) or not fx.get("file"):
         return "none", None, None
-    name = fx.get("file")
-    sha = fx.get("sha256")
-    path = os.path.join(FIXTURES_DIR, name)
-    if not sha or not os.path.isfile(path):
-        return "mismatch", name, None
-    hit = _fixture_cache.get(path)
-    if hit is not None and hit[0] == sha:
-        return "ok", name, (hit[1], hit[2])
-    if file_sha256(path) != sha:
-        return "mismatch", name, None
+    name, sha = fx.get("file"), fx.get("sha256")
+    candidates = _fixture_candidates(name, state_path)
+    if not candidates:
+        return "missing", name, None
+    if not sha:
+        return "changed", name, None
     from .cases import replay as replay_cases
+    for path in candidates:
+        if file_sha256(path) != sha:
+            continue
+        hit = _fixture_cache.get(path)
+        if hit is not None and hit[0] == sha:
+            return "ok", name, (hit[1], hit[2])
+        try:
+            fixture = replay_cases.load_fixture(path)
+        except (OSError, ValueError):
+            continue
+        cases = {replay_cases.case_id(pos, e): (pos, e) for pos, e in enumerate(fixture["turns"], 1)}
+        _fixture_cache.clear()
+        hit = _fixture_cache[path] = (sha, fixture, cases)
+        return "ok", name, (hit[1], hit[2])
+    return "changed", name, None
+
+
+def fixture_missing(header, state_path=None):
+    """The file name of the fixture a state header records when no file of that name is to be found anywhere (else
+    None, also for smoke states and headers that record no fixture). A fixture that is there with another sha256 is not
+    missing: the run was made on a different file, which is not this function's to report."""
+    if same_suite((header or {}).get("suite"), "smoke"):
+        return None
+    status, name, _ = fixture_lookup(header, state_path=state_path)
+    return name if status == "missing" else None
+
+
+def check_explicit_fixture(blocks, path):
+    """When `--fixture FILE` was given with `--state`, check it against every header in `blocks` that names a fixture:
+    a sha256 that differs raises a UserError naming both digests, so a wrong file never regrades a run silently."""
+    if not _explicit_checked:
+        return
+    label = paths.tilde(_explicit_fixture)
+    recorded = []
+    for b in blocks:
+        fx = (b.get("header") or {}).get("fixture")
+        if isinstance(fx, dict) and fx.get("file"):
+            recorded.append(fx)
+    if not recorded:
+        raise UserError("--fixture %s does not apply: the run in %s records no fixture "
+                        "(smoke and sanity runs have none)" % (label, path))
     try:
-        fixture = replay_cases.load_fixture(path)
-    except (OSError, ValueError):
-        return "mismatch", name, None
-    cases = {replay_cases.case_id(pos, e): (pos, e) for pos, e in enumerate(fixture["turns"], 1)}
-    _fixture_cache.clear()
-    hit = _fixture_cache[path] = (sha, fixture, cases)
-    return "ok", name, (hit[1], hit[2])
+        given = file_sha256(_explicit_fixture)
+    except OSError as e:
+        raise UserError("cannot read fixture %s: %s" % (label, e.strerror or e))
+    for fx in recorded:
+        sha = fx.get("sha256")
+        if sha != given:
+            raise UserError("fixture %s is %s, but the run in %s was made on fixture %s (%s)"
+                            % (label, given, path, fx.get("file"), sha or "no sha256 recorded"))
 
 
-def fixture_missing(header):
-    """The file name of the fixture a state header records when it is not among the shipped ones (FIXTURES_DIR), else
-    None (also for smoke states and headers that record no fixture). Does not check the sha256."""
-    name = ((header or {}).get("fixture") or {}).get("file")
-    if name and not same_suite((header or {}).get("suite"), "smoke") and not os.path.isfile(os.path.join(FIXTURES_DIR, name)):
-        return name
-    return None
-
-
-def regrade(block):
+def regrade(block, state_path=None):
     """Grade the results of a loaded block again with today's grading, so a state written under older grading shows
-    current verdicts everywhere (report, --compare-state, comparison). A replay block needs the shipped fixture it was run
-    on (same name and sha256), a smoke or sanity block their cases; SKIP and error results keep their stored verdicts.
-    Returns (failed, first_error, changed_fixture): how many results could not be graded and why, and the name of the
-    fixture when it changed since the run (the stored verdicts stay)."""
+    current verdicts everywhere (report, --compare-state, comparison). A replay block needs the fixture it was run on
+    (same name and sha256, in one of the folders of _fixture_search_dirs), a smoke or sanity block their cases; SKIP and
+    error results keep their stored verdicts.
+    Returns (failed, first_error, fixture_status, fixture_name): how many results could not be graded and why, and what
+    the fixture lookup said ('none' or 'ok' when the block was graded, else 'missing' or 'changed' with the recorded
+    name, when it could not be: the stored verdicts stay). The name is None when the block held nothing to regrade, so
+    a caller warns about a file that has work for the current grading only."""
     header = block.get("header") or {}
     results = block.get("results", {})
     if same_suite(header.get("suite"), "smoke") or same_suite(header.get("suite"), "sanity"):
         from .cases import smoke
         smoke.regrade(results)
-        return 0, None, None
-    status, name, found = _fixture_lookup(header)
-    if status == "mismatch":
-        has_regradeable = any(not m.get("error") and m.get("eval_result") != "SKIP" for m in results.values())
-        return 0, None, name if has_regradeable else None
+        return 0, None, "none", None
+    status, name, found = fixture_lookup(header, state_path=state_path)
+    if status in ("missing", "changed"):
+        regradeable = any(not m.get("error") and m.get("eval_result") != "SKIP" for m in results.values())
+        if not regradeable:
+            name = None  # all SKIP or errors: no grading was missed, nothing to warn about
+        return 0, None, status, name
     if not found:
-        return 0, None, None
+        return 0, None, "none", None
     from .cases import grading
     from .cases import replay as replay_cases
     fixture, cases = found
@@ -474,13 +568,15 @@ def regrade(block):
             failed_count += 1
             if first_error is None:
                 first_error = str(e).strip().replace("\n", " ") or type(e).__name__
-    return failed_count, first_error, None
+    return failed_count, first_error, "ok", None
 
 
 def read_blocks(path):
     """The blocks of a state file as [{"header": dict, "results": {id: metrics}, "end": dict or None, "resumes": [...]}],
     results re-graded (regrade). One block per header line; a torn or unparsable line is skipped. Raises UserError for a
-    file that cannot be read or is not a schema 1 JSONL state."""
+    file that cannot be read or is not a schema 1 JSONL state. The fixture a header records is looked for in the shipped
+    folder, next to this file and in the current directory (or given as --fixture FILE); one line on stderr says which
+    block could not be re-graded and why."""
     try:
         with open(path, "r", encoding="utf-8") as f:
             text = f.read()
@@ -520,15 +616,22 @@ def read_blocks(path):
             blocks[-1]["results"][rec["id"]] = _metrics_from_record(rec, header=blocks[-1]["header"])
         elif kind == "end" and blocks:
             blocks[-1]["end"] = rec
-    changed, total_failed, first_error = set(), 0, None
+    check_explicit_fixture(blocks, path)
+    warned, total_failed, first_error = set(), 0, None
     for b in blocks:
         R.fill_prev_prompts(b["results"].values())
-        failed, err, fixture_changed = regrade(b)
+        failed, err, fixture_status, fixture_name = regrade(b, state_path=path)
         total_failed += failed
         first_error = first_error or err
-        if fixture_changed and fixture_changed not in changed:
-            changed.add(fixture_changed)
-            print(f"warning: {path}: fixture {fixture_changed} changed since this run; showing stored verdicts", file=sys.stderr)
+        if fixture_name and fixture_status in ("missing", "changed") and (fixture_status, fixture_name) not in warned:
+            warned.add((fixture_status, fixture_name))
+            if fixture_status == "missing":
+                where = ", ".join(_shown_dir(d) for d in _fixture_search_dirs(path))
+                print(f"warning: {path}: fixture {fixture_name} not found (looked in {where}): showing stored "
+                      f"verdicts; pass --fixture FILE to regrade", file=sys.stderr)
+            else:
+                print(f"warning: {path}: fixture {fixture_name} changed since this run; showing stored verdicts",
+                      file=sys.stderr)
     if total_failed > 0:
         print(f"warning: {path}: {total_failed} results could not be re-graded ({first_error})", file=sys.stderr)
     return blocks
@@ -562,6 +665,7 @@ def load_state(state_path: str):
         url = (h["endpoint"] + "/chat/completions") if h.get("endpoint") else ""
         t = _target(h["backend"], h["model"], url, h.get("n_ctx"), key, header=h)
         t["end"] = b["end"]
+        t["state_path"] = state_path  # so the chat formats find the fixture the header names beside this file
         ordered_keys.append(t)
         raw_results[key] = b["results"]
     return raw_results, ordered_keys

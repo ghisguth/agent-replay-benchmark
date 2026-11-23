@@ -1,7 +1,6 @@
 """Transcripts of benchmark runs: Transcript, ChatTranscript, CompactTranscript."""
 
 import bisect
-import os
 import re
 from datetime import datetime, timedelta
 
@@ -32,23 +31,12 @@ USER_ROWS = chat.USER_ROWS
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 
 
-def load_header_fixture(header):
-    """The fixture a state header names ({"file", "sha256"}), found in chat.FIXTURE_DIRS and checked against the sha256;
-    None when it is not there or is not the same file."""
-    fx = (header or {}).get("fixture") or {}
-    if not fx.get("file"):
-        return None
-    for d in chat.FIXTURE_DIRS:
-        path = os.path.join(d, fx["file"])
-        if not os.path.exists(path):
-            continue
-        try:
-            if fx.get("sha256") and state_mod.file_sha256(path) != fx["sha256"]:
-                continue
-            return replay_cases.load_fixture(path)
-        except (OSError, ValueError):
-            continue
-    return None
+def load_header_fixture(header, state_path=None):
+    """The fixture a state header names ({"file", "sha256"}), found by bench/state.py's lookup (the --fixture FILE given
+    on the command line, the shipped folder, the folder of the state file, the current directory) and checked against
+    the sha256; None when it is not there or is not the same file. `state_path`: the state file the header came from."""
+    status, _, found = state_mod.fixture_lookup(header, state_path=state_path)
+    return found[0] if status == "ok" else None
 
 
 def tidy(lines):
@@ -80,8 +68,9 @@ class Transcript:
         self.fixture = fixture
         self._positions = None
 
-    def start_target(self, header=None):
-        """New model: the clock restarts at the run's start time (state header) or now."""
+    def start_target(self, header=None, state_path=None):
+        """New model: the clock restarts at the run's start time (state header) or now. `state_path`: the state file the
+        header came from, so the fixture it names is looked for beside it too."""
         self.clock_ms, self.stream, self.stream_started = 0, None, {}
         self.t0 = datetime.now().astimezone()
         started = (header or {}).get("started_at")
@@ -91,7 +80,7 @@ class Transcript:
             except ValueError:
                 pass
         if self.fixture is None and header:
-            self.set_fixture(load_header_fixture(header))
+            self.set_fixture(load_header_fixture(header, state_path=state_path))
 
     # -- fixture lookups -----------------------------------------------
     def entry_of(self, m):
@@ -256,8 +245,8 @@ class CompactTranscript(Transcript):
         super().__init__(width)
         self.pending, self.under_message, self.last_verdict = [], False, None
 
-    def start_target(self, header=None):
-        super().start_target(header)
+    def start_target(self, header=None, state_path=None):
+        super().start_target(header, state_path=state_path)
         self.pending, self.under_message, self.last_verdict = [], False, None
 
     @staticmethod

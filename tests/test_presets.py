@@ -311,10 +311,14 @@ class Regrade(unittest.TestCase):
         self.assertEqual((r2["eval_result"], r2["fail_reason"]), ("SKIP", "too big"))
         self.assertEqual((r3["eval_result"], r3["fail_reason"]), ("FAIL", "boom"))
 
-    def test_other_fixture_keeps_stored_verdicts(self):
+    # passes-at-base: guards that a run on a changed fixture keeps its stored verdicts
+    def test_a_fixture_that_changed_since_the_run_keeps_stored_verdicts(self):
         with tempfile.TemporaryDirectory() as d:
-            other = write_fixture(synthetic_fixture(), d)
+            other = write_fixture(synthetic_fixture(), d)  # the fixture the run was made on, beside its state file
             path = self.write(d, [{"id": "R001_main_e0_t000", "eval_result": "WARN", "fail_reason": "kept"}], other)
+            other_fx = json.loads(json.dumps(synthetic_fixture()))
+            other_fx["turns"][0]["recorded_answer"]["content"] = "changed"
+            write_fixture(other_fx, d)  # the same name, another file: no longer the fixture the run was made on
             res = state.read_blocks(path)[0]["results"]
         self.assertEqual(res["R001_main_e0_t000"]["fail_reason"], "kept")
 

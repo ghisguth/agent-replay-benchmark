@@ -150,6 +150,30 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn("|", r.stdout)
             self.assertEqual(len(of_type(read_state(state), "result")), 6)
 
+    def test_a_state_of_a_homegrown_fixture_shows_from_any_directory(self):
+        """A run of a fixture built outside fixtures/: with --fixture FILE it regrades from any directory, and without
+        it the warning says the file was not found, not that it changed."""
+        srv = self.server()
+        fxdir = self.path("myfixtures")
+        os.makedirs(fxdir)
+        fx = os.path.join(fxdir, "my-judge.json.gz")
+        shutil.copyfile(os.path.join(ROOT, "fixtures", "judge.json.gz"), fx)
+        state = self.path("j.jsonl")
+        self.run_ok(srv, "--suite", "judge", "--fixture", fx, "--state-file", state)
+        self.assertEqual(of_type(read_state(state), "run")[0]["fixture"]["file"], "my-judge.json.gz")
+        elsewhere = self.path("elsewhere")  # a directory that holds no fixture, and not the state file's own
+        os.makedirs(elsewhere)
+        shown = cli("--state", state, cwd=elsewhere)
+        self.assertEqual(shown.returncode, 0, shown.stdout[-1500:] + shown.stderr[-1500:])
+        self.assertIn("fixture my-judge.json.gz not found (looked in", shown.stderr)
+        self.assertIn("pass --fixture FILE to regrade", shown.stderr)
+        self.assertNotIn("changed since this run", shown.stderr)
+        shown = cli("--state", state, "--fixture", fx, cwd=elsewhere)
+        self.assertEqual(shown.returncode, 0, shown.stdout[-1500:] + shown.stderr[-1500:])
+        self.assertNotIn("not found", shown.stderr)
+        self.assertNotIn("changed since this run", shown.stderr)
+        self.assertNotIn("could not be re-graded", shown.stderr)
+
     def test_reference_run_of_the_deterministic_mock_agrees_with_itself(self):
         srv = self.server()
         ref = self.path("ref.jsonl")
