@@ -4,6 +4,7 @@ contacted. Not part of `make test`; run with `make integration`.
     python3 -m unittest discover -s tests/integration
 """
 
+import csv
 import fcntl
 import json
 import os
@@ -149,6 +150,26 @@ class EndToEnd(unittest.TestCase):
             if fmt == "markdown":
                 self.assertIn("|", r.stdout)
             self.assertEqual(len(of_type(read_state(state), "result")), 6)
+
+    def test_json_report_and_csv_export_on_mock_server(self):
+        srv = self.server()
+        state_path = self.path("r-json.jsonl")
+        csv_path = self.path("cases.csv")
+        r = self.run_ok(
+            srv, *REPLAY, "--report-format", "json", "--export-cases", csv_path, "--state-file", state_path
+        )
+        doc = json.loads(r.stdout)
+        self.assertEqual(doc["format"], 1)
+        self.assertNotIn("comparison", doc)
+        self.assertEqual(len(doc["runs"]), 1)
+        self.assertEqual(len(doc["runs"][0]["cases"]), 6)
+        self.assertIsNone(doc["runs"][0]["comparison"])
+        self.assertEqual(doc["runs"][0]["run"]["state_file"], "r-json.jsonl")
+        with open(csv_path, encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 6)
+        self.assertEqual(rows[0]["id"], "R001_main_e0_t000")
+        self.assertEqual(rows[0]["state_file"], "r-json.jsonl")
 
     def test_a_state_of_a_homegrown_fixture_shows_from_any_directory(self):
         """A run of a fixture built outside fixtures/: with --fixture FILE it regrades from any directory, and without

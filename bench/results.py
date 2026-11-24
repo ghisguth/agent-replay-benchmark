@@ -298,6 +298,18 @@ class CaseLayout:
         return fitted
 
 
+def pt_diff(value, baseline):
+    """Return ``value - baseline`` in percentage points, or ``None`` when either side is missing."""
+    return None if value is None or baseline is None else value - baseline
+
+
+def rel_pct(value, baseline):
+    """Return relative percentage change ``(value - baseline) / abs(baseline) * 100``, or ``None``."""
+    if value is None or baseline is None or not baseline:
+        return None
+    return (value - baseline) / abs(baseline) * 100.0
+
+
 def delta_cell(value, baseline, higher_is_better=None, unit="%", approx=False):
     """A signed change of `value` against `baseline` in a styled Cell.
 
@@ -307,9 +319,9 @@ def delta_cell(value, baseline, higher_is_better=None, unit="%", approx=False):
     as better or worse.
     """
     if unit == "pt":
-        if value is None or baseline is None:
+        diff = pt_diff(value, baseline)
+        if diff is None:
             return Cell(F.DASH, "dim")
-        diff = value - baseline
         text = "%+.1f pt" % diff
         if abs(diff) < 0.05:
             return Cell("+0.0 pt", "dim")
@@ -318,9 +330,9 @@ def delta_cell(value, baseline, higher_is_better=None, unit="%", approx=False):
         good = (diff > 0) == (higher_is_better is True or higher_is_better == "up")
         return Cell(text, "good" if good else "bad")
 
-    if value is None or baseline is None or not baseline:
+    pct_val = rel_pct(value, baseline)
+    if pct_val is None:
         return Cell(F.DASH, "dim")
-    pct_val = (value - baseline) / abs(baseline) * 100
     if abs(pct_val) < 0.05:
         return Cell("+0.0%", "dim")
     text = "%+.1f%%" % pct_val
@@ -508,6 +520,14 @@ def wilson_tail(k, n):
     return " (%d-%d)" % (round(ci[0]), round(ci[1])) if ci is not None else ""
 
 
+def share_dict(k, n):
+    """Return ``{"k": k, "n": n, "pct": pct_or_none, "ci": [lo, hi]_or_none}`` for ``k`` in ``n`` trials."""
+    if not n:
+        return {"k": k, "n": 0, "pct": None, "ci": None}
+    ci = S.wilson(k, n)
+    return {"k": k, "n": n, "pct": 100.0 * k / n, "ci": [ci[0], ci[1]] if ci is not None else None}
+
+
 def share_cell(k, n, show_count=False, extra_tail=""):
     """Percentage ``Cell`` with 95% Wilson interval (and optional ``extra_tail`` and ``k/n``) in a
     droppable dim tail, or ``Cell('–')`` when ``n == 0``."""
@@ -663,28 +683,78 @@ def _breakdown_columns(has_ref, show_step, show_edit_nm, has_base, has_spec):
     return header, aligns
 
 
-def breakdown_rows(results, base_results=None):
-    """Rows of the (stream group, context band) breakdown table."""
-    res_list = list(results.values()) if isinstance(results, dict) else results
-    base_by_id = {r["id"]: r for r in base_results} if base_results else {}
-    has_ref, show_step, show_edit_nm, has_base, has_spec = _breakdown_spec(res_list, base_results)
+def _median_native_speed(rs, key):
+    """Return median of non-None ``r[key]`` across ``rs``, or ``None``."""
+    return F.p50(sorted(r[key] for r in rs if r.get(key) is not None))
+
+
+def breakdown_data(results, base_results=None):
+    """Compute per-(stream group, context band) metric dicts for ``results`` (and optional ``base_results``)."""
+    res_list = list(results.values()) if isinstance(results, dict) else list(results or ())
+    base_list = list(base_results.values()) if isinstance(base_results, dict) else (base_results or ())
+    base_by_id = {r["id"]: r for r in base_list} if base_results is not None else {}
+    has_ref, _, _, has_base, _ = _breakdown_spec(res_list, base_results)
     rows = []
     for sg, label, part in breakdown_groups(res_list):
         counts = verdict_counts(part)
         ran = [r for r in part if r.get("eval_result") != "SKIP"]
-        dec_tps = sorted(r["native_decode_tps"] for r in ran if r.get("native_decode_tps") is not None)
-        pre_tps = sorted(r["native_prefill_tps"] for r in ran if r.get("native_prefill_tps") is not None)
-        p50_dec = F.p50(dec_tps)
-        p50_pre = F.p50(pre_tps)
+        p50_dec = _median_native_speed(ran, "native_decode_tps")
+        p50_pre = _median_native_speed(ran, "native_prefill_tps")
         ctx_ok = sum((r["context"].get("edit_ok") or 0) + (r["context"].get("path_ok") or 0)
                      for r in ran if isinstance(r.get("context"), dict) and not r.get("error"))
         ctx_tot = sum((r["context"].get("edits") or 0) + (r["context"].get("paths") or 0)
                       for r in ran if isinstance(r.get("context"), dict) and not r.get("error"))
+        dec_s = lambda r: max((r.get("total_ms") or 0) - (r.get("ttft_ms") or 0), 0) / 1000
+        spec = [(r, speculation(r)) for r in part if not r.get("error") and r.get("eval_result") != "SKIP"]
+        spec = [(r, s) for r, s in spec if s]
+        cycles = sum(s[0] for _, s in spec)
+        tok_per_cycle = 1 + sum(s[1] for _, s in spec) / cycles if cycles else None
+        fast = [(r, s) for r, s in spec if (r.get("tokens") or 0) >= 50 and dec_s(r) > 0]
+        fsecs = sum(dec_s(r) for r, _ in fast)
+        cycles_per_s = sum(s[0] for _, s in fast) / fsecs if fsecs else None
+        ms_per_cycle = 1000 / cycles_per_s if cycles_per_s else None
 
+        entry = {
+            "stream": sg,
+            "band": label,
+            "requests": len(part),
+            "verdicts": counts,
+            "same_tools": share_dict(*bool_counts(part, pred_same_tools)),
+            "in_line": share_dict(*bool_counts(part, pred_in_line)),
+            "edit_no_match": share_dict(*bool_counts(part, pred_edit_no_match)),
+            "context_ok": share_dict(ctx_ok, ctx_tot),
+            "decode_tps_p50": p50_dec,
+            "prefill_tps_p50": p50_pre,
+            "tok_per_cycle": tok_per_cycle,
+            "cycles_per_s": cycles_per_s,
+            "ms_per_cycle": ms_per_cycle,
+            "ref": {
+                "step": share_dict(*bool_counts(part, pred_ref("step"))),
+                "targets": share_dict(*bool_counts(part, pred_ref("targets"))),
+                "calls": share_dict(*bool_counts(part, pred_ref("calls"))),
+            } if has_ref else None,
+        }
+        if has_base:
+            base_part = [base_by_id[r["id"]] for r in part if r.get("id") in base_by_id]
+            base_ran = [b for b in base_part if b.get("eval_result") != "SKIP"]
+            entry["base_decode_tps_p50"] = _median_native_speed(base_ran, "native_decode_tps")
+            entry["base_prefill_tps_p50"] = _median_native_speed(base_ran, "native_prefill_tps")
+        rows.append(entry)
+    return rows
+
+
+def breakdown_rows(results, base_results=None):
+    """Rows of the (stream group, context band) breakdown table."""
+    res_list = list(results.values()) if isinstance(results, dict) else results
+    has_ref, show_step, show_edit_nm, has_base, has_spec = _breakdown_spec(res_list, base_results)
+    rows = []
+    for d in breakdown_data(res_list, base_results=base_results):
+        counts = d["verdicts"]
+        p50_dec, p50_pre = d["decode_tps_p50"], d["prefill_tps_p50"]
         row = [
-            Cell(sg, "code"),
-            Cell(label),
-            Cell(F.num(len(part))),
+            Cell(d["stream"], "code"),
+            Cell(d["band"]),
+            Cell(F.num(d["requests"])),
             Cell(F.num(counts["PASS"]), "pass" if counts["PASS"] else ""),
             Cell(F.num(counts["WARN"]), "warn" if counts["WARN"] else ""),
             Cell(F.num(counts["FAIL"]), "fail" if counts["FAIL"] else ""),
@@ -692,40 +762,25 @@ def breakdown_rows(results, base_results=None):
         ]
         if has_ref:
             if show_step:
-                row.append(share_cell(*bool_counts(part, pred_ref("step")), show_count=True))
-            row.append(share_cell(*bool_counts(part, pred_ref("targets")), show_count=True))
-            row.append(share_cell(*bool_counts(part, pred_ref("calls")), show_count=True))
+                row.append(share_cell(d["ref"]["step"]["k"], d["ref"]["step"]["n"], show_count=True))
+            row.append(share_cell(d["ref"]["targets"]["k"], d["ref"]["targets"]["n"], show_count=True))
+            row.append(share_cell(d["ref"]["calls"]["k"], d["ref"]["calls"]["n"], show_count=True))
         else:
-            row.append(share_cell(*bool_counts(part, pred_same_tools), show_count=True))
-            row.append(share_cell(*bool_counts(part, pred_in_line), show_count=True))
+            row.append(share_cell(d["same_tools"]["k"], d["same_tools"]["n"], show_count=True))
+            row.append(share_cell(d["in_line"]["k"], d["in_line"]["n"], show_count=True))
         if show_edit_nm:
-            row.append(share_cell(*bool_counts(part, pred_edit_no_match), show_count=True))
-        row.append(share_cell(ctx_ok, ctx_tot, show_count=True))
+            row.append(share_cell(d["edit_no_match"]["k"], d["edit_no_match"]["n"], show_count=True))
+        row.append(share_cell(d["context_ok"]["k"], d["context_ok"]["n"], show_count=True))
         row.append(Cell(F.flt(p50_dec, ".1f") if p50_dec is not None else F.DASH, F.speed_style(p50_dec, F.DECODE_TPS)))
         if has_base:
-            base_part = [base_by_id[r["id"]] for r in part if r.get("id") in base_by_id]
-            base_ran = [b for b in base_part if b.get("eval_result") != "SKIP"]
-            b_dec = sorted(b["native_decode_tps"] for b in base_ran if b.get("native_decode_tps") is not None)
-            base_p50_dec = F.p50(b_dec) if b_dec else None
-            row.append(F.delta_cell(p50_dec, base_p50_dec, higher_is_better="up"))
+            row.append(F.delta_cell(p50_dec, d["base_decode_tps_p50"], higher_is_better="up"))
         row.append(Cell(F.flt(p50_pre, ".1f") if p50_pre is not None else F.DASH, F.speed_style(p50_pre, F.PREFILL_TPS)))
         if has_base:
-            b_pre = sorted(b["native_prefill_tps"] for b in base_ran if b.get("native_prefill_tps") is not None)
-            base_p50_pre = F.p50(b_pre) if b_pre else None
-            row.append(F.delta_cell(p50_pre, base_p50_pre, higher_is_better="up"))
+            row.append(F.delta_cell(p50_pre, d["base_prefill_tps_p50"], higher_is_better="up"))
         if has_spec:
-            dec_s = lambda r: max((r.get("total_ms") or 0) - (r.get("ttft_ms") or 0), 0) / 1000
-            spec = [(r, speculation(r)) for r in part if not r.get("error") and r.get("eval_result") != "SKIP"]
-            spec = [(r, s) for r, s in spec if s]
-            cycles = sum(s[0] for _, s in spec)
-            tok_per_cycle = 1 + sum(s[1] for _, s in spec) / cycles if cycles else None
-            fast = [(r, s) for r, s in spec if (r.get("tokens") or 0) >= 50 and dec_s(r) > 0]
-            fsecs = sum(dec_s(r) for r, _ in fast)
-            cycles_per_s = sum(s[0] for _, s in fast) / fsecs if fsecs else None
-            ms_per_cycle = 1000 / cycles_per_s if cycles_per_s else None
-            row.append(Cell(F.flt(tok_per_cycle, ".2f") if tok_per_cycle is not None else F.DASH))
-            row.append(Cell(F.flt(cycles_per_s, ".2f") if cycles_per_s is not None else F.DASH))
-            row.append(Cell(F.flt(ms_per_cycle, ".1f") if ms_per_cycle is not None else F.DASH))
+            row.append(Cell(F.flt(d["tok_per_cycle"], ".2f") if d["tok_per_cycle"] is not None else F.DASH))
+            row.append(Cell(F.flt(d["cycles_per_s"], ".2f") if d["cycles_per_s"] is not None else F.DASH))
+            row.append(Cell(F.flt(d["ms_per_cycle"], ".1f") if d["ms_per_cycle"] is not None else F.DASH))
         rows.append(row)
     return rows
 

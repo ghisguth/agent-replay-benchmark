@@ -6,7 +6,7 @@ import sys
 import textwrap
 import time
 
-from . import chat, colors, compare, perf, report, state
+from . import chat, colors, compare, export, perf, report, state, utils
 from . import fmt as F
 from . import results as R
 from .cases import replay as replay_cases
@@ -223,6 +223,53 @@ class MarkdownOutput(TuiOutput):
         compare.emit(blocks, mdcat)
 
 
+class JsonOutput(MarkdownOutput):
+    """All output as one JSON document printed on stdout at the end; live progress shows on stderr."""
+
+    layout_needs_stats = False
+
+    def __init__(self):
+        super().__init__()
+        self._runs = []
+        self._base_run = None
+
+    def header(self, infos, names, n_cases, mdcat):
+        pass
+
+    def target_start(self, _target, _has_stats, _cases, base_run=None):
+        self._base_run = base_run
+        self.finished = []
+
+    def target_done(self, target, entry, comparison, _has_stats, _mdcat, interrupted=None):
+        self._runs.append(
+            export.run_data(
+                target, entry, comparison=comparison, base_run=self._base_run, interrupted=bool(interrupted)
+            )
+        )
+
+    def done(self, _state_paths, _mdcat, _interrupted=None, **_flags):
+        print(export.json_dumps(export.report_document(self._runs)))
+
+    def dry_run(self, selected, summary_line, _mdcat):
+        doc = {
+            "format": export.FORMAT,
+            "tool": utils.tool_info(),
+            "summary": summary_line,
+            "cases": [
+                {
+                    "id": replay_cases.case_id(pos, e),
+                    "stream": e["label"],
+                    "kind": e["kind"],
+                    "epoch": e.get("epoch"),
+                    "prompt_tokens": replay_cases.recorded_prompt_tokens(e),
+                    "recorded_tools": replay_cases.recorded_tool_names(e),
+                }
+                for pos, e in selected
+            ],
+        }
+        print(export.json_dumps(doc))
+
+
 class ChatOutput(MarkdownOutput):
     """`chat`: a transcript of the replay on stdout, one block per request (bench/chat.py), then the metrics,
     comparison and perf tables (markdown through mdcat when it can be used, else box-drawing tables)."""
@@ -264,7 +311,13 @@ class ChatCompactOutput(ChatOutput):
     transcript = chat.CompactTranscript
 
 
-OUTPUTS = {"tui": TuiOutput, "markdown": MarkdownOutput, "chat": ChatOutput, "chat-compact": ChatCompactOutput}
+OUTPUTS = {
+    "tui": TuiOutput,
+    "markdown": MarkdownOutput,
+    "json": JsonOutput,
+    "chat": ChatOutput,
+    "chat-compact": ChatCompactOutput,
+}
 
 
 def output():

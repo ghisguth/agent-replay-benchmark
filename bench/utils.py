@@ -4,6 +4,9 @@ import json
 import os
 import re
 import subprocess
+from importlib import metadata
+
+from . import paths
 
 
 class UserError(ValueError):
@@ -55,15 +58,22 @@ def strip_code_fence(text):
     return text
 
 
+def git_commit(repo=None):
+    """Short commit of this checkout, or None when git is absent or not a checkout."""
+    try:
+        out = subprocess.run(["git", "-C", repo or paths.ROOT, "rev-parse", "--short", "HEAD"], capture_output=True,
+                             text=True, timeout=2)
+        return out.stdout.strip() or None if out.returncode == 0 else None
+    except Exception:  # noqa: BLE001 the commit is a label: no failure of git may break a run or its header
+        return None
 
-def version_string():
-    """`0.1.0` (the installed package's version, else pyproject.toml's), plus the short git commit in a checkout."""
-    from . import paths
+
+def tool_info():
+    """Return {"name", "version", "git_commit"} identifying this tool."""
     version = None
     try:
-        from importlib import metadata
         version = metadata.version("agent-replay-benchmark")
-    except Exception:
+    except metadata.PackageNotFoundError:
         pass
     checkout = paths.is_checkout()
     if version is None or checkout:
@@ -73,16 +83,14 @@ def version_string():
             version = (m.group(1) if m else None) or version
         except OSError:
             pass
-    version = version or "unknown"
-    if checkout:
-        try:
-            out = subprocess.run(["git", "-C", paths.ROOT, "rev-parse", "--short", "HEAD"], capture_output=True,
-                                 text=True, timeout=2)
-            if out.returncode == 0 and out.stdout.strip():
-                version += " (%s)" % out.stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            pass
-    return version
+    commit = git_commit(paths.ROOT) if checkout else None
+    return {"name": "replay-bench", "version": version or "unknown", "git_commit": commit}
+
+
+def version_string():
+    """`0.1.0` (the installed package's version, else pyproject.toml's), plus the short git commit in a checkout."""
+    info = tool_info()
+    return "%s (%s)" % (info["version"], info["git_commit"]) if info["git_commit"] else info["version"]
 
 
 def message_text(msg):

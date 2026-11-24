@@ -453,7 +453,7 @@ class Outputs(unittest.TestCase):
 
 class Help(unittest.TestCase):
     def test_help_and_choices(self):
-        self.assertEqual(report.FORMATS, ("tui", "markdown", "chat", "chat-compact"))
+        self.assertEqual(report.FORMATS, ("tui", "markdown", "json", "chat", "chat-compact"))
         with self.assertRaises(SystemExit):
             run_main("--report-format", "nope")
 

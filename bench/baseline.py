@@ -14,11 +14,13 @@ from .utils import UserError
 
 class ModelResults(dict):
     """The results of one baseline block ({case id: metrics}); `header` is the block's run header, `path` the file it
-    was read from, `note` its run note, `complete` whether it ended without being interrupted."""
+    was read from, `note` its run note, `complete` whether it ended without being interrupted, `interrupted` whether its
+    end record was marked interrupted."""
     header = None
     path = None
     note = None
     complete = False
+    interrupted = False
 
 
 class BaselineRun:
@@ -27,6 +29,7 @@ class BaselineRun:
 
     def __init__(self, results, header, path, label):
         self.results, self.header, self.path, self.label = results, header or {}, path, label
+        self.interrupted = bool(getattr(results, "interrupted", False))
 
     def get(self, case_id):
         return self.results.get(case_id)
@@ -88,7 +91,8 @@ def load_baseline(path):
             baseline.identity = (h.get("suite"), (h.get("fixture") or {}).get("sha256"))
         m = ModelResults(b["results"])
         m.header, m.path, m.note = h, path, h.get("note")
-        m.complete = bool(b["end"]) and not b["end"].get("interrupted")
+        m.interrupted = bool((b["end"] or {}).get("interrupted"))
+        m.complete = bool(b["end"]) and not m.interrupted
         prev = baseline.models.get((h["backend"], h["model"]))
         if prev is None or m.complete or not prev.complete:
             baseline.models[(h["backend"], h["model"])] = m

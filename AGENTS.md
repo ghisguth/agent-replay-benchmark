@@ -25,8 +25,9 @@ notes: layout, rules and the design decisions below. User documentation is `READ
   `discovery.py`, `compare.py` (comparison against a baseline), `reference.py` (`--reference`: one answer against
   another run's answer, the agreement numbers), `noise.py` (noise floor measurement and `--noise-floor` support),
   `stats.py` (Wilson intervals, paired significance tests, logistic depth trends), `report.py` (markdown & TUI
-  tables), `perf.py` (context and append breakdown tables); `bench/cases/` suites and grading (`smoke.py`, `sanity.py`,
-  `replay.py`, `grading.py`, `context_checks.py`, `tools.py`, `judge.py`).
+  tables), `perf.py` (context and append breakdown tables), `export.py` (`--report-format json` document and
+  `--export-cases` CSV writer); `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `replay.py`, `grading.py`,
+  `context_checks.py`, `tools.py`, `judge.py`).
 - `tools/`: maintainer tools.
   - Results: `triage_states.py` (incremental triage of states/), `add_ref.py` (scrubs and adds a reference run, or a
     sample with `--sample`), `build_checks.py` (rebuilds the expectation sidecar from the reference states; counts
@@ -36,7 +37,9 @@ notes: layout, rules and the design decisions below. User documentation is `READ
   - Capture and fixture build (`docs/capture-traces.md`): `proxy.py` (records request/response pairs), `omp_session.py`, `omp_requests.py`, `omp_tokens.py`, `omp_fixture.py` (session to fixture), `judge_fixture.py` (the `judge` fixture), `omp_session_pii_scan.py` with `pii_patterns.py` (PII scan), `omp-prompt-digest.ts` (independent check of omp's prompt digest).
 - `fixtures/`: built replay fixtures (`conv-3.json.gz` for `coding`, `judge.json.gz` for `judge`), redacted, committed. `fixtures/refs/`: reference runs of high-fidelity models, the expected answers (host names scrubbed before adding; only these feed `conv-3.checks.json`). `fixtures/samples/`: shipped runs of other models and engines, among them the quickstart run of every engine on an M2 Max 64GB, to compare with `--compare-state`, never used for grading. `sources/` is gitignored scratch for raw inputs.
 - `tests/`: offline unit tests (`make test`), `tests/integration/` runs the CLI against the mock server (`make integration`), `tests/data/` holds recorded server responses.
-- `docs/`: `capture-traces.md` (capturing sessions and building fixtures), `servers/` (one page per supported server: detection, telemetry, flags; `servers/captures/` holds the quickstart reports).
+- `docs/`: `capture-traces.md` (capturing sessions and building fixtures), `report-json.md` (`--report-format json` and
+  `--export-cases` CSV schema), `servers/` (one page per supported server: detection, telemetry, flags;
+  `servers/captures/` holds the quickstart reports).
 
 ## Rules
 - Small commits with plain messages (`replay: …`, `fixture: …`, `docs: …`, `tools: …`, `tests: …`). Never force-push.
@@ -85,6 +88,10 @@ is realistic, so speed and cache behaviour at depth are measured too.
   the stored verdicts, a sha256 mismatch says changed, and a `--fixture` given with `--state` that is not the run's
   is refused.
 - A live run may cover several models; each is saved to its own file.
+- `--report-format json` emits one structured JSON document (`docs/report-json.md`) on stdout (chatter and live lines
+  go to stderr) using the same calculation helpers as the tables, without answer content or tool-call arguments.
+  `--export-cases FILE.csv` exports the per-case rows as CSV (overwriting existing files; works with `--state` and
+  live runs).
 - Errors are one `error:` line with exit 2; `REPLAY_BENCH_DEBUG=1` gives tracebacks.
 
 ### Fixture format

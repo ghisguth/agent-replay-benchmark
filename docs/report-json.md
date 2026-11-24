@@ -1,0 +1,219 @@
+# JSON and CSV report output
+
+`--report-format json` writes a single UTF-8 JSON document to stdout (`indent=2`, `ensure_ascii=False`, trailing
+newline). Discovery output, selection summaries, and live per-case progress lines go to stderr so stdout stays a valid
+JSON document. `--export-cases FILE.csv` writes the per-request rows as UTF-8 CSV (overwriting any existing file).
+
+Neither output includes model answer text, tool-call arguments, endpoints, host labels, command lines, or full
+filesystem paths. Those stay in the JSONL state files.
+
+## Versioning
+
+The top-level `format` integer (currently `1`) increments on breaking schema changes (removed or renamed keys, changed
+types). New keys may be added without incrementing `format`.
+
+## Top-level document
+
+| Field | Type | Description |
+|---|---|---|
+| `format` | integer | Schema version (`1`) |
+| `tool` | object | `{"name", "version", "git_commit"}` (`git_commit` is `null` outside a checkout) |
+| `runs` | array | One entry per target run (ordered as run or loaded) |
+
+## `runs[].run`
+
+| Field | Type | Description |
+|---|---|---|
+| `suite` | string \| null | Suite name (`smoke`, `sanity`, `coding`, `judge`) |
+| `preset` | string \| null | Preset name when selected via `--preset` |
+| `fixture` | object \| null | `{"file", "sha256"}` (basename and SHA-256 hex digest) |
+| `model` | string \| null | Model ID |
+| `model_info` | object | Model metadata (`quant`, `format`, `parameter_size`, `label`, ...) |
+| `server` | object | Detected server metadata (`kind`, `version`, `build`, `details`) |
+| `device` | string \| null | Server device name |
+| `n_ctx` | integer \| null | Server context window in tokens |
+| `request` | object | Sampling parameters (`temperature`, `reasoning_effort`, `thinking`, `seed`) |
+| `selection` | object | Selection filters (`max_context`, `no_subagents`, `turns`) |
+| `note` | string \| null | `--run-note` text |
+| `started_at` | string \| null | ISO-8601 UTC timestamp when the run started |
+| `interrupted` | boolean | Whether the run ended early (`Ctrl+C` or error) |
+| `state_file` | string \| null | Basename of the state file (`null` with `--no-save-state`) |
+| `repeat` | object | Optional `{"index", "of"}` when `--repeat` is used |
+| `cache_warm_start` | boolean | Optional `true` on repeat passes after the first |
+
+## `runs[].summary`
+
+| Field | Type | Description |
+|---|---|---|
+| `requests` | integer | Total cases in the run (`sum(verdicts.values())`) |
+| `verdicts` | object | Counts for `PASS`, `WARN`, `FAIL`, `SKIP` |
+| `same_tools_pct` | float \| null | Share (0–100) of graded turns matching recorded tool multiset |
+| `in_line` | object \| null | `{"k", "n", "pct"}` for turns in line with reference models |
+| `context` | object \| null | Summed reference-free context check counts, or `null` if none checked |
+| `totals` | object | Totals row numbers from `results.run_totals` (table below) |
+| `metrics` | object | Summary statistics from `compare.stats` (table below) |
+| `reference` | object \| null | Output of `reference.stats` when `--reference` is set, else `null` |
+
+### `runs[].summary.totals`
+
+Non-SKIP, non-error requests; `ttft` and `time` exclude server-paused requests.
+
+| Key | Type | Unit | Meaning |
+|---|---|---|---|
+| `ttft` | float | s | Sum of time to first token |
+| `time` | float | s | Sum of total request wall durations |
+| `in` | integer | tokens | Sum of prompt tokens |
+| `out` | integer | tokens | Sum of output tokens |
+| `cache` | float \| null | percent (0–100) | Cached share (`cached / prompt * 100`) on cache-reporting calls |
+| `decode` | float \| null | tok/s | Median per-request decode speed |
+| `decode_est` | boolean | — | `true` if any request used the client clock for `decode` |
+| `prefill` | float \| null | tok/s | Median per-request prefill speed |
+| `prefill_est` | boolean | — | `true` if any request used the client clock for `prefill` |
+
+### `runs[].summary.metrics`
+
+All non-SKIP requests (`wall_s`, `ttft_*`, `e2e_*`, `client_tps`, `e2e_tps` exclude server-paused requests).
+
+| Key | Type | Unit | Meaning |
+|---|---|---|---|
+| `requests` | integer | requests | Non-SKIP requests |
+| `pass` | integer | requests | `PASS` count |
+| `warn` | integer | requests | `WARN` count |
+| `fail` | integer | requests | `FAIL` count |
+| `skip` | integer | requests | `SKIP` count |
+| `paused_note` | string \| null | — | Summary of requests excluded due to server pauses |
+| `wall_s` | float | s | Sum of request wall durations |
+| `ttft_p50` | float \| null | s | Median time to first token |
+| `ttft_p90` | float \| null | s | 90th-percentile time to first token |
+| `e2e_p50` | float \| null | s | Median total request duration |
+| `e2e_p90` | float \| null | s | 90th-percentile total request duration |
+| `in` | integer | tokens | Sum of prompt tokens |
+| `cached` | integer \| null | tokens | Sum of cached prompt tokens (`null` when unreported) |
+| `out` | integer | tokens | Sum of output tokens |
+| `cache` | float \| null | percent (0–100) | Cached share (`cached / reported_in * 100`) |
+| `out_per_req` | float \| null | tokens | Mean output tokens per non-SKIP request |
+| `client_tps` | float \| null | tok/s | Client decode rate (`out / generation_s`) |
+| `e2e_tps` | float \| null | tok/s | End-to-end client rate (`out / wall_s`) |
+| `drops` | integer | requests | Non-FAIL requests missing native decode speed |
+| `native_dec_p25` | float \| null | tok/s | 25th-percentile native decode speed |
+| `native_dec_p50` | float \| null | tok/s | Median native decode speed |
+| `native_dec_p75` | float \| null | tok/s | 75th-percentile native decode speed |
+| `native_pre_p50` | float \| null | tok/s | Median native prefill speed |
+| `draft_acc` | float \| null | percent (0–100) | Draft acceptance (`accepted / drafted * 100`) |
+
+## `runs[].by_context[]`
+
+One object per non-empty `(stream, band)` group (`results.breakdown_data`), ordered by `main`, `compaction`,
+`subagent` and ascending 32k context band. Each share object (`same_tools`, `in_line`, `edit_no_match`, `context_ok`,
+and `ref.*`) has `{"k", "n", "pct", "ci"}` where `ci` is a two-element 95% Wilson interval `[low, high]` or `null` when
+`n == 0`.
+
+| Field | Type | Description |
+|---|---|---|
+| `stream` | string | Stream group (`main`, `compaction`, `subagent`) |
+| `band` | string | 32k context band (`0-32k`, `32-64k`, ...) |
+| `requests` | integer | Cases in this group |
+| `verdicts` | object | Counts for `PASS`, `WARN`, `FAIL`, `SKIP` |
+| `same_tools` | object | Share object for recorded tool multiset agreement |
+| `in_line` | object | Share object for reference-model action agreement |
+| `edit_no_match` | object | Share object for turns with `edit_no_match` context failures |
+| `context_ok` | object | Share object for `edit_ok + path_ok` over `edits + paths` |
+| `decode_tps_p50` | float \| null | Median `native_decode_tps` (tok/s) across non-SKIP cases |
+| `prefill_tps_p50` | float \| null | Median `native_prefill_tps` (tok/s) across non-SKIP cases |
+| `tok_per_cycle` | float \| null | Speculation tokens per cycle (`1 + accepted / cycles`) |
+| `cycles_per_s` | float \| null | Speculation cycles per second (`>= 50` output tokens) |
+| `ms_per_cycle` | float \| null | Milliseconds per speculation cycle |
+| `ref` | object \| null | `{"step", "targets", "calls"}` share objects with `--reference`, else `null` |
+
+## `runs[].append[]`
+
+Prefill speed by uncached append size (`perf.append_rows`), for non-paused completed requests with more than 16 new
+tokens.
+
+| Field | Type | Description |
+|---|---|---|
+| `bucket` | string | Append bucket (`< 1k`, `1–5k`, `≥ 5k`) |
+| `requests` | integer | Requests in the bucket |
+| `sum_new` | integer | Sum of new (uncached) prompt tokens |
+| `ttft_s` | float | Sum of client TTFT in seconds |
+| `tps` | float \| null | `sum_new / ttft_s` (tok/s) |
+
+## `runs[].cases[]`
+
+One object per request in run order.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | Case identifier |
+| `stream` | string \| null | Stream name (`main`, subagent id, or `null` for smoke/sanity) |
+| `kind` | string \| null | `turn` or `compaction` (`null` for smoke/sanity) |
+| `verdict` | string | `PASS`, `WARN`, `FAIL`, or `SKIP` |
+| `reason` | string \| null | Grading reason or note text, else `null` |
+| `ttft_ms` | float \| null | Client time to first token in ms |
+| `total_ms` | float \| null | Client total request duration in ms |
+| `prompt_tokens` | integer \| null | Prompt token count |
+| `cached_tokens` | integer \| null | Cached prompt token count (`null` when unreported) |
+| `tokens` | integer \| null | Output token count |
+| `decode_tps` | float \| null | Decode speed in tok/s (`results.request_decode_speed`) |
+| `decode_estimated` | boolean | `true` when `decode_tps` uses the client clock |
+| `prefill_tps` | float \| null | Prefill speed in tok/s (`results.request_prefill_speed`) |
+| `prefill_estimated` | boolean | `true` when `prefill_tps` uses the client clock |
+| `tool_names` | array \| null | Ordered tool names called by the model (`null` for smoke/sanity) |
+| `matches_recorded` | boolean \| null | Whether tool multiset matched the recording |
+| `in_line` | boolean \| null | Whether first step matched accepted reference actions |
+| `ref` | object \| null | Per-turn `--reference` comparison dict, else `null` |
+
+## `runs[].comparison`
+
+Present on each run when `--compare-state` is passed; `null` otherwise.
+
+| Field | Type | Description |
+|---|---|---|
+| `common_requests` | integer | Number of request IDs present in both runs |
+| `baseline_requests` | integer | Total requests in the baseline run |
+| `run_requests` | integer | Total requests in this run |
+| `baseline` | object | `{"run", "summary"}` for the baseline over common requests |
+| `this` | object | `{"summary"}` for this run over common requests |
+| `deltas` | object | Per-metric deltas and significance tests (table below) |
+| `verdict_changes` | array | `[{"id", "baseline", "verdict"}]` where verdicts differ |
+
+### `runs[].comparison.deltas`
+
+Relative entries have `{"pct", ...}`; speed rows add `ci_pct` (`[lo, hi]` in percent), `significant` (boolean), and
+`excluded` (paired-request count). Point entries have `{"pt", ...}`; paired shares add `mcnemar_p` and `significant`.
+
+| Key | Type | Unit | Meaning |
+|---|---|---|---|
+| `wall_s` | object | percent | Relative change in total wall time (with CI) |
+| `ttft_p50` | object | percent | Relative change in median TTFT (with CI) |
+| `e2e_p50` | object | percent | Relative change in median request duration (with CI) |
+| `in` | object | percent | Relative change in total prompt tokens |
+| `cache` | object | percentage points | Change in cache hit share (`pt`) |
+| `out` | object | percent | Relative change in total output tokens |
+| `out_per_req` | object | percent | Relative change in mean output tokens per request |
+| `client_tps` | object | percent | Relative change in client decode tok/s (with CI) |
+| `e2e_tps` | object | percent | Relative change in end-to-end client tok/s (with CI) |
+| `native_dec_p50` | object | percent | Relative change in median native decode tok/s (with CI) |
+| `native_pre_p50` | object | percent | Relative change in median native prefill tok/s (with CI) |
+| `draft_acc` | object | percentage points | Change in draft acceptance (`pt`) |
+| `pass_pct` | object | percentage points | Change in `PASS` share with McNemar test |
+| `not_fail_pct` | object | percentage points | Change in non-`FAIL` share with McNemar test |
+| `same_tools_pct` | object | percentage points | Change in recorded tool-multiset share with McNemar test |
+| `in_line_pct` | object | percentage points | Change in reference-model in-line share with McNemar test |
+| `edit_ok_pct` | object | percentage points | Change in `Edits that match seen text %` (omitted if 0/0) |
+| `path_ok_pct` | object | percentage points | Change in `Paths known %` (omitted if 0/0) |
+| `reference` | object | mixed | `--reference` deltas (`pt` + McNemar, ratio/count `diff`, `calls_stable`) |
+
+When `--reference` is active, `deltas.reference` holds `step`, `tools`, `targets`, `calls`, `text` (and `calls_stable`
+with `--noise-floor`) as percentage-point + McNemar objects, `sim` and `tokens` as ratio `{"diff"}`, and `broken`
+and `loops` as count `{"diff"}`.
+
+## `--export-cases FILE.csv`
+
+Writes one header row plus one row per request across all targets (`model` and `state_file` identify each row so files
+can be concatenated). Missing values are empty strings, booleans are `true`/`false`, and `tool_names` is
+comma-separated.
+
+Columns: `model`, `state_file`, `id`, `stream`, `kind`, `verdict`, `reason`, `ttft_ms`, `total_ms`, `prompt_tokens`,
+`cached_tokens`, `tokens`, `decode_tps`, `decode_estimated`, `prefill_tps`, `prefill_estimated`, `tool_names`,
+`matches_recorded`, `in_line`, `ref_ok`, `ref_step`, `ref_tools`, `ref_targets`, `ref_calls`, `ref_sim`.

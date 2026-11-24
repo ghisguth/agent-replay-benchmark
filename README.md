@@ -426,6 +426,15 @@ Clean GitHub Flavored Markdown (pipes directly to a file via `> report.md` or re
 | **R005_main_e0_t004** | `main/e0` | 7.20s |  *15.8s* |    23,733 |    *361* |  95% |   42.0 |   172.4 | ✅ PASS    | call `bash`                                              |
 ```
 
+### `json` and CSV export
+`--report-format json` emits a single structured JSON document (`format: 1`) on stdout (`> report.json`), sending
+discovery and live per-case progress to stderr. It works for live runs, `--state`, `--compare-state`, `--reference`,
+and `--dry-run`, using the same helpers that feed the tables without including answer text or tool-call arguments. See
+[`docs/report-json.md`](docs/report-json.md) for the schema.
+
+`--export-cases FILE.csv` writes per-request metrics as a UTF-8 CSV (with `model` and `state_file` columns so multiple
+files concatenate), overwriting any existing file. It works with both `--state` and live runs.
+
 ### `chat`
 Full conversational transcript formatted like a live agent UI, showing tool calls, inputs, diffs, and timing stats:
 ```text
@@ -587,7 +596,8 @@ python3 replay_bench.py --resume states/interrupted_run.jsonl
 ```
 - Cases that already completed with a valid grade are not re-sent.
 - Re-executes any failed or uncompleted requests.
-- All original run settings (suite, fixture, model, sampling) are preserved and verified. Presentation options (`--report-format`, `--no-mdcat`) may be adjusted freely.
+- All original run settings (suite, fixture, model, sampling) are preserved and verified. Presentation options
+  (`--report-format`, `--export-cases`, `--no-mdcat`) may be adjusted freely.
 
 ---
 

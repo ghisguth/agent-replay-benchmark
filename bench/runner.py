@@ -25,7 +25,7 @@ from .endpoints import resolve_endpoints
 from .outputs import _chatter, output
 from .progress import ProgressAnimation
 from .transport import PromptProgress, post_with_fallback, query_with_retry, send_progress, send_with_progress_fallback
-from .utils import UserError
+from .utils import UserError, git_commit
 
 # What a case that sent nothing, or failed, has instead of measurements.
 NO_METRICS = {"ttft_ms": 0, "total_ms": 0, "tokens": 0, "native_ttft_ms": None, "native_prefill_tps": None,
@@ -206,7 +206,7 @@ def _resume_plan(path, mode, replay, targets, test_cases):
     for k in ("kind", "version", "build"):
         if old_server.get(k) != new_server.get(k):
             report.warn("--resume: server %s differs: %s before, %s now" % (k, old_server.get(k), new_server.get(k)))
-    commit = state_mod.git_commit()
+    commit = git_commit()
     if last.get("git_commit") != commit:
         report.warn("--resume: git commit differs: %s before, %s now" % (last.get("git_commit"), commit))
     if header.get("n_ctx") != target.get("n_ctx"):
@@ -478,7 +478,7 @@ def run_benchmark(mode, target_test_ids=None,
                   seed=None, repeat=1,
                   mdcat=True, replay=None, report_format="tui", prompt_progress=True, resume=None,
                   preset=None, run_note=None, server_version=None, reference_path=None, match="step",
-                  noise_floor_path=None):
+                  noise_floor_path=None, export_cases_path=None):
     """Run a suite. ``replay`` ({"fixture": path, "max_context", "no_subagents", "turns"}) selects the
     replay suite named by ``mode`` (e.g. "coding") instead of the smoke cases.
 
@@ -499,7 +499,8 @@ def run_benchmark(mode, target_test_ids=None,
     report.configure(report_format)
     if load_state_path:  # no discovery, no requests: show the saved run again
         display_state(load_state_path, target_test_ids=target_test_ids, compare_state_path=compare_state_path, mdcat=mdcat,
-                      reference_path=reference_path, match=match, noise_floor_path=noise_floor_path)
+                      reference_path=reference_path, match=match, noise_floor_path=noise_floor_path,
+                      export_cases_path=export_cases_path)
         return
 
     out = output()
@@ -616,7 +617,8 @@ def run_benchmark(mode, target_test_ids=None,
                     traceback.print_exc()
 
         state_mod.flush_all()
-        print_final(out, ctx.targets, ctx.raw_results, ctx.base_runs, mdcat, ctx.state_paths, interrupted)
+        print_final(out, ctx.targets, ctx.raw_results, ctx.base_runs, mdcat, ctx.state_paths, interrupted,
+                    export_cases_path=export_cases_path)
         if interrupted and tr and tr.path:  # only the model that was interrupted can be continued
             hint = resume_hint([tr.path], sys.argv[0], len(test_cases))
             if hint:

@@ -200,12 +200,19 @@ def client_cell(s, key, f):
     return f(s.get(key))
 
 
+def _primary_key(key):
+    """Return the primary metric key from a single key or tuple of keys."""
+    if isinstance(key, tuple):
+        return key[len(key) // 2] if len(key) == 3 else key[0]
+    return key
+
+
 def client_delta(s, b, key, kind):
     """The change of a metric against the baseline's: signed text in a Cell styled by whether it is a gain.
     kind: pct (neutral), pct+ (higher is better), pct- (lower is better), pt (points, neutral)."""
     if kind is None or not b:
         return ""
-    k = key[len(key) // 2] if isinstance(key, tuple) and len(key) == 3 else key[0] if isinstance(key, tuple) else key
+    k = _primary_key(key)
     val = s.get(k)
     base_val = b.get(k)
     if kind == "pt":
@@ -257,22 +264,40 @@ def _extra_rows(s):
     return [(label, F.num(n)) for label, n in (("Skipped", s["skip"]), ("Telemetry drops", drops)) if n]
 
 
-def _mcnemar_delta_cell(t_pct, b_pct, b_disc, c_disc):
-    """Point change between two paired shares, marked and colored only when exact McNemar p < 0.05."""
+def _mcnemar_delta_data(t_pct, b_pct, b_disc, c_disc):
+    """Return ``{"pt", "mcnemar_p", "significant"}`` for two paired shares."""
     if t_pct is None or b_pct is None:
-        return ""
+        return {"pt": None, "mcnemar_p": None, "significant": False}
     diff = t_pct - b_pct
-    text = "+0.0 pt" if abs(diff) < 0.05 else "%+.1f pt" % diff
     p = S.mcnemar(b_disc, c_disc)
-    if p is None or p >= 0.05 or abs(diff) < 0.05:
+    sig = bool(p is not None and p < 0.05 and abs(diff) >= 0.05)
+    return {"pt": diff, "mcnemar_p": p, "significant": sig}
+
+
+def _share_delta_cell(d):
+    """Format a ``_mcnemar_delta_data`` dict as a styled ``Cell`` (or ``""`` when undefined)."""
+    if d["pt"] is None:
+        return ""
+    diff = d["pt"]
+    text = "+0.0 pt" if abs(diff) < 0.05 else "%+.1f pt" % diff
+    if not d["significant"]:
         return Cell(text, "dim")
     return Cell(text + "*", "good" if diff > 0 else "bad")
 
 
+def _mcnemar_delta_cell(t_pct, b_pct, b_disc, c_disc):
+    """Point change between two paired shares, marked and colored only when exact McNemar p < 0.05."""
+    return _share_delta_cell(_mcnemar_delta_data(t_pct, b_pct, b_disc, c_disc))
+
+
+def _ci_to_pct(ci):
+    """Convert a ``(lo_ratio, hi_ratio)`` confidence interval into ``[lo_pct, hi_pct]``, or ``None``."""
+    return [(ci[0] - 1.0) * 100.0, (ci[1] - 1.0) * 100.0] if ci is not None else None
+
+
 def _fmt_ci_pct(lo_ratio, hi_ratio):
     """Format a ratio bootstrap interval as signed percentage change (` (+16..+21)` or ` (+1.9..+2.1)`)."""
-    lo = (lo_ratio - 1.0) * 100.0
-    hi = (hi_ratio - 1.0) * 100.0
+    lo, hi = _ci_to_pct((lo_ratio, hi_ratio))
     if abs(lo) < 10.0 and abs(hi) < 10.0:
         f = lambda x: "%+.1f" % (0.0 if abs(x) < 0.05 else x)
         return " (%s..%s)" % (f(lo), f(hi))
@@ -335,6 +360,13 @@ _SPEED_ROWS = {
 }
 
 
+def _speed_comparison_for(label, this_results, base_results):
+    """Return ``(speed_comparison, excluded_count)`` for speed row ``label`` across paired requests."""
+    _, getter, stat_fn = _SPEED_ROWS[label]
+    pairs, excl = S.paired_values(this_results, base_results, getter)
+    return S.speed_comparison(pairs, stat=stat_fn), excl
+
+
 def client_table(s, b, name, base_name, shares=None, this_results=None, base_results=None):
     """Per-run vertical metrics view, against the baseline's numbers when there is one. `shares`: verdict, share,
     and --reference rows `[(label, baseline cell, this cell, change)]` inserted under Requests (with a baseline,
@@ -346,11 +378,11 @@ def client_table(s, b, name, base_name, shares=None, this_results=None, base_res
         for label, key, f, kind in _client_rows(s, b):
             dcell = client_delta(s, b, key, kind)
             if label in _SPEED_ROWS and this_results is not None and base_results is not None:
-                short_lbl, getter, stat_fn = _SPEED_ROWS[label]
-                pairs, excl = S.paired_values(this_results, base_results, getter)
+                short_lbl = _SPEED_ROWS[label][0]
+                comp, excl = _speed_comparison_for(label, this_results, base_results)
                 if excl:
                     excluded_notes.append("%s %d" % (short_lbl, excl))
-                dcell = _speed_delta_cell(dcell, S.speed_comparison(pairs, stat=stat_fn))
+                dcell = _speed_delta_cell(dcell, comp)
             rows.append([_label_cell(label), client_cell(b, key, f), client_cell(s, key, f), dcell])
         rows[1:1] = [[_label_cell(label), bc, tc, d] for label, bc, tc, d in shares or []]
         rows += [[l, "", v, ""] for l, v in extra]
@@ -405,12 +437,30 @@ def _pred_not_fail(r):
     return None if r.get("eval_result") == "SKIP" else r.get("eval_result") != "FAIL"
 
 
+_SHARE_SPECS = (
+    ("PASS %", "pass_pct", _pred_pass, True),
+    ("Not FAIL %", "not_fail_pct", _pred_not_fail, False),
+    ("Same tools as recorded %", "same_tools_pct", R.pred_same_tools, True),
+    ("In line %", "in_line_pct", R.pred_in_line, True),
+)
+
+
+def _share_delta(this_results, base_results, pred):
+    """Return ``(kb, nb, kt, nt, mcnemar_delta_dict)`` for paired share predicate ``pred``."""
+    kb, nb = R.bool_counts(base_results, pred)
+    kt, nt = R.bool_counts(this_results, pred)
+    b_pct = 100.0 * kb / nb if nb else None
+    t_pct = 100.0 * kt / nt if nt else None
+    b_disc, c_disc = _discordant(this_results, base_results, pred)
+    return kb, nb, kt, nt, _mcnemar_delta_data(t_pct, b_pct, b_disc, c_disc)
+
+
 def single_share_rows(results):
     """Share rows with 95% Wilson intervals for a single-run Metrics table (no P/W/F)."""
     rows = []
-    for label, pred in (("PASS %", _pred_pass),
-                        ("Same tools as recorded %", R.pred_same_tools),
-                        ("In line %", R.pred_in_line)):
+    for label, _, pred, in_single in _SHARE_SPECS:
+        if not in_single:
+            continue
         k, n = R.bool_counts(results, pred)
         if n:
             rows.append((label, "", R.share_cell(k, n), ""))
@@ -424,17 +474,9 @@ def share_rows(this_results, base_results):
         c = R.verdict_counts(rs)
         return "%d/%d/%d" % (c["PASS"], c["WARN"], c["FAIL"])
     rows = [("P/W/F", pwf(base_results), pwf(this_results), "")]
-    for label, pred in (("PASS %", _pred_pass),
-                        ("Not FAIL %", _pred_not_fail),
-                        ("Same tools as recorded %", R.pred_same_tools),
-                        ("In line %", R.pred_in_line)):
-        kb, nb = R.bool_counts(base_results, pred)
-        kt, nt = R.bool_counts(this_results, pred)
-        b_pct = 100.0 * kb / nb if nb else None
-        t_pct = 100.0 * kt / nt if nt else None
-        b_disc, c_disc = _discordant(this_results, base_results, pred)
-        rows.append((label, R.share_cell(kb, nb), R.share_cell(kt, nt),
-                     _mcnemar_delta_cell(t_pct, b_pct, b_disc, c_disc)))
+    for label, _, pred, _ in _SHARE_SPECS:
+        kb, nb, kt, nt, delta_d = _share_delta(this_results, base_results, pred)
+        rows.append((label, R.share_cell(kb, nb), R.share_cell(kt, nt), _share_delta_cell(delta_d)))
     return rows
 
 
@@ -496,10 +538,15 @@ def context_totals(results):
 
 
 _CONTEXT_SPECS = (
-    ("Edits that match seen text %", "edit_ok", "edits", "Edits that match seen text"),
-    ("Paths known %", "path_ok", "paths", "Paths known"),
+    ("Edits that match seen text %", "edit_ok_pct", "edit_ok", "edits", "Edits that match seen text"),
+    ("Paths known %", "path_ok_pct", "path_ok", "paths", "Paths known"),
 )
 _CONTEXT_LABELS = frozenset(spec[0] for spec in _CONTEXT_SPECS)
+
+
+def _context_delta_pt(tk, tn, bk, bn):
+    """Return percentage-point difference ``100 * tk/tn - 100 * bk/bn``, or ``None`` if either denominator is 0."""
+    return (100.0 * tk / tn - 100.0 * bk / bn) if (tn and bn) else None
 
 
 def context_rows(this_results, base_results=None):
@@ -508,7 +555,7 @@ def context_rows(this_results, base_results=None):
     t = context_totals(this_results)
     b = context_totals(base_results) if base_results is not None else None
     rows = []
-    for label, ok_key, den_key, _ in _CONTEXT_SPECS:
+    for label, _, ok_key, den_key, _ in _CONTEXT_SPECS:
         tn = t[den_key]
         bn = b[den_key] if b is not None else 0
         if not tn and not bn:
@@ -518,10 +565,8 @@ def context_rows(this_results, base_results=None):
         if b is not None:
             bk = b[ok_key]
             bcell = R.share_cell(bk, bn, show_count=True)
-            if tn and bn:
-                dcell = Cell(F.signed_pt(100.0 * tk / tn, 100.0 * bk / bn), "dim")
-            else:
-                dcell = Cell(F.DASH, "dim")
+            diff = _context_delta_pt(tk, tn, bk, bn)
+            dcell = Cell("%+.1f pt" % diff, "dim") if diff is not None else Cell(F.DASH, "dim")
         else:
             bcell, dcell = "", ""
         rows.append((label, bcell, tcell, dcell))
@@ -534,13 +579,22 @@ def recorded_context_note(rec, shown_rows=None):
         return None
     shown = {row[0] for row in shown_rows} if shown_rows is not None else _CONTEXT_LABELS
     parts = []
-    for label, ok_key, den_key, phrase in _CONTEXT_SPECS:
+    for label, _, ok_key, den_key, phrase in _CONTEXT_SPECS:
         if label not in shown or not rec.get(den_key):
             continue
         k, n = rec.get(ok_key) or 0, rec[den_key]
         head = phrase if not parts else phrase.lower()
         parts.append("%s \u2014 recorded: %d%% (%d/%d)" % (head, round(100.0 * k / n), k, n))
     return "; ".join(parts) + "." if parts else None
+
+
+def _pred_stable_calls(floor):
+    """Return a predicate selecting turns stable in ``floor`` and yielding whether ``calls`` matched."""
+    return lambda r: (
+        bool(r["ref"]["calls"])
+        if (r.get("ref") and r["ref"].get("ok") and floor.is_stable(r.get("id"), "calls"))
+        else None
+    )
 
 
 def reference_rows(this_results, base_results=None, floor=None):
@@ -568,9 +622,7 @@ def reference_rows(this_results, base_results=None, floor=None):
                 bcell, dcell = "", ""
             rows.append((label, bcell, tcell, dcell))
             if floor is not None and key == "calls":
-                spred = lambda r: (bool(r["ref"]["calls"])
-                                   if (r.get("ref") and r["ref"].get("ok") and floor.is_stable(r.get("id"), "calls"))
-                                   else None)
+                spred = _pred_stable_calls(floor)
                 skt, snt = R.bool_counts(this_results, spred)
                 stcell = R.share_cell(skt, snt)
                 if b:
@@ -589,6 +641,55 @@ def reference_rows(this_results, base_results=None, floor=None):
         rows.extend(_by_tool_rows(label, ref_key, this_results, base_results if b else None,
                                   t[key], b[key] if b else None))
     return rows
+
+
+def metric_deltas(this_results, base_results, s=None, b=None, floor=None):
+    """Compute per-metric comparison deltas and significance tests matching ``client_table``."""
+    s = s if s is not None else stats(this_results)
+    b = b if b is not None else stats(base_results)
+    deltas = {}
+    for label, key, _, kind in _client_rows(s, b):
+        if kind is None:
+            continue
+        k = _primary_key(key)
+        val, base_val = s.get(k), b.get(k)
+        if kind == "pt":
+            deltas[k] = {"pt": R.pt_diff(val, base_val)}
+            continue
+        entry_d = {"pct": R.rel_pct(val, base_val)}
+        if label in _SPEED_ROWS:
+            comp, excl = _speed_comparison_for(label, this_results, base_results)
+            entry_d["ci_pct"] = _ci_to_pct(comp["ci"] if comp is not None else None)
+            entry_d["significant"] = bool(comp["significant"]) if comp is not None else False
+            entry_d["excluded"] = excl
+        deltas[k] = entry_d
+
+    for _, out_key, pred, _ in _SHARE_SPECS:
+        deltas[out_key] = _share_delta(this_results, base_results, pred)[4]
+
+    tc, bc = context_totals(this_results), context_totals(base_results)
+    for _, out_key, ok_key, den_key, _ in _CONTEXT_SPECS:
+        tn, bn = tc[den_key], bc[den_key]
+        if tn or bn:
+            deltas[out_key] = {"pt": _context_delta_pt(tc[ok_key], tn, bc[ok_key], bn)}
+
+    rt = ref.stats(this_results, floor=floor)
+    rb = ref.stats(base_results, floor=floor) if rt is not None else None
+    if rt is not None and rb is not None:
+        r_deltas = {}
+        for _, key, kind in ref.ROWS:
+            if kind == "pct":
+                b_disc, c_disc = _discordant(this_results, base_results, R.pred_ref(key))
+                r_deltas[key] = _mcnemar_delta_data(rt[key], rb[key], b_disc, c_disc)
+            else:
+                r_deltas[key] = {"diff": R.pt_diff(rt[key], rb[key])}
+        if floor is not None:
+            sb_disc, sc_disc = _discordant(this_results, base_results, _pred_stable_calls(floor))
+            r_deltas["calls_stable"] = _mcnemar_delta_data(
+                rt.get("calls_stable"), rb.get("calls_stable"), sb_disc, sc_disc
+            )
+        deltas["reference"] = r_deltas
+    return deltas
 
 
 def fail_lines(results, title):

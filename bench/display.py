@@ -3,7 +3,7 @@
 import os
 import shlex
 
-from . import compare, noise, perf, report
+from . import compare, export, noise, perf, report
 from . import reference as reference_mod
 from . import results as R
 from . import state as state_mod
@@ -51,7 +51,8 @@ def resume_hint(state_paths, argv0, total=None):
     return "\n".join(lines)
 
 
-def print_final(out, ordered_targets, raw_results, base_runs, mdcat, state_paths, interrupted):
+def print_final(out, ordered_targets, raw_results, base_runs, mdcat, state_paths, interrupted,
+                export_cases_path=None):
     """End of a run: the comparison of the models (several), the two perf tables (the --compare-state baselines join them
     as runs, first, so the deltas are against them), repeat summary across passes when `--repeat N >= 2`, then the done
     line. `base_runs`: {target key: BaselineRun}."""
@@ -71,16 +72,19 @@ def print_final(out, ordered_targets, raw_results, base_runs, mdcat, state_paths
         if t.get("repeat"):
             repeat_groups.setdefault((t["backend"], t["name"]), []).append(t)
     single_model_repeat = bool(repeat_groups) and len({(t["backend"], t["name"]) for t in ordered_targets}) == 1
-    if not single_model_repeat:
-        compare.print_summary(entries, mdcat)
-    compare.print_perf(saved + entries, mdcat)
-    for (_, model), group_targets in repeat_groups.items():
-        if len(group_targets) < 2:
-            continue
-        pass_runs = [noise.run_from_target(t, raw_results.get(t["key"], {}), path=t.get("state_path") or "")
-                     for t in group_targets]
-        lbl = None if len(repeat_groups) == 1 else state_mod.model_label(model, group_targets[0].get("model_info"))
-        compare.emit(noise.repeat_summary_blocks(pass_runs, model_label=lbl), mdcat)
+    if not report.is_json():
+        if not single_model_repeat:
+            compare.print_summary(entries, mdcat)
+        compare.print_perf(saved + entries, mdcat)
+        for (_, model), group_targets in repeat_groups.items():
+            if len(group_targets) < 2:
+                continue
+            pass_runs = [noise.run_from_target(t, raw_results.get(t["key"], {}), path=t.get("state_path") or "")
+                         for t in group_targets]
+            lbl = None if len(repeat_groups) == 1 else state_mod.model_label(model, group_targets[0].get("model_info"))
+            compare.emit(noise.repeat_summary_blocks(pass_runs, model_label=lbl), mdcat)
+    if export_cases_path:
+        export.export_cases_csv(export_cases_path, ordered_targets, raw_results)
     out.done(state_paths, mdcat, interrupted,
              shows_delta=bool(saved) or (len(entries) > 1 and not single_model_repeat),
              spec=perf.has_spec(saved + entries), est=perf.has_new_estimate(saved + entries))
@@ -141,7 +145,7 @@ def _judge_baseline(base_run, reference, floor, match, warned_floor):
 
 
 def display_state(load_state_path, target_test_ids=None, compare_state_path=None, mdcat=True, reference_path=None,
-                  match="step", noise_floor_path=None):
+                  match="step", noise_floor_path=None, export_cases_path=None):
     """Show a saved run again (no server): each model block of the file as a finished run, compared case by case with
     the --compare-state file when given. `target_test_ids` narrows a smoke state to those cases. With `reference_path`
     (--reference) the run and its baseline are both judged against that run by `match`."""
@@ -177,4 +181,4 @@ def display_state(load_state_path, target_test_ids=None, compare_state_path=None
         end = target.get("end") or {}
         finish_target(out, target, targets, raw_results, base_run, has_stats, mdcat,
                       interrupted=(end.get("reason") or "interrupted") if end.get("interrupted") else None)
-    print_final(out, targets, raw_results, base_runs, mdcat, [], None)
+    print_final(out, targets, raw_results, base_runs, mdcat, [], None, export_cases_path=export_cases_path)

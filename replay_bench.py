@@ -316,7 +316,13 @@ def build_parser():
 
     g = parser.add_argument_group("Output")
     g.add_argument("--report-format", choices=report.FORMATS, default="tui", dest="report_format", metavar="F",
-                   help="tui (default)  tables with colors\nmarkdown       everything as markdown (> out.md gives a clean file)\nchat           the replay as an agent transcript, then the tables\nchat-compact   compact transcript with one live line")
+                   help="tui (default)  tables with colors\n"
+                        "markdown       everything as markdown (> out.md gives a clean file)\n"
+                        "json           one JSON document on stdout (> out.json)\n"
+                        "chat           the replay as an agent transcript, then the tables\n"
+                        "chat-compact   compact transcript with one live line")
+    g.add_argument("--export-cases", metavar="FILE", dest="export_cases", default=None,
+                   help="Write per-case rows as CSV (overwrites; works with --state and live runs)")
     g.add_argument("--no-mdcat", action="store_true", dest="no_mdcat",
                    help="Do not render markdown through mdcat/glow on a terminal\ndefault: mdcat when installed and stdout is a terminal")
     g.add_argument("--icons", action="store_true", dest="icons",
@@ -349,7 +355,8 @@ def _main(argv=None):
 
     # Validate incompatible flag combos
     if args.compare_state and args.report_format in report.CHAT_FORMATS:
-        parser.error("--compare-state is not supported with --report-format %s (use tui or markdown)" % args.report_format)
+        parser.error("--compare-state is not supported with --report-format %s (use tui, markdown or json)"
+                     % args.report_format)
     if args.load_state and len(args.load_state) > 1:
         parser.error("--state takes one file (it shows one saved run); to compare two runs use --state A --compare-state B")
     state.set_explicit_fixture(None)  # _main runs many times in one process (the tests): never inherit a fixture
@@ -464,6 +471,7 @@ def _main(argv=None):
         replay=replay,
         preset=preset,
         report_format=args.report_format,
+        export_cases_path=args.export_cases,
         prompt_progress=not args.no_prompt_progress,
         run_note=args.run_note,
         server_version=args.server_version,

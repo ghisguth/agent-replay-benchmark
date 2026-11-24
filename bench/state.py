@@ -37,12 +37,11 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
 import threading
 from datetime import datetime, timezone
 
-from . import device, paths, telemetry
+from . import device, paths, telemetry, utils
 from . import results as R
 from .cases import context_checks, grading
 from .utils import UserError
@@ -83,21 +82,12 @@ def file_sha256(path):
     return digest
 
 
-def git_commit(repo=REPO):
-    """Short commit of this checkout, or None (no git, not a checkout, slow)."""
-    try:
-        out = subprocess.run(["git", "-C", repo, "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
-                             timeout=2)
-        return out.stdout.strip() or None if out.returncode == 0 else None
-    except Exception:
-        return None
-
-
 def sanitize_argv(argv, cwd=None):
-    """The command line as recorded in a state file: `--api-key VALUE` / `--api-key=VALUE` dropped, and the
-    `--state-file` path made relative to the current directory when under it, else just its basename. A `--fixture` path
-    keeps its folder: --resume replays the recorded command, and a fixture the user built is only ever found by the path
-    they gave it (the header's own fixture record holds just the file name and the sha256)."""
+    """The command line as recorded in a state file: `--api-key VALUE` / `--api-key=VALUE` dropped, and
+    `--state-file` / `--export-cases` paths made relative to the current directory when under it, else just their
+    basename. A `--fixture` path keeps its folder: --resume replays the recorded command, and a fixture the user
+    built is only ever found by the path they gave it (the header's own fixture record holds just the file name and
+    the sha256)."""
     if argv is None:
         return None
     cwd = os.path.realpath(cwd or os.getcwd())
@@ -119,11 +109,12 @@ def sanitize_argv(argv, cwd=None):
             skip = "drop"
         elif t.startswith("--api-key="):
             pass
-        elif t == "--state-file":
+        elif t in ("--state-file", "--export-cases"):
             out.append(t)
             skip = "path"
-        elif t.startswith("--state-file="):
-            out.append("--state-file=" + clean(t.split("=", 1)[1]))
+        elif t.startswith(("--state-file=", "--export-cases=")):
+            flag, val = t.split("=", 1)
+            out.append("%s=%s" % (flag, clean(val)))
         else:
             out.append(t)
     return out
@@ -154,7 +145,7 @@ def make_header(suite, target, request=None, fixture_path=None, argv=None, selec
         "client_device": device.local(),
         "request": {"temperature": None, "reasoning_effort": None, "thinking": None, "seed": None,
                     **(request or {})},
-        "git_commit": git_commit(),
+        "git_commit": utils.git_commit(REPO),
         "argv": sanitize_argv(argv),
     }
     if selection:
@@ -274,8 +265,10 @@ def result_record(metrics):
 def resume_record(target, argv=None, note=None):
     """The line --resume appends before the new results: when, with which checkout and server, and the new command.
     `note` (the run note of this invocation) replaces the header's when it differs: a presentation option."""
-    rec = {"type": "resume", "at": now_iso(), "git_commit": git_commit(), "server": target.get("backend_info"),
-           "argv": sanitize_argv(argv)}
+    rec = {
+        "type": "resume", "at": now_iso(), "git_commit": utils.git_commit(REPO),
+        "server": target.get("backend_info"), "argv": sanitize_argv(argv),
+    }
     if note:
         rec["note"] = note
     return rec
