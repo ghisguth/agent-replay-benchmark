@@ -328,7 +328,7 @@ class AgainstReference(Base):
         self.assertIn("5 PASS · 1 WARN · 0 FAIL", out)
         self.assertIn("vs reference ref: same first step 100% · same tools 83% · same targets 83% · same calls 83%", out)
         row = lambda label: next(ln for ln in out.splitlines() if ln.lstrip("│ ").startswith(label))
-        cells = [c.strip() for c in row("Same calls %").strip("│").split("│")]
+        cells = [" ".join(c.split()) for c in row("Same calls %").strip("│").split("│")]
         self.assertEqual(cells, ["Same calls %", "67% (30-90)", "83% (44-97)", "+16.7 pt"])  # B (baseline), A, change
         self.assertEqual([c.strip() for c in row("Broken calls").strip("│").split("│")][1:], ["0", "0", "+0"])
         self.assertIn("R000_main_e0_t000  WARN  call 1: read, reference bash", out)
@@ -642,7 +642,13 @@ class SignificanceIntegration(Base):
         self.assertIn("intervals shown on wider terminals", narrow)
         with mock.patch.dict(os.environ, {"COLUMNS": "150"}):
             wide, _ = run("--state", self.Q8, "--compare-state", self.Q4, "--no-mdcat")
-        self.assertNotIn("intervals shown on wider terminals", wide)
+        metrics_150 = wide.split("▸ Metrics")[1].split("▸ ")[0]
+        by_ctx_150 = wide.split("▸ By context")[1].split("▸ Metrics")[0]
+        self.assertNotIn("intervals shown on wider terminals", metrics_150)
+        self.assertIn("intervals shown on wider terminals", by_ctx_150)
+        with mock.patch.dict(os.environ, {"COLUMNS": "200"}):
+            wider, _ = run("--state", self.Q8, "--compare-state", self.Q4, "--no-mdcat")
+        self.assertNotIn("intervals shown on wider terminals", wider)
         md, _ = run("--state", self.Q8, "--compare-state", self.Q4, "--report-format", "markdown", "--no-mdcat")
         self.assertNotIn("intervals shown on wider terminals", md)
 

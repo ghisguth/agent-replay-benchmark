@@ -8,6 +8,7 @@ import os
 
 from . import backend, report
 from . import fmt as F
+from . import stats as S
 from .colors import Clr
 from .report import Cell, Line, Table
 
@@ -451,24 +452,94 @@ def verdict_counts(results):
     return out
 
 
+def bool_counts(results, pred):
+    """``(k, n)`` over results where ``pred(r)`` returns True or False (``None`` excludes the result)."""
+    k = n = 0
+    for r in results or ():
+        v = pred(r)
+        if v is not None:
+            n += 1
+            if v:
+                k += 1
+    return k, n
+
+
+def pred_same_tools(r):
+    """True/False for whether a graded non-compaction turn matched recorded tools; ``None`` otherwise."""
+    if (r.get("matches_recorded") is None or r.get("kind") == "compaction"
+            or r.get("eval_result") == "SKIP" or r.get("error")):
+        return None
+    return bool(r["matches_recorded"])
+
+
+def pred_in_line(r):
+    """True/False for whether a graded non-compaction turn was in line with reference models; ``None`` otherwise."""
+    if (r.get("in_line") is None or r.get("kind") == "compaction"
+            or r.get("eval_result") == "SKIP" or r.get("error")):
+        return None
+    return bool(r["in_line"])
+
+
+def pred_ref(key):
+    """Return a predicate extracting boolean ``r['ref'][key]`` for valid non-compaction reference-judged turns."""
+    def _pred(r):
+        if r.get("kind") == "compaction" or r.get("eval_result") == "SKIP" or r.get("error"):
+            return None
+        ref = r.get("ref")
+        if not isinstance(ref, dict) or not ref.get("ok") or ref.get(key) is None:
+            return None
+        return bool(ref[key])
+    return _pred
+
+
+def pred_edit_no_match(r):
+    """True/False for whether a turn with edit calls had an ``edit_no_match`` context failure; ``None`` otherwise."""
+    if r.get("kind") == "compaction" or r.get("eval_result") == "SKIP" or r.get("error"):
+        return None
+    ctx = r.get("context")
+    if not isinstance(ctx, dict) or not (ctx.get("edits") or 0) > 0:
+        return None
+    return bool((ctx.get("edit_no_match") or 0) > 0)
+
+
+def wilson_tail(k, n):
+    """Formatted 95% Wilson interval tail ``' (low-high)'`` for ``k`` of ``n``, or ``''`` when undefined."""
+    ci = S.wilson(k, n)
+    return " (%d-%d)" % (round(ci[0]), round(ci[1])) if ci is not None else ""
+
+
+def share_cell(k, n, show_count=False, extra_tail=""):
+    """Percentage ``Cell`` with 95% Wilson interval (and optional ``extra_tail`` and ``k/n``) in a
+    droppable dim tail, or ``Cell('–')`` when ``n == 0``."""
+    if not n:
+        return Cell(F.DASH)
+    pct_val = 100.0 * k / n
+    pct_str = F.pct(pct_val)
+    ci_str = wilson_tail(k, n).lstrip()
+    tail = (" " + ci_str) if ci_str else ""
+    extra = extra_tail or ""
+    if extra:
+        tail += " \u00b7 " + extra
+    if show_count:
+        tail += " \u00b7 %d/%d" % (k, n)
+    parts = (pct_str, ci_str, extra, (str(k), str(n)) if show_count else None)
+    return Cell(pct_str, tail=tail, parts=parts)
+
+
 def tools_agreement(results):
     """Share (0-100) of the graded turns whose tool calls have the same tool names and counts (a multiset: any
     order, arguments ignored) as the recording's, or None without any. Compactions, SKIP and errors are left out;
     so are results without grade()'s `matches_recorded` (smoke cases)."""
-    graded = [r for r in results if r.get("matches_recorded") is not None and r.get("kind") != "compaction"
-              and r.get("eval_result") != "SKIP" and not r.get("error")]
-    return 100 * sum(1 for r in graded if r["matches_recorded"]) / len(graded) if graded else None
+    k, n = bool_counts(results, pred_same_tools)
+    return 100 * k / n if n else None
 
 
 def in_line_share(results):
     """(matching, graded, percent) of the graded turns whose first step is one the reference models took
     (grade()'s `in_line`; None where the id has no entry), or None without any. Same turns as
     tools_agreement."""
-    graded = [r for r in results if r.get("in_line") is not None and r.get("kind") != "compaction" and r.get("eval_result") != "SKIP" and not r.get("error")]
-    if not graded:
-        return None
-    n = sum(1 for r in graded if r["in_line"])
-    return n, len(graded), 100 * n / len(graded)
+    k, n = bool_counts(results, pred_in_line)
+    return (k, n, 100 * k / n) if n else None
 
 
 def counts_line(counts, agreement=None, in_line=None):
@@ -504,17 +575,7 @@ def band_label(prompt_tokens):
 
 BANDS = [("%d-%dk" % (i * 32, (i + 1) * 32), i * BAND_STEP, (i + 1) * BAND_STEP) for i in range(8)]
 STREAM_GROUPS = ("main", "compaction", "subagent")
-
-BREAKDOWN_HEADER = [
-    "Stream", "Band", "Cases", "PASS", "WARN", "FAIL", "SKIP",
-    "Same tools %", "In line N/M (%)", "Ctx ok %", "Decode tok/s p50", "Prefill tok/s p50"
-]
-BREAKDOWN_ALIGNS = ["l", "l", "r", "r", "r", "r", "r", "r", "r", "r", "r", "r"]
 BREAKDOWN_SHRINK = (("Stream", 8),)
-BREAKDOWN_DROP = (
-    "Δ", "ms/cycle", "Cycles/s", "Tok/cycle", "Ctx ok %",
-    "Prefill tok/s p50", "Decode tok/s p50", "In line N/M (%)", "SKIP", "Same tools %",
-)
 
 
 def speculation(r):
@@ -535,7 +596,8 @@ def draft_counts(r):
     return sp["drafted_tokens"], sp.get("accepted_draft_tokens") or 0
 
 
-def _stream_group(r):
+def stream_group(r):
+    """Return 'compaction', 'main', or 'subagent' for a result dict."""
     if r.get("kind") == "compaction":
         return "compaction"
     stream = r.get("stream")
@@ -558,7 +620,7 @@ def breakdown_groups(results):
         results = list(results.values())
     out = []
     for sg in STREAM_GROUPS:
-        sg_res = [r for r in results if _stream_group(r) == sg]
+        sg_res = [r for r in results if stream_group(r) == sg]
         if not sg_res:
             continue
         band_indices = sorted({(prompt_tokens(r) // BAND_STEP) for r in sg_res})
@@ -570,17 +632,45 @@ def breakdown_groups(results):
     return out
 
 
+def _breakdown_spec(res_list, base_results=None):
+    """Return ``(has_ref, show_step, show_edit_nm, has_base, has_spec)`` for the By context table."""
+    has_ref = any(isinstance(r.get("ref"), dict) for r in res_list)
+    show_step = has_ref and any(isinstance(r.get("ref"), dict) and r["ref"].get("match") == "step" for r in res_list)
+    base_list = list(base_results.values()) if isinstance(base_results, dict) else (base_results or ())
+    show_edit_nm = (any(pred_edit_no_match(r) for r in res_list)
+                    or any(pred_edit_no_match(r) for r in base_list))
+    return has_ref, show_step, show_edit_nm, base_results is not None, any(speculation(r) is not None for r in res_list)
+
+
+def _breakdown_columns(has_ref, show_step, show_edit_nm, has_base, has_spec):
+    """Return ``(header, aligns)`` for ``breakdown_table`` matching ``breakdown_rows`` cell order."""
+    header = ["Stream", "Band", "Cases", "PASS", "WARN", "FAIL", "SKIP"]
+    if has_ref:
+        if show_step:
+            header.append("Same step %")
+        header += ["Same targets %", "Same calls %"]
+    else:
+        header += ["Same tools %", "In line %"]
+    if show_edit_nm:
+        header.append("Edit no-match")
+    header.append("Ctx ok %")
+    header += ["Decode tok/s p50", "Δ", "Prefill tok/s p50", "Δ"] if has_base else [
+        "Decode tok/s p50", "Prefill tok/s p50"
+    ]
+    if has_spec:
+        header += ["Tok/cycle", "Cycles/s", "ms/cycle"]
+    aligns = ["l", "l"] + ["r"] * (len(header) - 2)
+    return header, aligns
+
+
 def breakdown_rows(results, base_results=None):
     """Rows of the (stream group, context band) breakdown table."""
-    base_by_id = {r["id"]: r for r in base_results} if base_results else {}
-    has_base = base_results is not None
     res_list = list(results.values()) if isinstance(results, dict) else results
-    has_spec = any(speculation(r) is not None for r in res_list)
+    base_by_id = {r["id"]: r for r in base_results} if base_results else {}
+    has_ref, show_step, show_edit_nm, has_base, has_spec = _breakdown_spec(res_list, base_results)
     rows = []
-    for sg, label, part in breakdown_groups(results):
+    for sg, label, part in breakdown_groups(res_list):
         counts = verdict_counts(part)
-        agr = tools_agreement(part)
-        con = in_line_share(part)
         ran = [r for r in part if r.get("eval_result") != "SKIP"]
         dec_tps = sorted(r["native_decode_tps"] for r in ran if r.get("native_decode_tps") is not None)
         pre_tps = sorted(r["native_prefill_tps"] for r in ran if r.get("native_prefill_tps") is not None)
@@ -599,11 +689,19 @@ def breakdown_rows(results, base_results=None):
             Cell(F.num(counts["WARN"]), "warn" if counts["WARN"] else ""),
             Cell(F.num(counts["FAIL"]), "fail" if counts["FAIL"] else ""),
             Cell(F.num(counts["SKIP"]), "skip" if counts["SKIP"] else ""),
-            Cell(F.pct(agr, ".0f") if agr is not None else F.DASH),
-            Cell("%d/%d (%d%%)" % (con[0], con[1], round(con[2])) if con is not None else F.DASH),
-            Cell(F.pct(100.0 * ctx_ok / ctx_tot, ".0f") if ctx_tot else F.DASH),
-            Cell(F.flt(p50_dec, ".1f") if p50_dec is not None else F.DASH, F.speed_style(p50_dec, F.DECODE_TPS)),
         ]
+        if has_ref:
+            if show_step:
+                row.append(share_cell(*bool_counts(part, pred_ref("step")), show_count=True))
+            row.append(share_cell(*bool_counts(part, pred_ref("targets")), show_count=True))
+            row.append(share_cell(*bool_counts(part, pred_ref("calls")), show_count=True))
+        else:
+            row.append(share_cell(*bool_counts(part, pred_same_tools), show_count=True))
+            row.append(share_cell(*bool_counts(part, pred_in_line), show_count=True))
+        if show_edit_nm:
+            row.append(share_cell(*bool_counts(part, pred_edit_no_match), show_count=True))
+        row.append(share_cell(ctx_ok, ctx_tot, show_count=True))
+        row.append(Cell(F.flt(p50_dec, ".1f") if p50_dec is not None else F.DASH, F.speed_style(p50_dec, F.DECODE_TPS)))
         if has_base:
             base_part = [base_by_id[r["id"]] for r in part if r.get("id") in base_by_id]
             base_ran = [b for b in base_part if b.get("eval_result") != "SKIP"]
@@ -634,25 +732,12 @@ def breakdown_rows(results, base_results=None):
 
 def breakdown_table(results, base_results=None):
     """Table broken down by stream group and context band, or None when fewer than 2 rows."""
-    rows = breakdown_rows(results, base_results=base_results)
+    res_list = list(results.values()) if isinstance(results, dict) else results
+    rows = breakdown_rows(res_list, base_results=base_results)
     if len(rows) < 2:
         return None
     drop_stream = len({str(r[0]) for r in rows}) <= 1
-    has_base = base_results is not None
-    res_list = list(results.values()) if isinstance(results, dict) else results
-    has_spec = any(speculation(r) is not None for r in res_list)
-    base_header = (
-        ["Stream", "Band", "Cases", "PASS", "WARN", "FAIL", "SKIP",
-         "Same tools %", "In line N/M (%)", "Ctx ok %", "Decode tok/s p50", "Δ", "Prefill tok/s p50", "Δ"]
-        if has_base else list(BREAKDOWN_HEADER)
-    )
-    base_aligns = (
-        ["l", "l", "r", "r", "r", "r", "r", "r", "r", "r", "r", "r", "r", "r"]
-        if has_base else list(BREAKDOWN_ALIGNS)
-    )
-    if has_spec:
-        base_header += ["Tok/cycle", "Cycles/s", "ms/cycle"]
-        base_aligns += ["r", "r", "r"]
+    base_header, base_aligns = _breakdown_columns(*_breakdown_spec(res_list, base_results))
     keep_indices = []
     for i in range(len(base_header)):
         if i == 0 and drop_stream:
@@ -665,9 +750,171 @@ def breakdown_table(results, base_results=None):
     aligns = [base_aligns[i] for i in keep_indices]
     filtered_rows = [[r[i] for i in keep_indices] for r in rows]
     shrink = tuple((col, w) for col, w in BREAKDOWN_SHRINK if col in header)
-    drop = tuple(col for col in BREAKDOWN_DROP if col in header)
+    tail_cols = ("Edit no-match", "Ctx ok %", "Same calls %", "Same targets %", "Same step %",
+                 "In line %", "Same tools %")
+    drop_order = (
+        [c for c in ("Δ", "ms/cycle", "Cycles/s", "Tok/cycle") if c in header]
+        + [(c, report.col_no_tail(filtered_rows, header.index(c), c)) for c in tail_cols if c in header]
+        + [c for c in ("Edit no-match", "Ctx ok %", "Prefill tok/s p50", "Decode tok/s p50",
+                       "In line %", "Same calls %", "Same targets %", "Same step %", "SKIP",
+                       "Same tools %")
+           if c in header]
+    )
     dirs = {i: "up" for i, col in enumerate(header) if col == "Δ"}
-    return Table(header, filtered_rows, aligns=aligns, shrink=shrink, drop=drop, dirs=dirs)
+    return Table(header, filtered_rows, aligns=aligns, shrink=shrink, drop=tuple(drop_order), dirs=dirs)
+
+
+def _trend_eligible(results, main_only=True):
+    """Filter results to non-compaction, non-SKIP, non-error turns (main stream only when ``main_only``)."""
+    seq = list(results.values()) if isinstance(results, dict) else (results or ())
+    return [r for r in seq
+            if r.get("kind") != "compaction" and r.get("eval_result") != "SKIP" and not r.get("error")
+            and (not main_only or stream_group(r) == "main")]
+
+
+TREND_MIN_EVENTS = 5
+
+
+def depth_trend(outcome_fn, results, main_only=True):
+    """Fit logistic depth trend of ``outcome_fn(r)`` vs prompt tokens (in 32k units); ``None`` if < 2 turns."""
+    xs, ys, raw_tokens = [], [], []
+    for r in _trend_eligible(results, main_only=main_only):
+        v = outcome_fn(r)
+        if v is not None:
+            tok = prompt_tokens(r)
+            raw_tokens.append(tok)
+            xs.append(tok / BAND_STEP)
+            ys.append(1 if v else 0)
+    n = len(xs)
+    if n < 2:
+        return None
+    k = sum(ys)
+    if 0 < k < n and len(set(xs)) >= 2 and min(k, n - k) < TREND_MIN_EVENTS:
+        return {
+            "k": k, "n": n, "constant": False, "single_x": False, "separated": False, "significant": False,
+            "few_events": True, "min_tokens": min(raw_tokens), "max_tokens": max(raw_tokens),
+            "main_only": bool(main_only),
+        }
+    fit = S.logistic_trend(xs, ys)
+    if fit is None:
+        return None
+    fit["few_events"] = False
+    fit["min_tokens"] = min(raw_tokens)
+    fit["max_tokens"] = max(raw_tokens)
+    fit["main_only"] = bool(main_only)
+    return fit
+
+
+def depth_trend_diff(outcome_fn, this_results, base_results, main_only=True):
+    """Test whether the depth trend of ``outcome_fn`` differs between two runs paired by id; ``None`` if < 2 pairs."""
+    xs_t, ys_t, xs_b, ys_b = [], [], [], []
+    for t, b in S.common_pairs(this_results, base_results):
+        if (t.get("kind") == "compaction" or b.get("kind") == "compaction"
+                or t.get("error") or b.get("error")):
+            continue
+        if main_only and (stream_group(t) != "main" or stream_group(b) != "main"):
+            continue
+        vt, vb = outcome_fn(t), outcome_fn(b)
+        if vt is None or vb is None:
+            continue
+        xs_t.append(prompt_tokens(t) / BAND_STEP)
+        ys_t.append(1 if vt else 0)
+        xs_b.append(prompt_tokens(b) / BAND_STEP)
+        ys_b.append(1 if vb else 0)
+    if (min(sum(ys_t), len(ys_t) - sum(ys_t)) < TREND_MIN_EVENTS
+            or min(sum(ys_b), len(ys_b) - sum(ys_b)) < TREND_MIN_EVENTS):
+        return None
+    res = S.logistic_trend_diff(xs_t, ys_t, xs_b, ys_b)
+    if res is None:
+        return None
+    res["n"] = len(xs_t)
+    res["main_only"] = bool(main_only)
+    return res
+
+
+def _fmt_p(p):
+    """Format a p-value concisely without rounding ``0.048`` into ``0.05``."""
+    if p < 0.001:
+        return "p < 0.001"
+    if p < 0.0095 or 0.045 <= p < 0.055:
+        return "p = %.3f" % p
+    return "p = %.2f" % p
+
+
+def _fmt_signed(v):
+    """Format signed percentage-point figure to 1 decimal, clamping ``-0.0`` to ``+0.0``."""
+    return "%+.1f" % (0.0 if abs(v) < 0.05 else v)
+
+
+def _depth_k(tokens):
+    """Format a prompt token count concisely for depth range labels ('18k', or raw below 1024)."""
+    return F.ctx_k(tokens) if tokens >= 1024 else "%d" % round(tokens)
+
+
+def _fmt_trend_body(t):
+    """Format one ``logistic_trend`` dict into fitted endpoints + AME or null summary."""
+    if t["constant"]:
+        return "no trend (single depth)" if t["single_x"] else "no trend (%d/%d)" % (t["k"], t["n"])
+    if t.get("few_events"):
+        return "too few events to test (%d/%d)" % (t["k"], t["n"])
+    if t["separated"]:
+        if t["significant"]:
+            verb = "rises" if t["direction"] > 0 else "falls"
+            return "%s with depth (separated), %s" % (verb, _fmt_p(t["p"]))
+        return "no trend (separated, %s)" % _fmt_p(t["p"])
+    if t["significant"]:
+        return "%s \u2192 %s (%s \u2192 %s), %s pt per 32k (95%% %s to %s), %s" % (
+            F.pct(t["p_min"]), F.pct(t["p_max"]),
+            _depth_k(t["min_tokens"]), _depth_k(t["max_tokens"]),
+            _fmt_signed(t["slope"]), _fmt_signed(t["ci"][0]), _fmt_signed(t["ci"][1]), _fmt_p(t["p"]),
+        )
+    return "no trend (%s pt per 32k, %s)" % (_fmt_signed(t["slope"]), _fmt_p(t["p"]))
+
+
+def breakdown_trend_block(results, base_results=None, table=None):
+    """``Line`` summarizing per-request depth trends (and baseline interaction tests) below ``breakdown_table``."""
+    res_list = list(results.values()) if isinstance(results, dict) else (results or ())
+    has_ref, show_step, show_edit_nm, _, _ = _breakdown_spec(res_list, base_results)
+    specs = []
+    if has_ref:
+        if show_step:
+            specs.append(("same step", "Same step %", pred_ref("step")))
+        specs.append(("same targets", "Same targets %", pred_ref("targets")))
+        specs.append(("same calls", "Same calls %", pred_ref("calls")))
+    else:
+        specs.append(("same tools", "Same tools %", pred_same_tools))
+        specs.append(("in line", "In line %", pred_in_line))
+    if show_edit_nm:
+        specs.append(("edit_no_match", "Edit no-match", pred_edit_no_match))
+    if table is not None:
+        present = set(table.header)
+        specs = [s for s in specs if s[1] in present]
+
+    plain_lines, md_lines = [], []
+    for label, _, pred in specs:
+        t = depth_trend(pred, res_list, main_only=True)
+        if t is None:
+            continue
+        line = "%s vs depth: %s, %d main requests" % (label, _fmt_trend_body(t), t["n"])
+        plain_lines.append(line)
+        md_lines.append("- " + line)
+        if base_results is not None:
+            b = depth_trend(pred, base_results, main_only=True)
+            diff = depth_trend_diff(pred, res_list, base_results, main_only=True)
+            if b is not None:
+                bline = ("baseline: %s" % _fmt_trend_body(b) if b["n"] == t["n"]
+                         else "baseline (%d main): %s" % (b["n"], _fmt_trend_body(b)))
+                plain_lines.append("  " + bline)
+                md_lines.append("  - " + bline)
+            if diff is not None:
+                verdict = "yes" if diff["differs"] else "no"
+                extra = "" if diff["n"] == t["n"] else ", %d common main requests" % diff["n"]
+                dline = "depth trend differs from baseline: %s (%s%s)" % (verdict, _fmt_p(diff["p"]), extra)
+                plain_lines.append("  " + dline)
+                md_lines.append("  - " + dline)
+    if not plain_lines:
+        return None
+    return Line("\n".join(plain_lines), md="\n".join(md_lines))
 
 
 def anomaly_block(items):

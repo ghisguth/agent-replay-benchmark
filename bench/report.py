@@ -128,35 +128,48 @@ def table_width(w):
     return sum(w) + 3 * len(w) + 1
 
 
-def fit_columns(header, w, limit, shrink=(), drop=(), late=()):
-    """Column widths `w` made to fit `limit` display columns, never wider: each (name, minimum) of `shrink` is narrowed
-    towards its minimum in turn; when that is not enough the `drop` columns go one by one (width None), the shrunk
-    ones getting their room back after each; only then the `late` ones (ids that should stay whole) shrink. Last resort: the widest column loses a column at a time."""
-    w = list(w)
-    if not limit:
-        return w
-    names = list(header)
+def col_no_tail(rows, col_i, header_text):
+    """Display width needed for column `col_i` after dropping dim cell tails."""
+    return max([vlen(header_text)]
+               + [vlen(r[col_i].head if isinstance(r[col_i], Cell) else str(r[col_i])) for r in rows])
 
-    def squeeze(base, order=shrink):
-        cur = list(base)
-        for name, lo in order:
-            i = names.index(name) if name in names else None
-            if i is None or cur[i] is None:
+
+def _squeeze(names, base, order, limit):
+    """Narrow each (name, minimum) of `order` towards its minimum, in turn, until the table fits `limit`."""
+    cur = list(base)
+    for name, lo in order:
+        for i in range(len(names)):
+            if names[i] != name or cur[i] is None:
                 continue
             over = table_width(cur) - limit
             if over > 0:
                 cur[i] = max(min(lo, cur[i]), cur[i] - over)
-        return cur
+    return cur
 
-    cur = squeeze(w)
-    for name in drop:
-        if table_width(cur) <= limit:
-            return cur
-        if name in names and w[names.index(name)] is not None:
-            w[names.index(name)] = None
-            cur = squeeze(w)
-    cur = squeeze(cur, late)
-    while table_width(cur) > limit:  # last resort: shave the widest column
+
+def _drop_entry(item, names, w, cur, limit, shrink):
+    """Apply one `drop` entry to the widths `w` (in place): a (name, min) tuple narrows matching columns right to left
+    while the table is too wide, a name drops matching columns right to left until it fits. Returns (the squeezed
+    widths, whether they fit)."""
+    if isinstance(item, tuple):
+        name, lo = item
+        for i in range(len(names) - 1, -1, -1):
+            if names[i] == name and w[i] is not None and table_width(cur) > limit and w[i] > lo:
+                w[i] = lo
+                cur = _squeeze(names, w, shrink, limit)
+        return cur, False
+    for i in range(len(names) - 1, -1, -1):
+        if names[i] == item and w[i] is not None:
+            w[i] = None
+            cur = _squeeze(names, w, shrink, limit)
+            if table_width(cur) <= limit:
+                return cur, True
+    return cur, False
+
+
+def _shave_widest(cur, limit):
+    """Last resort: take one column at a time off the widest column until the table fits."""
+    while table_width(cur) > limit:
         live = [i for i, x in enumerate(cur) if x is not None and x > 1]
         if not live:
             break
@@ -164,40 +177,83 @@ def fit_columns(header, w, limit, shrink=(), drop=(), late=()):
     return cur
 
 
-class Cell(str):
-    """A table cell: the plain text, a style, optionally its own markdown form, and an optional droppable `tail`
-    rendered dim in the terminal and omitted when the column narrows."""
+def fit_columns(header, w, limit, shrink=(), drop=(), late=()):
+    """Column widths `w` made to fit `limit` display columns, never wider: each (name, minimum) of `shrink` is narrowed
+    towards its minimum in turn; when that is not enough the `drop` entries run one by one — a `(name, min)` tuple
+    shrinks matching columns (dropping dim tails) and a column name drops matching columns from right to left (width
+    None), the `shrink` columns getting their room back after each; only then `late` shrinks. Last resort: shave the
+    widest column."""
+    w = list(w)
+    if not limit:
+        return w
+    names = list(header)
+    cur = _squeeze(names, w, shrink, limit)
+    for item in drop:
+        if table_width(cur) <= limit:
+            return cur
+        cur, fits = _drop_entry(item, names, w, cur, limit, shrink)
+        if fits:
+            return cur
+    return _shave_widest(_squeeze(names, cur, late, limit), limit)
 
-    def __new__(cls, text="", style="", md=None, tail=""):
+
+class Cell(str):
+    """A table cell: the plain text, a style, optionally its own markdown form, an optional droppable `tail`
+    rendered dim in the terminal and omitted when the column narrows, and optional `parts` for column alignment."""
+
+    def __new__(cls, text="", style="", md=None, tail="", parts=None):
         head, tail = str(text), str(tail or "")
         obj = super().__new__(cls, head + tail)
         obj.head, obj.tail = head, tail
         obj.style, obj.md_text = style, md
+        obj.parts = parts
         return obj
 
-    def markdown(self):
+    def parts_text(self, pw):
+        """Return ``(head, tail)`` padded to column part widths ``pw`` = ``(pct_w, ci_w, extra_w, k_w, n_w)``."""
+        pct_w, ci_w, extra_w, k_w, n_w = pw
+        pct, ci, extra, count = self.parts
+        head = pct.rjust(pct_w)
+        tail = (" " + ci.rjust(ci_w)) if ci else ""
+        if extra:
+            tail += " \u00b7 " + extra.rjust(extra_w)
+        if count is not None:
+            k, n = count
+            tail += " \u00b7 " + k.rjust(k_w) + "/" + n.ljust(n_w)
+        return head, tail
+
+    def markdown(self, pw=None):
         if self.md_text is not None:
             return self.md_text.replace("|", "\\|").replace("\n", " ")
-        text = self.head.replace("|", "\\|").replace("\n", " ").replace("*", "\\*")
+        head, tail = self.parts_text(pw) if (pw and self.parts) else (self.head, self.tail)
+        esc = lambda s: s.replace("|", "\\|").replace("\n", " ").replace("*", "\\*")
         fmt = _STYLE_MD.get(self.style)
-        styled = fmt % text if fmt and text.strip() not in ("", DASH, "-") else text
-        if self.tail:
-            styled += self.tail.replace("|", "\\|").replace("\n", " ").replace("*", "\\*")
+        if fmt and head.strip() not in ("", DASH, "-"):
+            lead = len(head) - len(head.lstrip(" "))
+            styled = head[:lead] + (fmt % esc(head[lead:]))
+        else:
+            styled = esc(head)
+        if tail:
+            styled += esc(tail)
         return styled
 
     def tui(self, text):
         col = _STYLE_TUI.get(self.style, lambda: "")()
         return f"{col}{text}{Clr.RST}" if col else text
 
-    def tui_fitted(self, width, align="l", mid=False):
-        if self.tail:
-            hw, tw = vlen(self.head), vlen(self.tail)
+    def tui_fitted(self, width, align="l", mid=False, pw=None):
+        head, tail = self.parts_text(pw) if (pw and self.parts) else (self.head, self.tail)
+        if tail:
+            hw, tw = vlen(head), vlen(tail)
             if hw + tw <= width:
                 gap = " " * (width - hw - tw)
-                head_s = self.tui(self.head)
-                tail_s = f"{Clr.DIM}{self.tail}{Clr.RST}" if Clr.DIM else self.tail
+                lead = len(head) - len(head.lstrip(" "))
+                head_s = head[:lead] + self.tui(head[lead:])
+                tail_s = f"{Clr.DIM}{tail}{Clr.RST}" if Clr.DIM else tail
                 return (gap + head_s + tail_s) if align == "r" else (head_s + tail_s + gap)
-            return self.tui(fit(self.head, width, align, mid))
+            return self.tui(fit(self.head, width, "r" if (pw and self.parts) else align, mid))
+        if pw and self.parts:
+            return self.tui(fit(self.head, width, "r", mid))
         return self.tui(fit(str(self), width, align, mid))
 
 
@@ -230,7 +286,20 @@ class Note(Line):
 
     def tui(self):
         text = self.tui_text() if callable(self.tui_text) else (str(self) if self.tui_text is None else self.tui_text)
-        return f"{Clr.DIM}{text}{Clr.RST}"
+        return f"{Clr.DIM}{text}{Clr.RST}" if text else ""
+
+
+WIDER_TERMINALS_NOTE = "intervals shown on wider terminals"
+
+
+def wider_terminals_note(table, text="", md=None):
+    """Callable ``Note`` appending ``WIDER_TERMINALS_NOTE`` in terminals when ``table.tails_dropped()``."""
+    sep = "; " if text else ""
+    return Note(
+        text,
+        md="" if (md is None and not text) else md,
+        tui=lambda: text + (sep + WIDER_TERMINALS_NOTE if table.tails_dropped() else ""),
+    )
 
 
 _NUM = re.compile(r"^(base|[-+\u00b1\u2265<>\u2264]?\s*[\d.,]+\s*[a-zA-Z%]{0,3}(\s*pt)?|[-\u2013\u2014])$")
@@ -255,6 +324,23 @@ class Table:
         self.shrink = shrink
         self.drop = drop
         self.late = late
+        self._pws = self._part_widths()
+
+    def _part_widths(self):
+        out = [None] * len(self.header)
+        for i in range(len(self.header)):
+            ps = [r[i].parts for r in self.rows if isinstance(r[i], Cell) and r[i].parts]
+            if not ps:
+                continue
+            counts = [p[3] for p in ps if p[3] is not None]
+            out[i] = (
+                max(vlen(p[0]) for p in ps),
+                max(vlen(p[1]) for p in ps),
+                max(vlen(p[2]) for p in ps),
+                max(vlen(k) for k, _ in counts) if counts else 0,
+                max(vlen(n) for _, n in counts) if counts else 0,
+            )
+        return out
 
     def _cell(self, i, c):
         if isinstance(c, Cell) and c.style:
@@ -273,13 +359,24 @@ class Table:
         if c.style or c.md_text is not None:
             return c
         if i in self.dim_cols:
-            return Cell(c.head, "dim", tail=c.tail)
+            return Cell(c.head, "dim", tail=c.tail, parts=c.parts)
         return c
 
     def widths(self, markdown=False):
         cells = lambda r: [self._style(i, c) for i, c in enumerate(r)]
-        text = (lambda c: c.markdown()) if markdown else str
-        return [max([vlen(h)] + [vlen(text(cells(r)[i])) for r in self.rows]) for i, h in enumerate(self.header)]
+
+        def cell_w(c, pw):
+            if markdown:
+                return vlen(c.markdown(pw=pw))
+            if pw and c.parts:
+                head, tail = c.parts_text(pw)
+                return vlen(head) + vlen(tail)
+            return vlen(str(c))
+
+        return [
+            max([vlen(h)] + [cell_w(cells(r)[i], self._pws[i]) for r in self.rows])
+            for i, h in enumerate(self.header)
+        ]
 
     def markdown(self):
         w = self.widths(markdown=True)
@@ -287,7 +384,7 @@ class Table:
         esc = lambda c: c.replace("|", "\\|").replace("\n", " ")
         line = lambda cells: "| " + " | ".join(cell(c, i) for i, c in enumerate(cells)) + " |"
         sep = "|" + "|".join(("-" * (x + 1) + ":") if a == "r" else ("-" * (x + 2)) for x, a in zip(w, self.aligns)) + "|"
-        body = [line([self._style(i, c).markdown() for i, c in enumerate(r)]) for r in self.rows]
+        body = [line([self._style(i, c).markdown(pw=self._pws[i]) for i, c in enumerate(r)]) for r in self.rows]
         return "\n".join([line([esc(h) for h in self.header]), sep] + body)
 
     # -- terminal: whole table, or the parts of a table whose rows arrive one by one ------------------------
@@ -329,11 +426,12 @@ class Table:
         for i, c in enumerate(row):
             if w[i] is None:
                 continue
-            styled = self._style(i, c if isinstance(c, Cell) else Cell(str(c)))
-            if not styled.style and i == 0:
-                styled = Cell(styled.head, "id", md=styled.md_text, tail=styled.tail)
+            cell = self._style(i, c if isinstance(c, Cell) else Cell(str(c)))
+            if not cell.style and i == 0:
+                cell = Cell(cell.head, "id", md=cell.md_text, tail=cell.tail, parts=cell.parts)
             mid = i < len(self.header) and self.header[i] in self.MID_COLS
-            cells.append(" " + styled.tui_fitted(w[i], self.aligns[i], mid) + " ")
+            pw = self._pws[i] if i < len(self._pws) else None
+            cells.append(" " + cell.tui_fitted(w[i], self.aligns[i], mid, pw=pw) + " ")
         return bar + bar.join(cells) + bar
 
     def tui_sep(self, w):
@@ -347,7 +445,11 @@ class Table:
         w = self.fitted(self.widths(), limit=limit)
         for r in self.rows:
             for i, c in enumerate(r):
-                if w[i] is not None and isinstance(c, Cell) and c.tail and vlen(c.head) + vlen(c.tail) > w[i]:
+                if w[i] is None or not isinstance(c, Cell) or not c.tail:
+                    continue
+                pw = self._pws[i]
+                head, tail = c.parts_text(pw) if (pw and c.parts) else (c.head, c.tail)
+                if vlen(head) + vlen(tail) > w[i]:
                     return True
         return False
 
@@ -358,7 +460,8 @@ class Table:
 
 
 def blocks_markdown(blocks):
-    return "\n\n".join(b.markdown() if hasattr(b, "markdown") else str(b) for b in blocks)
+    parts = [b.markdown() if hasattr(b, "markdown") else str(b) for b in blocks]
+    return "\n\n".join(p for p in parts if p)
 
 
 def _rule_width():
@@ -394,5 +497,7 @@ def blocks_tui(blocks):
     out = ""
     for b in blocks:
         text = b.tui() if isinstance(b, Table) else _tui_text(b)
+        if not text:
+            continue
         out += (("\n" if isinstance(b, Note) else "\n\n") if out else "") + text
     return out

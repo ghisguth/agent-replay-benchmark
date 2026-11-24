@@ -318,5 +318,36 @@ class EndToEnd(unittest.TestCase):
             self.assertLessEqual(len(ln), 80)
 
 
+class PartAlignedCells(unittest.TestCase):
+    def test_parts_align_with_extra_tail_and_fail_style(self):
+        from bench import results as R
+        c1 = R.share_cell(4, 9, show_count=True, extra_tail="50% of 88%")
+        c2 = R.share_cell(9, 9, show_count=True, extra_tail="100% of 88%")
+        c3 = report.Cell(c1.head, "fail", tail=c1.tail, parts=c1.parts)
+        tbl = report.Table(["Label", "Share"], [["a", c3], ["b", c2], ["c", report.Cell(report.DASH)]],
+                           aligns=["l", "r"])
+        md = tbl.markdown()
+        assert_valid_markdown(self, md)
+        self.assertIn(" **44%**", md)  # leading pad stays outside **...**
+
+        with mock.patch.object(report, "term_limit", return_value=200):
+            tui = tbl.tui()
+        tui_rows = [ln.split("│")[2] for ln in tui.splitlines()[3:-1]]
+        tui_pct = [r for r in tui_rows if "%" in r]
+        self.assertEqual(len({r.index("%") for r in tui_pct}), 1, tui_pct)
+        self.assertEqual(len({r.index(")") for r in tui_pct}), 1, tui_pct)
+        self.assertEqual(len({r.index("/") for r in tui_pct}), 1, tui_pct)
+
+        plain_tbl = report.Table(["Label", "Share"], [["a", c1], ["b", c2], ["c", report.Cell(report.DASH)]],
+                                 aligns=["l", "r"])
+        plain_md = plain_tbl.markdown()
+        assert_valid_markdown(self, plain_md)
+        md_rows = [ln.split("|")[2] for ln in plain_md.splitlines()[2:]]
+        md_pct = [r for r in md_rows if "%" in r]
+        self.assertEqual(len({r.index("%") for r in md_pct}), 1, md_pct)
+        self.assertEqual(len({r.index(")") for r in md_pct}), 1, md_pct)
+        self.assertEqual(len({r.index("/") for r in md_pct}), 1, md_pct)
+
+
 if __name__ == "__main__":
     unittest.main()

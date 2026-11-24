@@ -324,9 +324,9 @@ class NoiseFloorReportIntegration(unittest.TestCase):
         self.assertNotIn("--noise-floor:", err)
         self.assertIn("same calls 75% · 113% of the self-agreement 67%", out)
         self.assertIn("same calls on stable turns 50% (2 turns)", out)
-        row = next(ln for ln in out.splitlines() if "Same calls on stable turns %" in ln)
+        row = " ".join(next(ln for ln in out.splitlines() if "Same calls on stable turns %" in ln).split())
         self.assertIn("50% (9-91)", row)
-        calls_row = next(ln for ln in out.splitlines() if "Same calls %" in ln)
+        calls_row = " ".join(next(ln for ln in out.splitlines() if "Same calls %" in ln).split())
         self.assertIn("75% (30-95) · 113% of 67%", calls_row)
         self.assertIn(
             "Noise floor: floor.json (self-agreement: step 83%, tools 83%, targets 67%, calls 67%; "
@@ -338,7 +338,7 @@ class NoiseFloorReportIntegration(unittest.TestCase):
                                              "--noise-floor", floor_path, "--report-format", "markdown", "--no-mdcat")
         self.assertEqual(code_md, 0, err_md)
         self.assertIn("| Same calls on stable turns %", out_md)
-        self.assertIn("50% (9-91)", out_md)
+        self.assertIn("50% (9-91)", " ".join(out_md.split()))
         self.assertIn("113% of 67%", out_md)
 
     def test_compare_state_with_noise_floor_fits_150_columns(self):
@@ -353,11 +353,11 @@ class NoiseFloorReportIntegration(unittest.TestCase):
         self.assertTrue(table_lines)
         self.assertTrue(all(report.vlen(ln) <= 150 for ln in table_lines),
                         [(report.vlen(ln), ln) for ln in table_lines if report.vlen(ln) > 150])
-        calls_row = next(ln for ln in table_lines if "Same calls %" in ln)
+        calls_row = " ".join(next(ln for ln in table_lines if "Same calls %" in ln).split())
         self.assertIn("50% (15-85) · 75% of 67%", calls_row)
         self.assertIn("75% (30-95) · 113% of 67%", calls_row)
         row = next(ln for ln in table_lines if "Same calls on stable turns %" in ln)
-        cells = [c.strip() for c in row.strip("│").split("│")]
+        cells = [" ".join(c.split()) for c in row.strip("│").split("│")]
         # Baseline got 2/2 = 100%, candidate got 1/2 = 50% -> delta -50.0 pt
         self.assertEqual(cells[0], "Same calls on stable turns %")
         self.assertEqual(cells[1], "100% (34-100)")
@@ -383,9 +383,9 @@ class NoiseFloorReportIntegration(unittest.TestCase):
             code, out, _ = self._cli("--state", cand_path, "--reference", ref_path, "--match", "calls",
                                      "--noise-floor", mixed_floor, "--no-mdcat")
         self.assertEqual(code, 0)
-        step_row = next(ln for ln in out.splitlines() if "Same first step %" in ln)
+        step_row = " ".join(next(ln for ln in out.splitlines() if "Same first step %" in ln).split())
         self.assertIn("100% (51-100) · 114% of 88%", step_row)
-        calls_row = next(ln for ln in out.splitlines() if "Same calls %" in ln)
+        calls_row = " ".join(next(ln for ln in out.splitlines() if "Same calls %" in ln).split())
         self.assertIn("75% (30-95)", calls_row)
         self.assertNotIn("of 100%", calls_row)
         self.assertIn("calls 100%", next(ln for ln in out.splitlines() if ln.startswith("Noise floor:")))

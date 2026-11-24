@@ -177,11 +177,21 @@ Custom selection options apply to replay suites (`coding` and `judge`); `smoke` 
 ### Reading the numbers
 
 - **Intervals on shares (`50% (38-62)`)**: Every percentage over a set of requests (`PASS %`, `Not FAIL %`,
-  `Same tools as recorded %`, `In line %`, the `--reference` shares, `Edits that match seen text %`, and
-  `Paths known %`) shows its 95% Wilson score interval in parentheses (the context-check rows also include `k/n` in
-  that tail, e.g. `100% (57-100) · 5/5`). On the default 58-request `large` preset, a 50% rate has an interval of
-  roughly ±12–13 points, so small differences between runs are usually within sampling noise. On narrow terminals
-  the interval drops off first so the percentage itself stays readable.
+  `Same tools as recorded %`, `In line %`, the `--reference` shares, `Edits that match seen text %`, `Paths known %`,
+  and the per-band shares in `By context`) shows its 95% Wilson score interval in parentheses; context-check Metrics
+  rows and all `By context` share cells use the same `pct% (lo-hi) · k/n` form (e.g. `100% (57-100) · 5/5`). On the
+  default 58-request `large` preset, a 50% rate has an interval of roughly ±12–13 points, so small differences between
+  runs are usually within sampling noise. On narrow terminals the interval tail drops off first so the percentage stays
+  readable.
+- **Depth trend test (`By context`)**: Under `By context`, each shown per-request share gets a trend line from logistic
+  regression of the 0/1 outcome on prompt tokens across main-agent turns (compactions and subagents excluded),
+  requiring at least 5 events in each class (`min(k, n - k) >= 5`; otherwise `too few events to test`).
+  Significant trends (`p < 0.05` on the slope) show the fitted rates at the shallowest and deepest requests
+  (`57% → 0% (18k → 124k)`), the average marginal effect (AME) over the run's requests in percentage points per 32k
+  with a 95% delta-method interval, and the Wald `p` value; non-significant trends show `no trend`. The average
+  effect over the run's requests is reported instead of the slope at the mean depth because the effect at the mean hides
+  steep declines where the fitted rate is already near 0%. With `--compare-state`, the baseline's trend appears
+  alongside a `run × depth` likelihood-ratio test (`depth trend differs from baseline: yes/no (p = ...)`).
 - **Paired tests (`--compare-state`)**: Both runs are compared on the same request ids, which removes per-request
   difficulty differences.
   - Share rows test the discordant pairs (requests where only one run succeeded) with an exact two-sided McNemar test
@@ -222,10 +232,24 @@ Custom selection options apply to replay suites (`coding` and `judge`); `smoke` 
      in history), and a correct guess can lower it without raising a `WARN`.
 3. **By Context Breakdown Table**:
    - Aggregates cases in 32k token context bands (`0-32k`, `32-64k`, `64-96k`, etc.; k = 1024). Shows verdict counts,
-     agreement rates, context-check pass rate (`Ctx ok %`, shown when terminal width allows), decode speeds, and
-     prefill speeds across context depths.
-4. **Performance by Append Size Table**:
-   - Breaks down prefill performance by the size of the newly appended (uncached) tokens: `< 1k`, `1-5k`, `>= 5k`.
+     agreement rates (`Same tools %`, `In line %`, or with `--reference`: `Same targets %`,
+     `Same calls %`, and `Same step %` when `--match step`), `Edit no-match` when any edit missed seen text, `Ctx ok %`,
+     decode and prefill speeds, with `pct% (lo-hi) · k/n` share cells and
+     main-agent AME depth trend tests below the table.
+4. **Performance Tables**:
+   - **Prefill by append size**: breaks down prefill performance by newly appended (uncached) tokens: `< 1k`, `1-5k`,
+     `>= 5k`.
+   - **Cache efficiency**: counts cache misses (`expected >= 4096` and `cached < 0.5 * expected`, also marked `!` in
+     the `C%` column), lists missed cases with what ran just before (`after main`, `after subagent ...`,
+     `after compaction`), and splits same-stream vs cross-stream efficiency when subagents are interleaved (shows
+     `–` when a server reports no cache counts).
+5. **Anomalies by kind Table** (runs with more than five `WARN` or `FAIL` requests):
+   - One row per reason code (`Anomaly kinds` above): label, verdict, request count, share of the requests that ran
+     (`<1%` under one percent), the context band and stream group columns an anomaly falls in, the first case that
+     showed it (its case number), and `Base` / `Δ` against the `--compare-state` baseline. Below it, the recurring
+     individual problems (a `schema` note's separate problems, the kind of difference behind a `ref_diff` note). The
+     anomaly list after it keeps every `FAIL` and the first three
+     requests of each `WARN` kind, unless `--all-anomalies` is given.
 
 ---
 
@@ -304,9 +328,11 @@ Under the summary line a `vs reference` line gives the per-turn agreement, and t
 (with the baseline and the change when `--compare-state` is used): same first step, same tools (the ordered tool
 names), same targets, same calls, same text (turns where the reference answered in text), args similarity (1.00 =
 identical, over turns whose tools match; "same targets" is computed for every `--match`), output tokens as a ratio of
-the reference's, broken calls and loops. Two heading rows, `Same calls by first tool` and
-`Same targets by first tool`, expand into indented per-tool sub-rows (top 5 by turn count, the rest folded into
-`other`) showing `k/n (pct%)` and, with `--compare-state`, McNemar significance.
+the reference's, broken calls and loops. Two heading rows, `Same calls by first tool` and `Same targets by first tool`,
+expand into indented per-tool sub-rows (top 5 by turn count, the rest folded into `other`) showing `k/n (pct%)` and,
+with `--compare-state`, McNemar significance. `By context` breaks down `Same targets %` and `Same calls %` (plus
+`Same step %` when `--match step`) across 32k context bands with 95% Wilson intervals and tests whether each agreement
+share trends with depth (and whether the trend differs from the baseline under `--compare-state`).
 
 Above temperature 0 sampling noise dominates: on the shipped 58-request `large` pairs, `Q8_0` at temperature 0.6
 (`llama.cpp b12117`, two runs with different speculative decoders — run notes `MTP` and `DFlash2`, so this floor mixes

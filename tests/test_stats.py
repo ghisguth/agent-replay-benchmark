@@ -1,5 +1,6 @@
-"""Unit tests for bench/stats.py: Wilson intervals, exact McNemar, paired bootstrap, sign test, Wilcoxon."""
+"""Unit tests for bench/stats.py: Wilson intervals, exact McNemar, paired bootstrap, sign/Wilcoxon, depth trends."""
 
+import math
 import os
 import sys
 import unittest
@@ -127,6 +128,175 @@ class PairedTests(unittest.TestCase):
         )
         self.assertEqual(rate_pairs, [((100.0, 2.0), (50.0, 2.0))])
         self.assertEqual(rate_excl, 0)
+
+
+class LogisticTrendTests(unittest.TestCase):
+    def test_hand_checked_symmetric_example_and_determinism(self):
+        xs = [-1.0] * 4 + [0.0] * 4 + [1.0] * 4
+        ys = [1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0]  # 3/4, 2/4, 1/4
+        res = S.logistic_trend(xs, ys)
+        self.assertIsNotNone(res)
+        self.assertEqual(res, S.logistic_trend(xs, ys))
+        self.assertFalse(res["constant"] or res["separated"] or res["single_x"])
+        self.assertAlmostEqual(res["b0"], 0.0, places=6)
+        self.assertAlmostEqual(res["b1"], -math.log(3.0), places=6)
+        self.assertAlmostEqual(res["se_b1"], math.sqrt(2.0 / 3.0), places=6)
+        exp_ame = -(125.0 / 6.0) * math.log(3.0)
+        exp_se_ame = abs((100.0 / 12.0) * (2.5 - 0.75 * math.log(3.0))) * math.sqrt(2.0 / 3.0)
+        exp_half = 1.96 * exp_se_ame
+        exp_p = math.erfc(math.log(3.0) * math.sqrt(1.5) / math.sqrt(2.0))
+        self.assertAlmostEqual(res["slope"], exp_ame, places=6)
+        self.assertAlmostEqual(res["se_slope"], exp_se_ame, places=6)
+        self.assertAlmostEqual(res["ci"][0], exp_ame - exp_half, places=6)
+        self.assertAlmostEqual(res["ci"][1], exp_ame + exp_half, places=6)
+        self.assertAlmostEqual(res["p_min"], 75.0, places=6)
+        self.assertAlmostEqual(res["p_max"], 25.0, places=6)
+        self.assertAlmostEqual(res["p"], exp_p, places=6)
+        self.assertAlmostEqual(res["ll"], 6.0 * math.log(3.0) - 20.0 * math.log(2.0), places=6)
+        self.assertFalse(res["significant"])
+
+    def test_asymmetric_score_zero_at_mle(self):
+        xs = [0.5, 0.8, 1.1, 1.4, 1.7, 2.0, 2.3, 2.6, 2.9, 3.2, 3.5, 3.8]
+        ys = [1, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 0]
+        res = S.logistic_trend(xs, ys)
+        self.assertIsNotNone(res)
+        mx = sum(xs) / len(xs)
+        zs = [x - mx for x in xs]
+        g0 = g1 = h00 = h01 = h11 = 0.0
+        for z, y in zip(zs, ys):
+            p = 1.0 / (1.0 + math.exp(-(res["b0"] + res["b1"] * z)))
+            w = p * (1.0 - p)
+            g0 += y - p
+            g1 += (y - p) * z
+            h00 += w
+            h01 += w * z
+            h11 += w * z * z
+        self.assertLess(abs(g0), 1e-8)
+        self.assertLess(abs(g1), 1e-8)
+
+        # Delta-method SE matches central finite-difference gradient of AME times H^-1
+        def ame_fn(b0, b1):
+            tot = 0.0
+            for z in zs:
+                p = 1.0 / (1.0 + math.exp(-(b0 + b1 * z)))
+                tot += p * (1.0 - p)
+            return 100.0 * b1 * tot / len(zs)
+
+        eps = 1e-6
+        d0 = (ame_fn(res["b0"] + eps, res["b1"]) - ame_fn(res["b0"] - eps, res["b1"])) / (2.0 * eps)
+        d1 = (ame_fn(res["b0"], res["b1"] + eps) - ame_fn(res["b0"], res["b1"] - eps)) / (2.0 * eps)
+        det = h00 * h11 - h01 * h01
+        fd_se = math.sqrt((h11 * d0 * d0 - 2.0 * h01 * d0 * d1 + h00 * d1 * d1) / det)
+        self.assertAlmostEqual(res["se_slope"], fd_se, places=6)
+
+    def test_falling_flat_and_constant_series(self):
+        # Clear decline with depth -> negative slope, p < 0.05
+        xs_fall = [0.4 + 0.1 * i for i in range(40)]
+        ys_fall = [1 if i < 20 and i % 5 != 0 else (1 if i >= 20 and i % 6 == 0 else 0) for i in range(40)]
+        fall = S.logistic_trend(xs_fall, ys_fall)
+        self.assertLess(fall["slope"], 0.0)
+        self.assertLess(fall["ci"][1], 0.0)
+        self.assertTrue(fall["significant"])
+        self.assertLess(fall["p"], 0.05)
+
+        # Alternating balanced outcomes -> flat, not significant
+        xs_flat = [float(i) for i in range(40)]
+        ys_flat = [i % 2 for i in range(40)]
+        flat = S.logistic_trend(xs_flat, ys_flat)
+        self.assertFalse(flat["significant"])
+        self.assertGreater(flat["p"], 0.5)
+
+        # All ones, all zeros, and single-depth -> no crash, no trend
+        for xs_c, ys_c, is_single in (
+            ([0.5, 1.5, 2.5, 3.5], [1, 1, 1, 1], False),
+            ([0.5, 1.5, 2.5, 3.5], [0, 0, 0, 0], False),
+            ([1.5, 1.5, 1.5, 1.5], [1, 0, 1, 0], True),
+        ):
+            const = S.logistic_trend(xs_c, ys_c)
+            self.assertTrue(const["constant"])
+            self.assertEqual(const["single_x"], is_single)
+            self.assertEqual(const["slope"], 0.0)
+            self.assertEqual(const["p"], 1.0)
+            self.assertFalse(const["significant"])
+
+    def test_complete_and_quasi_complete_separation(self):
+        xs = [float(i) for i in range(10)]
+        ys = [1] * 5 + [0] * 5
+        sep = S.logistic_trend(xs, ys)
+        self.assertTrue(sep["separated"])
+        self.assertEqual(sep["direction"], -1)
+        self.assertIsNone(sep["slope"])
+        self.assertAlmostEqual(sep["ll"], 0.0, places=9)
+        self.assertLess(sep["p"], 0.01)
+        self.assertTrue(sep["significant"])
+
+        # Quasi-complete separation with tied observations at x=2
+        xs_q = [0.0, 1.0, 2.0, 2.0, 3.0, 4.0]
+        ys_q = [1, 1, 1, 0, 0, 0]
+        qsep = S.logistic_trend(xs_q, ys_q)
+        self.assertTrue(qsep["separated"])
+        self.assertEqual(qsep["direction"], -1)
+        self.assertAlmostEqual(qsep["ll"], 2.0 * math.log(0.5), places=9)
+        self.assertLess(qsep["p"], 0.05)
+
+    def test_invalid_inputs_return_none(self):
+        for args in (
+            ([], []),
+            ([1.0], [1]),
+            ([1.0, 2.0], [1]),
+            ([1.0, 2.0], [0, 2]),
+            ([1.0, float("nan")], [0, 1]),
+            ([True, False], [0, 1]),
+            ([1.0, 2.0], [0, 1], 0),
+        ):
+            self.assertIsNone(S.logistic_trend(*args), args)
+
+
+class LogisticTrendDiffTests(unittest.TestCase):
+    def test_hand_checked_opposite_slopes_lrt(self):
+        xs = [-1.0] * 4 + [0.0] * 4 + [1.0] * 4
+        ys_a = [1, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0]
+        ys_b = [1, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1, 0]
+        res = S.logistic_trend_diff(xs, ys_a, xs, ys_b)
+        exp_lrt = 24.0 * math.log(3.0) - 32.0 * math.log(2.0)
+        exp_p = math.erfc(math.sqrt(exp_lrt / 2.0))
+        self.assertAlmostEqual(res["lrt"], exp_lrt, places=6)
+        self.assertAlmostEqual(res["p"], exp_p, places=6)
+        self.assertTrue(res["differs"])
+
+    def test_identical_constant_and_separated_edge_cases(self):
+        xs = [0.5 + 0.25 * i for i in range(16)]
+        ys_fall = [1] * 8 + [0] * 8
+        ys_rise = [0] * 8 + [1] * 8
+        ys_all1 = [1] * 16
+        ys_flat = [i % 2 for i in range(16)]
+
+        # Identical
+        same = S.logistic_trend_diff(xs, ys_flat, xs, ys_flat)
+        self.assertEqual((same["lrt"], same["p"], same["differs"]), (0.0, 1.0, False))
+
+        # Both constant
+        both_const = S.logistic_trend_diff(xs, ys_all1, xs, [0] * 16)
+        self.assertEqual((both_const["lrt"], both_const["p"], both_const["differs"]), (0.0, 1.0, False))
+
+        # One constant vs falling vs flat
+        const_vs_fall = S.logistic_trend_diff(xs, ys_fall, xs, ys_all1)
+        self.assertTrue(const_vs_fall["differs"])
+        self.assertLess(const_vs_fall["p"], 0.001)
+        const_vs_flat = S.logistic_trend_diff(xs, ys_flat, xs, ys_all1)
+        self.assertFalse(const_vs_flat["differs"])
+        self.assertGreater(const_vs_flat["p"], 0.5)
+
+        # Separated same direction vs opposite direction
+        sep_same = S.logistic_trend_diff(xs, ys_fall, xs, [1] * 6 + [0] * 10)
+        self.assertEqual((sep_same["lrt"], sep_same["p"], sep_same["differs"]), (0.0, 1.0, False))
+        sep_opp = S.logistic_trend_diff(xs, ys_fall, xs, ys_rise)
+        self.assertTrue(sep_opp["differs"])
+        self.assertLess(sep_opp["p"], 0.001)
+
+        # Invalid or single-depth returns None
+        self.assertIsNone(S.logistic_trend_diff([1.0, 1.0], [0, 1], xs, ys_flat))
+        self.assertIsNone(S.logistic_trend_diff([1.0], [1], xs, ys_flat))
 
 
 if __name__ == "__main__":

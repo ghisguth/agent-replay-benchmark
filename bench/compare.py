@@ -257,21 +257,6 @@ def _extra_rows(s):
     return [(label, F.num(n)) for label, n in (("Skipped", s["skip"]), ("Telemetry drops", drops)) if n]
 
 
-def _share_cell(k, n, floor_pct=None, show_count=False):
-    """Percentage with 95% Wilson interval (and optional `k/n`) in a droppable dim tail, or dash when n == 0."""
-    if not n:
-        return F.DASH
-    pct_val = 100.0 * k / n
-    ci = S.wilson(k, n)
-    tail = " (%d-%d)" % (round(ci[0]), round(ci[1])) if ci is not None else ""
-    share = noise.floor_share_text(pct_val, floor_pct, short=True)
-    if share:
-        tail += " \u00b7 " + share
-    if show_count:
-        tail += " \u00b7 %d/%d" % (k, n)
-    return Cell(F.pct(pct_val), tail=tail) if tail else F.pct(pct_val)
-
-
 def _mcnemar_delta_cell(t_pct, b_pct, b_disc, c_disc):
     """Point change between two paired shares, marked and colored only when exact McNemar p < 0.05."""
     if t_pct is None or b_pct is None:
@@ -350,12 +335,6 @@ _SPEED_ROWS = {
 }
 
 
-def _col_no_tail(rows, col_i, header_text):
-    """Width needed for column `col_i` after dropping dim CI tails."""
-    return max([report.vlen(header_text)]
-               + [report.vlen(r[col_i].head if isinstance(r[col_i], Cell) else str(r[col_i])) for r in rows])
-
-
 def client_table(s, b, name, base_name, shares=None, this_results=None, base_results=None):
     """Per-run vertical metrics view, against the baseline's numbers when there is one. `shares`: verdict, share,
     and --reference rows `[(label, baseline cell, this cell, change)]` inserted under Requests (with a baseline,
@@ -376,9 +355,9 @@ def client_table(s, b, name, base_name, shares=None, this_results=None, base_res
         rows[1:1] = [[_label_cell(label), bc, tc, d] for label, bc, tc, d in shares or []]
         rows += [[l, "", v, ""] for l, v in extra]
         head = R.clip(base_name, 32) if base_name else "Baseline"
-        shrink = (("\u0394", _col_no_tail(rows, 3, "\u0394")),
-                  (name, _col_no_tail(rows, 2, name)),
-                  (head, _col_no_tail(rows, 1, head)),
+        shrink = (("\u0394", report.col_no_tail(rows, 3, "\u0394")),
+                  (name, report.col_no_tail(rows, 2, name)),
+                  (head, report.col_no_tail(rows, 1, head)),
                   ("Metric", 10))
         n_common = (sum(1 for _ in S.common_pairs(this_results, base_results))
                     if this_results is not None and base_results is not None else s["requests"])
@@ -395,29 +374,13 @@ def client_table(s, b, name, base_name, shares=None, this_results=None, base_res
             "unmarked: within noise%s%s*" % (n_common, ctx_tail, excl_tail.replace("*", "\\*"))
         )
         tbl = Table(["Metric", head, name, "\u0394"], rows, aligns=["l", "r", "r", "r"], shrink=shrink)
-        sig_note = Note(
-            sig_tui,
-            md=sig_md,
-            tui=lambda: sig_tui + ("; intervals shown on wider terminals" if tbl.tails_dropped() else ""),
-        )
+        sig_note = report.wider_terminals_note(tbl, sig_tui, md=sig_md)
         return [tbl, Note("Baseline: %s." % base_name), sig_note]
     rows = [[_label_cell(label), client_cell(s, key, f)] for label, key, f, _ in _client_rows(s)]
     rows[1:1] = [[_label_cell(label), v] for label, _, v, _ in shares or []]
     rows += [[l, v] for l, v in extra]
     return [Table(["Metric", "Value"], rows, aligns=["l", "r"],
-                  shrink=(("Value", _col_no_tail(rows, 1, "Value")), ("Metric", 10)))]
-
-
-def _bool_counts(results, pred):
-    """(k, n) over results where `pred(r)` returns True/False (None excludes the result)."""
-    k = n = 0
-    for r in results or []:
-        v = pred(r)
-        if v is not None:
-            n += 1
-            if v:
-                k += 1
-    return k, n
+                  shrink=(("Value", report.col_no_tail(rows, 1, "Value")), ("Metric", 10)))]
 
 
 def _discordant(this_results, base_results, pred):
@@ -442,28 +405,15 @@ def _pred_not_fail(r):
     return None if r.get("eval_result") == "SKIP" else r.get("eval_result") != "FAIL"
 
 
-def _pred_same_tools(r):
-    if (r.get("matches_recorded") is None or r.get("kind") == "compaction"
-            or r.get("eval_result") == "SKIP" or r.get("error")):
-        return None
-    return bool(r["matches_recorded"])
-
-
-def _pred_in_line(r):
-    if r.get("in_line") is None or r.get("kind") == "compaction" or r.get("eval_result") == "SKIP" or r.get("error"):
-        return None
-    return bool(r["in_line"])
-
-
 def single_share_rows(results):
     """Share rows with 95% Wilson intervals for a single-run Metrics table (no P/W/F)."""
     rows = []
     for label, pred in (("PASS %", _pred_pass),
-                        ("Same tools as recorded %", _pred_same_tools),
-                        ("In line %", _pred_in_line)):
-        k, n = _bool_counts(results, pred)
+                        ("Same tools as recorded %", R.pred_same_tools),
+                        ("In line %", R.pred_in_line)):
+        k, n = R.bool_counts(results, pred)
         if n:
-            rows.append((label, "", _share_cell(k, n), ""))
+            rows.append((label, "", R.share_cell(k, n), ""))
     return rows
 
 
@@ -476,14 +426,14 @@ def share_rows(this_results, base_results):
     rows = [("P/W/F", pwf(base_results), pwf(this_results), "")]
     for label, pred in (("PASS %", _pred_pass),
                         ("Not FAIL %", _pred_not_fail),
-                        ("Same tools as recorded %", _pred_same_tools),
-                        ("In line %", _pred_in_line)):
-        kb, nb = _bool_counts(base_results, pred)
-        kt, nt = _bool_counts(this_results, pred)
+                        ("Same tools as recorded %", R.pred_same_tools),
+                        ("In line %", R.pred_in_line)):
+        kb, nb = R.bool_counts(base_results, pred)
+        kt, nt = R.bool_counts(this_results, pred)
         b_pct = 100.0 * kb / nb if nb else None
         t_pct = 100.0 * kt / nt if nt else None
         b_disc, c_disc = _discordant(this_results, base_results, pred)
-        rows.append((label, _share_cell(kb, nb), _share_cell(kt, nt),
+        rows.append((label, R.share_cell(kb, nb), R.share_cell(kt, nt),
                      _mcnemar_delta_cell(t_pct, b_pct, b_disc, c_disc)))
     return rows
 
@@ -514,10 +464,10 @@ def _by_tool_rows(label, ref_key, this_results, base_results, t_groups, b_groups
             if (r.get("ref") and r["ref"].get("ok") and (r["ref"].get("first") or grading.TEXT_ONLY) in ts)
             else None
         )
-        kt, nt = _bool_counts(this_results, pred)
+        kt, nt = R.bool_counts(this_results, pred)
         tcell = _count_share_cell(kt, nt)
         if base_results is not None:
-            kb, nb = _bool_counts(base_results, pred)
+            kb, nb = R.bool_counts(base_results, pred)
             bcell = _count_share_cell(kb, nb)
             b_pct = 100.0 * kb / nb if nb else None
             t_pct = 100.0 * kt / nt if nt else None
@@ -564,10 +514,10 @@ def context_rows(this_results, base_results=None):
         if not tn and not bn:
             continue
         tk = t[ok_key]
-        tcell = _share_cell(tk, tn, show_count=True)
+        tcell = R.share_cell(tk, tn, show_count=True)
         if b is not None:
             bk = b[ok_key]
-            bcell = _share_cell(bk, bn, show_count=True)
+            bcell = R.share_cell(bk, bn, show_count=True)
             if tn and bn:
                 dcell = Cell(F.signed_pt(100.0 * tk / tn, 100.0 * bk / bn), "dim")
             else:
@@ -603,15 +553,15 @@ def reference_rows(this_results, base_results=None, floor=None):
     rows = []
     for label, key, kind in ref.ROWS:
         if kind == "pct":
-            pred = lambda r, k=key: (bool(r["ref"][k])
-                                     if (r.get("ref") and r["ref"].get("ok") and r["ref"].get(k) is not None)
-                                     else None)
+            pred = R.pred_ref(key)
             floor_pct = floor.level_mean(key) if (floor is not None and key in noise.LEVELS) else None
-            kt, nt = _bool_counts(this_results, pred)
-            tcell = _share_cell(kt, nt, floor_pct=floor_pct)
+            kt, nt = R.bool_counts(this_results, pred)
+            t_extra = (noise.floor_share_text(100.0 * kt / nt, floor_pct, short=True) or "") if nt else ""
+            tcell = R.share_cell(kt, nt, extra_tail=t_extra)
             if b:
-                kb, nb = _bool_counts(base_results, pred)
-                bcell = _share_cell(kb, nb, floor_pct=floor_pct)
+                kb, nb = R.bool_counts(base_results, pred)
+                b_extra = (noise.floor_share_text(100.0 * kb / nb, floor_pct, short=True) or "") if nb else ""
+                bcell = R.share_cell(kb, nb, extra_tail=b_extra)
                 b_disc, c_disc = _discordant(this_results, base_results, pred)
                 dcell = _mcnemar_delta_cell(t[key], b[key], b_disc, c_disc)
             else:
@@ -621,11 +571,11 @@ def reference_rows(this_results, base_results=None, floor=None):
                 spred = lambda r: (bool(r["ref"]["calls"])
                                    if (r.get("ref") and r["ref"].get("ok") and floor.is_stable(r.get("id"), "calls"))
                                    else None)
-                skt, snt = _bool_counts(this_results, spred)
-                stcell = _share_cell(skt, snt)
+                skt, snt = R.bool_counts(this_results, spred)
+                stcell = R.share_cell(skt, snt)
                 if b:
-                    skb, snb = _bool_counts(base_results, spred)
-                    sbcell = _share_cell(skb, snb)
+                    skb, snb = R.bool_counts(base_results, spred)
+                    sbcell = R.share_cell(skb, snb)
                     sb_disc, sc_disc = _discordant(this_results, base_results, spred)
                     sdcell = _mcnemar_delta_cell(t.get("calls_stable"), b.get("calls_stable"), sb_disc, sc_disc)
                 else:
@@ -703,7 +653,10 @@ def run_blocks(e, comparison=None, cases=None, anomalies=None, titles=True, inte
         out_cmp = None
     bd = R.breakdown_table(all_res, base_results=bres)
     if bd is not None:
-        out += ["### By context", bd]
+        out += ["### By context", bd, report.wider_terminals_note(bd)]
+        trends = R.breakdown_trend_block(all_res, base_results=bres, table=bd)
+        if trends is not None:
+            out.append(trends)
     s = stats(res)
     b = stats(bres) if bres else None
     if b and not b["requests"]:

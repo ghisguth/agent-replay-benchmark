@@ -157,6 +157,7 @@ class Judge(unittest.TestCase):
         out = self.j(a, dict(a))
         self.assertEqual(out["eval_result"], "PASS")
         self.assertTrue(out["ref"]["calls"] and out["ref"]["step"] and out["ref"]["tools"])
+        self.assertEqual(out["ref"]["match"], "calls")
         self.assertEqual(out["ref"]["sim"], 1.0)
         self.assertEqual(a["eval_result"], "PASS")  # a copy: the stored result is not changed
 
@@ -212,6 +213,7 @@ class Judge(unittest.TestCase):
             self.assertEqual(out["eval_result"], "PASS")
             self.assertTrue(out["fail_reason"].endswith("(no reference answer)"))
             self.assertFalse(out["ref"]["ok"])
+            self.assertEqual(out["ref"]["match"], "calls")
 
     def test_compaction_and_skip_are_left_alone(self):
         c = res(content="summary", kind="compaction")

@@ -20,12 +20,13 @@ notes: layout, rules and the design decisions below. User documentation is `READ
   with `--state FILE` and compare with `--compare-state FILE` or `tools/replay_divergence.py`; both take a path or a
   name found in the states folder, `./states` (0.1.0 back-compat), `fixtures/refs/`, `fixtures/samples/`.
 - `replay-bench`: POSIX sh launcher (finds the checkout through symlinks and a Python 3.9+, `.venv` first); same as `python3 replay_bench.py`. `pip install -e .` installs the same entry point as `replay-bench`.
-- `bench/`: runner, transport, outputs, live line, display, telemetry, state (JSONL; a `route` line records an LM
-  Studio /api/v0 to /v1 switch after the header), endpoint parsing, `backend.py` (server and model probes),
+- `bench/`: runner, transport, outputs, live line, display, telemetry, state (JSONL; a `route` line records an
+  LM Studio /api/v0 to /v1 switch after the header), endpoint parsing, `backend.py` (server and model probes),
   `discovery.py`, `compare.py` (comparison against a baseline), `reference.py` (`--reference`: one answer against
   another run's answer, the agreement numbers), `noise.py` (noise floor measurement and `--noise-floor` support),
-  `report.py` (markdown & TUI tables), `perf.py` (context and append breakdown tables); `bench/cases/` suites and
-  grading (`smoke.py`, `sanity.py`, `replay.py`, `grading.py`, `context_checks.py`, `tools.py`, `judge.py`).
+  `stats.py` (Wilson intervals, paired significance tests, logistic depth trends), `report.py` (markdown & TUI
+  tables), `perf.py` (context and append breakdown tables); `bench/cases/` suites and grading (`smoke.py`, `sanity.py`,
+  `replay.py`, `grading.py`, `context_checks.py`, `tools.py`, `judge.py`).
 - `tools/`: maintainer tools.
   - Results: `triage_states.py` (incremental triage of states/), `add_ref.py` (scrubs and adds a reference run, or a
     sample with `--sample`), `build_checks.py` (rebuilds the expectation sidecar from the reference states; counts
@@ -139,11 +140,17 @@ gitignored `--names` file. The user decides what session content may be publishe
   compaction or a turn the reference has no usable answer to keeps its normal verdict. It applies to a live run, to
   `--state` and to the `--compare-state` baseline. Per-turn agreement (first step, tools, calls, text, args
   similarity, tokens, broken, loops; same targets for every level, and calls/targets by the reference's first tool)
-  feeds a `vs reference` line and Metrics rows. `targets`, `calls` and `exact` warn when a side was not run at
-  temperature 0. `--noise-floor FILE` (`bench/noise.py`, written by `tools/noise_floor.py --write`) adds share-of-floor
-  figures and `Same calls on stable turns %` to `--reference` reports, validating fixture sha256 and warning when the
-  floor's config (model, quant, server, temperature, thinking, reasoning effort) differs from the reference. A share
-  above 100% indicates sampling noise at small `n` or a floor from another configuration.
+  feeds a `vs reference` line, Metrics rows, and per-band shares (`Same targets %`, `Same calls %`, plus `Same step %`
+  with `--match step`) in `pct% (lo-hi) · k/n` format with main-agent logistic depth-trend tests (requiring
+  `TREND_MIN_EVENTS = 5`; `min(k, n - k) < 5` prints `too few events to test (k/n)` and omits the baseline difference
+  test; otherwise reporting the average marginal effect over the run's requests with a delta-method CI, fitted min/max
+  depth rates, and Wald `p`, since the effect at the mean hides declines toward 0%) and `run × depth` LRT under
+  `--compare-state` in `By context`. `targets`,
+  `calls` and `exact` warn when a side was not run at temperature 0. `--noise-floor FILE` (`bench/noise.py`, written by
+  `tools/noise_floor.py --write`) adds share-of-floor figures and `Same calls on stable turns %` to `--reference`
+  reports, validating fixture sha256 and warning when the floor's config (model, quant, server, temperature, thinking,
+  reasoning effort) differs from the reference. A share above 100% indicates sampling noise at small `n` or a floor from
+  another configuration.
 - References (`fixtures/refs/`) are the expected answers and the only input of `tools/build_checks.py`. Samples
   (`fixtures/samples/`) are for comparison only.
 

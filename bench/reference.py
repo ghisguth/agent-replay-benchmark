@@ -374,7 +374,7 @@ def judge(m, ref, match, label=""):
     if m.get("kind") == "compaction":
         return out
     if not usable(ref):
-        out["ref"] = {"ok": False, "label": label}
+        out["ref"] = {"ok": False, "label": label, "match": match}
         if m.get("eval_result") != "SKIP":
             out["fail_reason"] = ((m.get("fail_reason") or "") + " (no reference answer)").strip()
         return out
@@ -386,10 +386,13 @@ def judge(m, ref, match, label=""):
     text = None
     if not rcalls:
         text = not calls and _flat(_text(m)) == _flat(_text(ref))
-    out["ref"] = {"ok": True, "label": label, "step": cat == rcat, "tools": names == rnames, "targets": targets_diff is None,
-                  "calls": calls_diff is None, "first": rnames[0] if rnames else grading.TEXT_ONLY,
-                  "text": text, "tokens": ref.get("tokens"),
-                  "sim": args_similarity(calls, rcalls) if calls and names == rnames else None}
+    out["ref"] = {
+        "ok": True, "label": label, "match": match,
+        "step": cat == rcat, "tools": names == rnames, "targets": targets_diff is None,
+        "calls": calls_diff is None, "first": rnames[0] if rnames else grading.TEXT_ONLY,
+        "text": text, "tokens": ref.get("tokens"),
+        "sim": args_similarity(calls, rcalls) if calls and names == rnames else None,
+    }
     if m.get("eval_result") == "FAIL":
         return out
     if match == "step":
