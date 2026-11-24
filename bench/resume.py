@@ -7,7 +7,7 @@ import re
 import shlex
 import sys
 
-from . import paths
+from . import paths, report
 from . import state as state_mod
 from .endpoints import resolve_endpoints
 from .presets import CASE_SUITES, SUITES, resolve_selection
@@ -26,10 +26,14 @@ RESUME_PRESENTATION = {  # how the report looks or how the server is reached: th
 RESUME_INCOMPATIBLE = {
     "load_state", "state_file", "no_save_state", "compare_state", "reference", "match", "noise_floor",
     "repeat", "dry_run", "list",
+    "leaderboard", "sort", "latest", "common", "by_band", "metric",
 }
 RESUME_OWN = {"resume", "version"}  # plus -h/--help, which exits before any of this
 # Flags taking a value that are dropped from the recorded command on --resume
-_STATE_FLAGS = {"--state", "--state-file", "--compare-state", "--reference", "--match", "--noise-floor", "--repeat"}
+_STATE_FLAGS = {
+    "--state", "--state-file", "--compare-state", "--reference", "--match", "--noise-floor", "--repeat",
+    "--sort", "--metric",
+}
 _NOT_GIVEN = object()
 
 
@@ -95,7 +99,7 @@ def _show(v):
     return "none" if v is None or v == [] else ("[%s]" % ", ".join(map(str, v)) if isinstance(v, list) else str(v))
 
 
-def _search_dirs(states_dir, refs_dir, samples_dir):
+def search_dirs(states_dir, refs_dir, samples_dir):
     """The folders a state name is looked up in, in order: the states folder, ./states (runs saved by 0.1.0 when
     installed) when it differs, fixtures/refs, fixtures/samples."""
     dirs = [states_dir]
@@ -120,7 +124,7 @@ def resolve_state(path, states_dir=None, refs_dir=None, samples_dir=None):
         refs_dir = paths.REFS_DIR
     if samples_dir is None:
         samples_dir = paths.SAMPLES_DIR
-    dirs = _search_dirs(states_dir, refs_dir, samples_dir)
+    dirs = search_dirs(states_dir, refs_dir, samples_dir)
     for d in dirs:
         cand = os.path.join(d, path)
         if os.path.isfile(cand):
@@ -136,11 +140,16 @@ def resolve_state(path, states_dir=None, refs_dir=None, samples_dir=None):
     if found:
         raise UserError("state name %r is ambiguous, it matches:\n  %s" % (path, "\n  ".join(
             os.path.relpath(p, paths.ROOT) if p.startswith(paths.ROOT + os.sep) else paths.tilde(p) for p in found.values())))
+    raise state_not_found(path, dirs)
+
+
+def state_not_found(name, dirs):
+    """Return a ``UserError`` naming ``name``, closest state filenames in ``dirs``, and searched folders."""
     names = sorted({n for d in dirs if os.path.isdir(d) for n in os.listdir(d)})
-    near = suggest_names(os.path.basename(path), names)
+    near = suggest_names(os.path.basename(name), names)
     hint = " (did you mean %s?)" % " or ".join(near) if near else ""
-    raise UserError("state file not found: %s%s (searched: %s)" % (path, hint, ", ".join(
-        os.path.relpath(d, paths.ROOT) if d.startswith(paths.ROOT + os.sep) else paths.tilde(d) for d in dirs)))
+    searched = ", ".join(report.rel_path(d) for d in dirs)
+    return UserError("state file not found: %s%s (searched: %s)" % (name, hint, searched))
 
 
 def _tokens(text):

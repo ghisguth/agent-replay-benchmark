@@ -20,7 +20,7 @@ from . import fmt as F
 from . import noise
 from .baseline import check_baseline, load_baseline
 from .cases import grading
-from .state import file_sha256, model_label, with_note
+from .state import file_sha256, model_label, same_suite, with_note
 from .utils import UserError
 
 MATCHES = ("step", "targets", "calls", "exact")
@@ -68,13 +68,17 @@ class Reference:
         return {cid: judge(m, ref.results.get(cid), self.match, ref.label) for cid, m in results.items()}
 
 
-def load_reference(path, suite, sha, match):
-    """The Reference of a state file, after checking that it is the same suite and fixture as the run; a UserError for
-    the smoke and sanity suites (they have no recorded turns to compare) and for a file without a run."""
-    if suite in ("smoke", "sanity"):
-        raise UserError("--reference compares replay answers; the %s suite has none (use --suite coding or judge)" % suite)
+def load_reference(path, suite=None, sha=None, match="step"):
+    """The Reference of a state file, checking suite and fixture when given; a UserError for smoke/sanity or an
+    empty file."""
     baseline = load_baseline(path)
-    check_baseline(baseline, suite, sha, flag="--reference")
+    target_suite = suite or baseline.identity[0]
+    if same_suite(target_suite, "smoke") or same_suite(target_suite, "sanity"):
+        raise UserError(
+            "--reference compares replay answers; the %s suite has none (use --suite coding or judge)" % target_suite
+        )
+    if suite is not None or sha is not None:
+        check_baseline(baseline, suite, sha, flag="--reference")
     if not baseline.models:
         raise UserError("--reference: %s holds no run" % path)
     return Reference(baseline, match)

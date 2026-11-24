@@ -317,7 +317,7 @@ class Table:
     every cell looks numeric); dirs: {column index: 'up' | 'down'} styles a delta column good/bad by sign (up: + is
     good); dim_cols: columns of secondary values (dim)."""
 
-    def __init__(self, header, rows, aligns=None, dirs=None, dim_cols=(), shrink=None, drop=None, late=None):
+    def __init__(self, header, rows, aligns=None, dirs=None, dim_cols=(), shrink=None, drop=None, late=None, mid=None):
         self.header = [str(h) for h in header]
         self.dirs = dirs or {}
         self.rows = [[self._cell(i, c) for i, c in enumerate(r)] for r in rows]
@@ -329,6 +329,7 @@ class Table:
         self.shrink = shrink
         self.drop = drop
         self.late = late
+        self.mid = self.MID_COLS if mid is None else tuple(mid)
         self._pws = self._part_widths()
 
     def _part_widths(self):
@@ -434,7 +435,7 @@ class Table:
             cell = self._style(i, c if isinstance(c, Cell) else Cell(str(c)))
             if not cell.style and i == 0:
                 cell = Cell(cell.head, "id", md=cell.md_text, tail=cell.tail, parts=cell.parts)
-            mid = i < len(self.header) and self.header[i] in self.MID_COLS
+            mid = i < len(self.header) and self.header[i] in self.mid
             pw = self._pws[i] if i < len(self._pws) else None
             cells.append(" " + cell.tui_fitted(w[i], self.aligns[i], mid, pw=pw) + " ")
         return bar + bar.join(cells) + bar

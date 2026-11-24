@@ -217,3 +217,13 @@ comma-separated.
 Columns: `model`, `state_file`, `id`, `stream`, `kind`, `verdict`, `reason`, `ttft_ms`, `total_ms`, `prompt_tokens`,
 `cached_tokens`, `tokens`, `decode_tps`, `decode_estimated`, `prefill_tps`, `prefill_estimated`, `tool_names`,
 `matches_recorded`, `in_line`, `ref_ok`, `ref_step`, `ref_tools`, `ref_targets`, `ref_calls`, `ref_sim`.
+
+## `--leaderboard --report-format json`
+
+With `--leaderboard`, the top-level document has `format`, `tool`, `leaderboard`
+(`{"sort", "latest", "common", "reference", "match", "by_band", "metric"}`), and `groups[]`. Each group object carries
+`suite`, `preset`, `fixture`, `selection`, `mode_requests`, `max_requests`, `min_requests`, `common_requests`,
+`sampling_differs`, `reference_applied`, `tie_rule`, optional `bands` (when `--by-band` is passed), and `runs[]`. Each
+item in `runs[]` contains `rank` (integer or `null` for the reference run), `tied`, `is_reference`, `model_label`,
+`server_label`, `sampling`, `partial`, `req_marker` (`"*"`, `"+"`, or `null`), `run` (`runs[].run` metadata), `summary`
+(`runs[].summary`), and optional `by_band` (when `--by-band` is passed).

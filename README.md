@@ -280,6 +280,41 @@ python3 replay_bench.py --endpoint http://localhost:8080/v1 --temperature 0.6 --
 
 ---
 
+## Leaderboard
+
+Compare many saved runs side by side without a server:
+
+```bash
+# All runs in the states folder
+python3 replay_bench.py --leaderboard
+
+# Shipped samples and references, ranked against the Q8_K_XL greedy reference
+python3 replay_bench.py --leaderboard fixtures/samples fixtures/refs \
+    --reference UD-Q8_K_XL_coding-large_t0_20261110-101551.jsonl --match targets
+```
+
+Each argument resolves as a file path, directory, glob, or substring in the states folder, `./states`,
+`fixtures/refs/`, and `fixtures/samples/` (with no names, every state in the states folder is loaded). Comparable runs
+(same suite, fixture SHA-256, and selection) share a table headed by the selection and request count; runs that differ
+in temperature or thinking stay in the same table with a note that agreement figures across sampling settings are not
+comparable.
+
+- `--sort quality|decode|prefill|ttft|date|model`: sort order (`quality` default: `FAIL %` ascending, main agreement
+  share descending, decode speed descending). Under `quality`, runs whose 95% Wilson intervals on `FAIL %` and the main
+  agreement share overlap the first run in their tie block are ranked as tied (`=`), or by exact McNemar (`p >= 0.05`)
+  under `--common`.
+- `--latest`: keep only the newest run per `(model, server, sampling, note)`.
+- `--common`: restrict every run in each group to their shared request IDs.
+- `--reference FILE --match RULE`: judge every matching-fixture group against `FILE`, adding `Targets %` and `Calls %`
+  (plus `Step %` when `--match step`). When the reference run itself is in a group, it is marked `ref` and excluded from
+  ranking and ties.
+- `--by-band [--metric decode|prefill|ttft|targets|calls|fail]`: add a main-agent runs-by-context-band table per group
+  (`decode` default).
+- `--report-format tui|markdown|json`: supports terminal tables (dropping rightmost/secondary columns to fit narrow
+  terminals), markdown, and JSON (`runs[].summary` objects grouped under `groups[]`).
+
+---
+
 ## Comparing quants against one reference
 
 By default an answer is judged against the recorded session and the accepted first steps of the reference models. To

@@ -11,7 +11,7 @@ import os
 import sys
 import textwrap
 
-from bench import auth, device, paths, reference, report, state
+from bench import auth, device, leaderboard, paths, reference, report, state
 from bench.cases import replay as replay_cases
 from bench.cli_args import parse_max_context, parse_repeat, parse_run_note, parse_server_version, parse_turns_range
 from bench.colors import Clr
@@ -178,6 +178,11 @@ Examples:
     replay_bench.py --state quant_a.jsonl --compare-state quant_b.jsonl \\
         --reference ref_q8.jsonl --match targets
 
+  Compare many saved runs side by side in a grouped leaderboard:
+    replay_bench.py --leaderboard fixtures/samples fixtures/refs
+    replay_bench.py --leaderboard fixtures/samples --reference ref_q8.jsonl \\
+        --match targets --by-band
+
   Label what the server cannot tell (speculative decoding, build) so runs stay apart:
     replay_bench.py --endpoint http://localhost:8080/v1 --run-note MTP --server-version 1.6.0-m1\
 """
@@ -314,6 +319,21 @@ def build_parser():
                         "reference's self-agreement and adds a Same calls on stable turns %% row\n"
                         "with: --reference; same suite and fixture as the run\nnot with: --resume")
 
+    g = parser.add_argument_group("Leaderboard")
+    g.add_argument("--leaderboard", nargs="*", default=None, metavar="NAME",
+                   help="Rank saved runs side by side in grouped tables (paths, dirs, globs, or names in the states "
+                        "folder, ./states, fixtures/refs/, fixtures/samples/; omit names for the states folder)")
+    g.add_argument("--sort", choices=leaderboard.SORT_KEYS, default=None, metavar="KEY",
+                   help="Sort order for --leaderboard: quality (default), decode, prefill, ttft, date, model")
+    g.add_argument("--latest", action="store_true",
+                   help="Keep only the newest run per (model, server, sampling, note) in --leaderboard")
+    g.add_argument("--common", action="store_true",
+                   help="Restrict every run in each --leaderboard group to their common request IDs")
+    g.add_argument("--by-band", action="store_true", dest="by_band",
+                   help="Show an extra runs-by-context-band table per --leaderboard group")
+    g.add_argument("--metric", choices=leaderboard.BAND_METRICS, default=None, metavar="NAME",
+                   help="Cell metric for --by-band: decode (default), prefill, ttft, targets, calls, fail")
+
     g = parser.add_argument_group("Output")
     g.add_argument("--report-format", choices=report.FORMATS, default="tui", dest="report_format", metavar="F",
                    help="tui (default)  tables with colors\n"
@@ -344,6 +364,19 @@ def build_parser():
     return parser
 
 
+_LEADERBOARD_INCOMPATIBLE = (
+    ("endpoint", "--endpoint"), ("api_key", "--api-key"), ("model", "--model"), ("first_model", "--first-model"),
+    ("ca_file", "--ca-file"), ("insecure", "--insecure"), ("device", "--device"),
+    ("server_version", "--server-version"), ("run_note", "--run-note"), ("preset", "--preset"),
+    ("suite", "--suite"), ("no_subagents", "--no-subagents"), ("turns", "--turns"), ("test", "--test"),
+    ("warmup_first_test", "--warmup-first-test"), ("temperature", "--temperature"),
+    ("no_temperature", "--no-temperature"), ("reasoning_effort", "--reasoning-effort"), ("thinking", "--thinking"),
+    ("seed", "--seed"), ("repeat", "--repeat"), ("load_state", "--state"), ("state_file", "--state-file"),
+    ("no_save_state", "--no-save-state"), ("compare_state", "--compare-state"), ("noise_floor", "--noise-floor"),
+    ("export_cases", "--export-cases"), ("dry_run", "--dry-run"), ("list", "--list"),
+)
+
+
 def _main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -352,6 +385,49 @@ def _main(argv=None):
     if args.resume:
         args, resume = apply_resume(parser, args, argv)
     report.set_nerd_font(True if args.icons else (False if args.no_nerd_font else None))
+
+    if args.leaderboard is None:
+        for attr, flag in (("sort", "--sort"), ("latest", "--latest"), ("common", "--common"),
+                           ("by_band", "--by-band")):
+            if getattr(args, attr):
+                parser.error("%s needs --leaderboard" % flag)
+    if args.metric is not None and not args.by_band:
+        parser.error("--metric needs --by-band")
+    if args.leaderboard is not None:
+        if args.report_format in report.CHAT_FORMATS:
+            parser.error("--leaderboard is not supported with --report-format %s (use tui, markdown or json)"
+                         % args.report_format)
+        bad = [flag for attr, flag in _LEADERBOARD_INCOMPATIBLE if getattr(args, attr)]
+        if args.max_context is not UNSET:
+            bad.append("--max-context")
+        if bad:
+            parser.error("--leaderboard cannot be combined with %s" % ", ".join(bad))
+        if args.match and not args.reference:
+            parser.error("--match needs --reference")
+        metric = args.metric or "decode"
+        if metric in leaderboard.REF_BAND_METRICS and not args.reference:
+            parser.error("--metric %s needs --reference" % metric)
+        state.set_explicit_fixture(None)
+        if args.fixture:
+            given = os.path.expanduser(args.fixture)
+            if not os.path.isfile(given):
+                raise UserError("fixture file not found: %s" % args.fixture)
+            state.set_explicit_fixture(given, checked=False)
+        ref_path = resolve_state(args.reference, states_dir=STATES_DIR) if args.reference else None
+        report.configure(args.report_format)
+        leaderboard.run_leaderboard(
+            args.leaderboard,
+            sort_key=args.sort or "quality",
+            latest=args.latest,
+            common=args.common,
+            reference_path=ref_path,
+            match=args.match or "step",
+            by_band=args.by_band,
+            metric=metric,
+            mdcat=not args.no_mdcat,
+            states_dir=STATES_DIR,
+        )
+        return
 
     # Validate incompatible flag combos
     if args.compare_state and args.report_format in report.CHAT_FORMATS:

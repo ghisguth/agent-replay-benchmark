@@ -492,6 +492,16 @@ def pred_in_line(r):
     return bool(r["in_line"])
 
 
+def pred_pass(r):
+    """True/False for whether a non-SKIP result was PASS; ``None`` for SKIP."""
+    return None if r.get("eval_result") == "SKIP" else r.get("eval_result") == "PASS"
+
+
+def pred_fail(r):
+    """True/False for whether a non-SKIP result was FAIL; ``None`` for SKIP."""
+    return None if r.get("eval_result") == "SKIP" else r.get("eval_result") == "FAIL"
+
+
 def pred_ref(key):
     """Return a predicate extracting boolean ``r['ref'][key]`` for valid non-compaction reference-judged turns."""
     def _pred(r):

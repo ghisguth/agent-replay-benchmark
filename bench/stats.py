@@ -155,6 +155,20 @@ def common_pairs(this_results, base_results):
         yield t, b
 
 
+def discordant(this_results, base_results, pred):
+    """Return ``(b, c)`` discordant pair counts by request id: ``b`` base-only yes, ``c`` this-only yes."""
+    b_cnt = c_cnt = 0
+    for t, b in common_pairs(this_results, base_results):
+        vt, vb = pred(t), pred(b)
+        if vt is None or vb is None:
+            continue
+        if vb and not vt:
+            b_cnt += 1
+        elif vt and not vb:
+            c_cnt += 1
+    return b_cnt, c_cnt
+
+
 def _coerce_value(v):
     """Validate a positive scalar or a non-negative 2-tuple rate pair ``(num, den)``."""
     if v is None:

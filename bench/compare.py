@@ -415,30 +415,12 @@ def client_table(s, b, name, base_name, shares=None, this_results=None, base_res
                   shrink=(("Value", report.col_no_tail(rows, 1, "Value")), ("Metric", 10)))]
 
 
-def _discordant(this_results, base_results, pred):
-    """(b, c) discordant pair counts by request id: `b` baseline-only yes, `c` this-run-only yes."""
-    b_cnt = c_cnt = 0
-    for t, b in S.common_pairs(this_results, base_results):
-        vt, vb = pred(t), pred(b)
-        if vt is None or vb is None:
-            continue
-        if vb and not vt:
-            b_cnt += 1
-        elif vt and not vb:
-            c_cnt += 1
-    return b_cnt, c_cnt
-
-
-def _pred_pass(r):
-    return None if r.get("eval_result") == "SKIP" else r.get("eval_result") == "PASS"
-
-
 def _pred_not_fail(r):
     return None if r.get("eval_result") == "SKIP" else r.get("eval_result") != "FAIL"
 
 
 _SHARE_SPECS = (
-    ("PASS %", "pass_pct", _pred_pass, True),
+    ("PASS %", "pass_pct", R.pred_pass, True),
     ("Not FAIL %", "not_fail_pct", _pred_not_fail, False),
     ("Same tools as recorded %", "same_tools_pct", R.pred_same_tools, True),
     ("In line %", "in_line_pct", R.pred_in_line, True),
@@ -451,7 +433,7 @@ def _share_delta(this_results, base_results, pred):
     kt, nt = R.bool_counts(this_results, pred)
     b_pct = 100.0 * kb / nb if nb else None
     t_pct = 100.0 * kt / nt if nt else None
-    b_disc, c_disc = _discordant(this_results, base_results, pred)
+    b_disc, c_disc = S.discordant(this_results, base_results, pred)
     return kb, nb, kt, nt, _mcnemar_delta_data(t_pct, b_pct, b_disc, c_disc)
 
 
@@ -513,7 +495,7 @@ def _by_tool_rows(label, ref_key, this_results, base_results, t_groups, b_groups
             bcell = _count_share_cell(kb, nb)
             b_pct = 100.0 * kb / nb if nb else None
             t_pct = 100.0 * kt / nt if nt else None
-            b_disc, c_disc = _discordant(this_results, base_results, pred)
+            b_disc, c_disc = S.discordant(this_results, base_results, pred)
             dcell = _mcnemar_delta_cell(t_pct, b_pct, b_disc, c_disc)
         else:
             bcell, dcell = "", ""
@@ -616,7 +598,7 @@ def reference_rows(this_results, base_results=None, floor=None):
                 kb, nb = R.bool_counts(base_results, pred)
                 b_extra = (noise.floor_share_text(100.0 * kb / nb, floor_pct, short=True) or "") if nb else ""
                 bcell = R.share_cell(kb, nb, extra_tail=b_extra)
-                b_disc, c_disc = _discordant(this_results, base_results, pred)
+                b_disc, c_disc = S.discordant(this_results, base_results, pred)
                 dcell = _mcnemar_delta_cell(t[key], b[key], b_disc, c_disc)
             else:
                 bcell, dcell = "", ""
@@ -628,7 +610,7 @@ def reference_rows(this_results, base_results=None, floor=None):
                 if b:
                     skb, snb = R.bool_counts(base_results, spred)
                     sbcell = R.share_cell(skb, snb)
-                    sb_disc, sc_disc = _discordant(this_results, base_results, spred)
+                    sb_disc, sc_disc = S.discordant(this_results, base_results, spred)
                     sdcell = _mcnemar_delta_cell(t.get("calls_stable"), b.get("calls_stable"), sb_disc, sc_disc)
                 else:
                     sbcell, sdcell = "", ""
@@ -679,12 +661,12 @@ def metric_deltas(this_results, base_results, s=None, b=None, floor=None):
         r_deltas = {}
         for _, key, kind in ref.ROWS:
             if kind == "pct":
-                b_disc, c_disc = _discordant(this_results, base_results, R.pred_ref(key))
+                b_disc, c_disc = S.discordant(this_results, base_results, R.pred_ref(key))
                 r_deltas[key] = _mcnemar_delta_data(rt[key], rb[key], b_disc, c_disc)
             else:
                 r_deltas[key] = {"diff": R.pt_diff(rt[key], rb[key])}
         if floor is not None:
-            sb_disc, sc_disc = _discordant(this_results, base_results, _pred_stable_calls(floor))
+            sb_disc, sc_disc = S.discordant(this_results, base_results, _pred_stable_calls(floor))
             r_deltas["calls_stable"] = _mcnemar_delta_data(
                 rt.get("calls_stable"), rb.get("calls_stable"), sb_disc, sc_disc
             )

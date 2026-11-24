@@ -26,7 +26,8 @@ notes: layout, rules and the design decisions below. User documentation is `READ
   another run's answer, the agreement numbers), `noise.py` (noise floor measurement and `--noise-floor` support),
   `stats.py` (Wilson intervals, paired significance tests, logistic depth trends), `report.py` (markdown & TUI
   tables), `perf.py` (context and append breakdown tables), `export.py` (`--report-format json` document and
-  `--export-cases` CSV writer); `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `replay.py`, `grading.py`,
+  `--export-cases` CSV writer), `leaderboard.py` (`--leaderboard` multi-run grouped rankings and `--by-band` tables);
+  `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `replay.py`, `grading.py`,
   `context_checks.py`, `tools.py`, `judge.py`).
 - `tools/`: maintainer tools.
   - Results: `triage_states.py` (incremental triage of states/), `add_ref.py` (scrubs and adds a reference run, or a
@@ -92,6 +93,10 @@ is realistic, so speed and cache behaviour at depth are measured too.
   go to stderr) using the same calculation helpers as the tables, without answer content or tool-call arguments.
   `--export-cases FILE.csv` exports the per-case rows as CSV (overwriting existing files; works with `--state` and
   live runs).
+- `--leaderboard [NAME ...]` (`bench/leaderboard.py`) loads saved runs (paths, dirs, globs, or substrings; default: the
+  states folder), groups comparable runs by `(suite, fixture_sha256, selection)`, ranks them (`--sort`), supports
+  `--latest`, `--common`, `--reference FILE --match RULE`, `--by-band [--metric ...]`, and emits `tui`, `markdown`, or
+  `json`.
 - Errors are one `error:` line with exit 2; `REPLAY_BENCH_DEBUG=1` gives tracebacks.
 
 ### Fixture format
