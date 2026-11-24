@@ -151,10 +151,10 @@ def make_case(fixture, pos, entry):
     }
 
 
-def build_payload(case, model_name, reasoning_effort=None, temperature=None, thinking=None):
+def build_payload(case, model_name, reasoning_effort=None, temperature=None, thinking=None, seed=None):
     """The request body of a replay case: the recorded params and messages, model swapped for the target's.
 
-    Nothing is added to what omp sent (no max_tokens); reasoning_effort and temperature only when given.
+    Nothing is added to what omp sent (no max_tokens); reasoning_effort, temperature and seed only when given.
     thinking (True/False) sets enable_thinking in a copy of the recorded chat_template_kwargs.
     """
     entry = case["entry"]
@@ -170,6 +170,8 @@ def build_payload(case, model_name, reasoning_effort=None, temperature=None, thi
         payload["chat_template_kwargs"] = dict(payload.get("chat_template_kwargs") or {}, enable_thinking=thinking)
     if temperature is not None:
         payload["temperature"] = temperature
+    if seed is not None:
+        payload["seed"] = seed
     return payload
 
 

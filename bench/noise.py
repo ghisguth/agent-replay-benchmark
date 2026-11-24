@@ -7,7 +7,8 @@ from . import backend, reference, report, resume, state, stats
 from . import fmt as F
 from . import results as R
 from .cases import grading
-from .report import Cell, Note, Table
+from .colors import Clr
+from .report import Cell, Line, Note, Table
 from .utils import UserError
 
 # Version of the noise-floor file format (`--noise-floor FILE`), independent of the state file schema.
@@ -30,6 +31,44 @@ def parse_state_args(paths_or_args, user_labels=None):
     return files, labels
 
 
+def _build_run_entry(path, stem, index, header, results):
+    """Build a normalized run entry dict from header metadata and a results mapping."""
+    h = header or {}
+    model = h.get("model") or "unknown"
+    dev_raw = h.get("device")
+    dev = ((dev_raw.get("name") or "") if isinstance(dev_raw, dict)
+           else (dev_raw if isinstance(dev_raw, str) else ""))
+    server = h.get("server") or {}
+    server_version = (server.get("version") if isinstance(server, dict)
+                      else (server if isinstance(server, str) else None))
+    fixture = h.get("fixture") or {}
+    fixture_sha = fixture.get("sha256") if isinstance(fixture, dict) else None
+    fixture_file = (fixture.get("file") if isinstance(fixture, dict)
+                    else (fixture if isinstance(fixture, str) else None))
+    return {
+        "path": path,
+        "stem": stem,
+        "index": index,
+        "header": h,
+        "results": results or {},
+        "model": model,
+        "device": dev,
+        "server_version": server_version,
+        "suite": h.get("suite"),
+        "fixture_sha": fixture_sha,
+        "fixture_file": fixture_file,
+    }
+
+
+def run_from_target(target, results, path=""):
+    """Build a run entry for `measure()` from an in-memory target dict and its results."""
+    h = target.get("header") or {}
+    stem = os.path.splitext(os.path.basename(path))[0] if path else (target.get("name") or "run")
+    entry = _build_run_entry(path or "", stem, 0, h, results)
+    entry["label"] = R.pass_label(target.get("repeat")) or h.get("model") or target.get("name") or "run"
+    return entry
+
+
 def read_run_blocks(paths_or_args, user_labels=None, on_error=None):
     """Load run blocks from state files or names; skips errors via `on_error(path, exc)` or raises UserError."""
     files, _ = parse_state_args(paths_or_args, user_labels)
@@ -47,31 +86,7 @@ def read_run_blocks(paths_or_args, user_labels=None, on_error=None):
             raise UserError(str(e))
         stem = os.path.splitext(os.path.basename(p))[0]
         for idx, b in enumerate(blocks):
-            h = b.get("header") or {}
-            model = h.get("model") or "unknown"
-            dev_raw = h.get("device")
-            dev = ((dev_raw.get("name") or "") if isinstance(dev_raw, dict)
-                   else (dev_raw if isinstance(dev_raw, str) else ""))
-            server = h.get("server") or {}
-            server_version = (server.get("version") if isinstance(server, dict)
-                              else (server if isinstance(server, str) else None))
-            fixture = h.get("fixture") or {}
-            fixture_sha = fixture.get("sha256") if isinstance(fixture, dict) else None
-            fixture_file = (fixture.get("file") if isinstance(fixture, dict)
-                            else (fixture if isinstance(fixture, str) else None))
-            raw_runs.append({
-                "path": p,
-                "stem": stem,
-                "index": idx,
-                "header": h,
-                "results": b.get("results") or {},
-                "model": model,
-                "device": dev,
-                "server_version": server_version,
-                "suite": h.get("suite"),
-                "fixture_sha": fixture_sha,
-                "fixture_file": fixture_file,
-            })
+            raw_runs.append(_build_run_entry(p, stem, idx, b.get("header"), b.get("results")))
     return raw_runs
 
 
@@ -319,8 +334,8 @@ def measure(runs):
 
     runs_meta = [
         {
-            "label": r["label"],
-            "file": os.path.basename(r["path"]),
+            "label": r.get("label") or r["stem"],
+            "file": os.path.basename(r.get("path") or ""),
             "model": r["model"],
             "device": r["device"],
             "server_version": r["server_version"],
@@ -434,18 +449,155 @@ def _config_summary(analysis):
     )
 
 
-def report_blocks(analysis):
-    """Renderable report blocks (`Table`, `Note`, headings) for `tools/noise_floor.py`."""
-    blocks = ["## Noise floor", Note(_config_summary(analysis))]
-    n_turns = analysis["turns"]
-
+def _omitted_note(analysis):
+    """One-line Note listing excluded turns and compactions in `analysis`, or None when empty."""
     omitted = []
     if analysis["excluded"]:
         omitted.append("%d turns missing or unusable (SKIP/error/FAIL) in at least one run" % analysis["excluded"])
     if analysis["compactions"]:
         omitted.append("%d compactions" % analysis["compactions"])
-    if omitted:
-        blocks.append(Note("Excluded: %s." % "; ".join(omitted)))
+    return Note("Excluded: %s." % "; ".join(omitted)) if omitted else None
+
+
+def _levels_table(analysis):
+    """Pairwise agreement Table across the four levels (`step`, `tools`, `targets`, `calls`)."""
+    n_turns = analysis["turns"]
+    sum_rows = []
+    for lvl in LEVELS:
+        lv = analysis["levels"][lvl]
+        sum_rows.append([
+            Cell(lvl, "code"),
+            _agree_cell(lv),
+            F.num(lv["stable"]),
+            F.num(lv["contested"]),
+            F.num(analysis["pairs"]),
+            F.num(n_turns),
+        ])
+    return Table(
+        ["Level", "Agreement", "Stable", "Contested", "Pairs", "Turns"],
+        sum_rows,
+        aligns=["l", "r", "r", "r", "r", "r"],
+    )
+
+
+def first_calls_difference(runs, analysis):
+    """Return `(case_id, reason)` for the first turn with differing `calls` across `runs`, or None."""
+    for cid, stab in analysis["cases"].items():
+        if stab["calls"] >= 1.0:
+            continue
+        for i in range(len(runs)):
+            ri = runs[i]["results"][cid]
+            for j in range(i + 1, len(runs)):
+                reason = reference.difference(runs[j]["results"][cid], ri, "calls")
+                if reason is not None:
+                    return cid, reason
+    return None
+
+
+def determinism_status(runs, analysis):
+    """Return determinism summary dict when `temperature == 0` and `len(runs) >= 2`, else None."""
+    if analysis["config"].get("temperature") != 0 or len(runs) < 2 or not analysis["turns"]:
+        return None
+    identical = analysis["levels"]["calls"]["stable"]
+    turns = analysis["turns"]
+    diff = None if identical == turns else first_calls_difference(runs, analysis)
+    return {
+        "deterministic": diff is None and identical == turns,
+        "identical": identical,
+        "turns": turns,
+        "first_diff": diff,
+    }
+
+
+def determinism_line(det):
+    """Format a `determinism_status` dict as a `report.Line` (`deterministic: yes/no ...`)."""
+    if det["deterministic"]:
+        plain = "deterministic: yes (%d/%d identical calls)" % (det["identical"], det["turns"])
+        tui = "deterministic: %syes%s (%d/%d identical calls)" % (Clr.BGRN, Clr.RST, det["identical"], det["turns"])
+        return Line(plain, md=plain, tui=tui)
+    cid, reason = det["first_diff"] or ("?", "calls differ")
+    plain = "deterministic: no (%d/%d; first difference at %s: %s)" % (det["identical"], det["turns"], cid, reason)
+    tui = "deterministic: %sno%s (%d/%d; first difference at %s: %s)" % (
+        Clr.BYEL, Clr.RST, det["identical"], det["turns"], cid, reason)
+    return Line(plain, md=plain, tui=tui)
+
+
+def repeat_summary_blocks(runs, model_label=None):
+    """Renderable summary blocks across `len(runs) >= 2` repeat passes of one model."""
+    heading = "## Repeat summary" if not model_label else "## Repeat summary \u2014 %s" % model_label
+    blocks = [heading]
+    pass_rows_data = []
+    for idx, r in enumerate(runs, 1):
+        h = r.get("header") or {}
+        rep = h.get("repeat") if isinstance(h.get("repeat"), dict) else {}
+        pass_str = "%d/%d" % (rep.get("index") or idx, rep.get("of") or len(runs))
+        seed = (h.get("request") or {}).get("seed")
+        res_list = list((r.get("results") or {}).values())
+        c = R.verdict_counts(res_list)
+        pass_rows_data.append({
+            "pass": pass_str,
+            "seed": seed,
+            "pwf": "%d/%d/%d" % (c["PASS"], c["WARN"], c["FAIL"]),
+            "tools_agr": R.tools_agreement(res_list),
+            "in_line": R.in_line_share(res_list),
+            "ref_st": reference.stats(res_list),
+        })
+    has_seed = any(d["seed"] is not None for d in pass_rows_data)
+    has_tools = any(d["tools_agr"] is not None for d in pass_rows_data)
+    has_in_line = any(d["in_line"] is not None for d in pass_rows_data)
+    has_ref = any(d["ref_st"] is not None for d in pass_rows_data)
+
+    header = ["Pass"]
+    if has_seed:
+        header.append("Seed")
+    header.append("P/W/F")
+    if has_tools:
+        header.append("Same tools %")
+    if has_in_line:
+        header.append("In line %")
+    if has_ref:
+        header += ["Ref step", "Ref tools", "Ref targets", "Ref calls"]
+
+    rows = []
+    for d in pass_rows_data:
+        row = [Cell(d["pass"], "id")]
+        if has_seed:
+            row.append(str(d["seed"]) if d["seed"] is not None else F.DASH)
+        row.append(d["pwf"])
+        if has_tools:
+            row.append(F.pct(d["tools_agr"]) if d["tools_agr"] is not None else F.DASH)
+        if has_in_line:
+            row.append(F.pct(d["in_line"][2]) if d["in_line"] is not None else F.DASH)
+        if has_ref:
+            rst = d["ref_st"]
+            for lvl in LEVELS:
+                v = rst.get(lvl) if rst else None
+                row.append(F.pct(v) if v is not None else F.DASH)
+        rows.append(row)
+    blocks.append(Table(header, rows, aligns=["l"] + ["r"] * (len(header) - 1)))
+
+    analysis = measure(runs)
+    omitted = _omitted_note(analysis)
+    if omitted is not None:
+        blocks.append(omitted)
+    if analysis["turns"]:
+        blocks.append(_levels_table(analysis))
+        det = determinism_status(runs, analysis)
+        if det is not None:
+            blocks.append(determinism_line(det))
+    else:
+        blocks.append(Note("No common usable turns across all passes."))
+    return blocks
+
+
+def report_blocks(analysis):
+    """Renderable report blocks (`Table`, `Note`, headings) for `tools/noise_floor.py`."""
+    blocks = ["## Noise floor", Note(_config_summary(analysis))]
+    n_turns = analysis["turns"]
+
+    omitted = _omitted_note(analysis)
+    if omitted is not None:
+        blocks.append(omitted)
 
     if not n_turns:
         blocks.append(Note("No common usable turns across all runs."))
@@ -460,22 +612,7 @@ def report_blocks(analysis):
             "run 3 or more repeats for tighter intervals and finer per-turn stability." % (calls_w, max_w)
         ))
 
-    sum_rows = []
-    for lvl in LEVELS:
-        lv = analysis["levels"][lvl]
-        sum_rows.append([
-            Cell(lvl, "code"),
-            _agree_cell(lv),
-            F.num(lv["stable"]),
-            F.num(lv["contested"]),
-            F.num(analysis["pairs"]),
-            F.num(n_turns),
-        ])
-    blocks.append(Table(
-        ["Level", "Agreement", "Stable", "Contested", "Pairs", "Turns"],
-        sum_rows,
-        aligns=["l", "r", "r", "r", "r", "r"],
-    ))
+    blocks.append(_levels_table(analysis))
 
     if analysis["by_band"]:
         band_rows = [

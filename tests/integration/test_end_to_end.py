@@ -459,6 +459,65 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(len(res), 4)
         self.assertFalse([x for x in res if x.get("error")])
 
+    def test_repeat_judge_deterministic_yes_and_no(self):
+        srv_ok = self.server()
+        state = self.path("judge-rep.jsonl")
+        r = self.run_ok(srv_ok, "--suite", "judge", "--temperature", "0", "--repeat", "2",
+                        "--state-file", state, "--no-mdcat")
+        p1, p2 = self.path("judge-rep_r1.jsonl"), self.path("judge-rep_r2.jsonl")
+        self.assertTrue(os.path.isfile(p1))
+        self.assertTrue(os.path.isfile(p2))
+        self.assertEqual(len(srv_ok.all_requests()), 13)  # 1 warmup + 6 * 2 passes
+        h1, h2 = of_type(read_state(p1), "run")[0], of_type(read_state(p2), "run")[0]
+        self.assertEqual(h1["repeat"], {"index": 1, "of": 2})
+        self.assertEqual(h2["repeat"], {"index": 2, "of": 2})
+        self.assertNotIn("cache_warm_start", h1)
+        self.assertTrue(h2["cache_warm_start"])
+        self.assertIn("Warm cache start (pass 2/2)", r.stdout)
+        self.assertIn("Repeat summary", r.stdout)
+        self.assertIn("deterministic: yes (6/6 identical calls)", r.stdout)
+
+        shown2 = cli("--state", p2, "--no-mdcat")
+        self.assertEqual(shown2.returncode, 0, shown2.stderr)
+        self.assertIn("Warm cache start (pass 2/2)", shown2.stdout)
+
+        srv_vary = self.server(extra=("--vary-on", "8"))  # 1 warmup + 6 pass1 + 1st request of pass2 = 8
+        r_no = self.run_ok(srv_vary, "--suite", "judge", "--temperature", "0", "--repeat", "2",
+                           "--no-save-state", "--no-mdcat")
+        self.assertIn(
+            "deterministic: no (5/6; first difference at R001_main_e0_t000: call 1 fdc_search: query differs)",
+            r_no.stdout,
+        )
+
+        # Negative tests: non-zero temperature (unseeded and seeded) omits determinism line
+        for extra in (("--temperature", "0.6"), ("--temperature", "0.6", "--seed", "7")):
+            r_nonzero = self.run_ok(srv_ok, "--suite", "judge", *extra, "--repeat", "2",
+                                    "--no-save-state", "--no-mdcat")
+            self.assertIn("Repeat summary", r_nonzero.stdout, extra)
+            self.assertNotIn("deterministic:", r_nonzero.stdout, extra)
+
+    def test_repeat_quickstart_and_seed_progression(self):
+        srv = self.server()
+        states_dir = self.path("states")
+        env = dict(ENV, REPLAY_BENCH_STATES_DIR=states_dir)
+        r = subprocess.run(
+            [sys.executable, CLI, "--endpoint", srv.url, "--preset", "quickstart",
+             "--temperature", "0", "--seed", "10", "--repeat", "2", "--no-mdcat"],
+            capture_output=True, text=True, env=env, timeout=TIMEOUT,
+        )
+        self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1500:])
+        files = sorted(os.listdir(states_dir))
+        self.assertEqual(len(files), 2, files)
+        self.assertIn("_s10_", files[0])
+        self.assertTrue(files[0].endswith("_r1.jsonl"), files[0])
+        self.assertIn("_s11_", files[1])
+        self.assertTrue(files[1].endswith("_r2.jsonl"), files[1])
+        self.assertIn("deterministic: yes (5/5 identical calls)", r.stdout)
+
+        cases = srv.requests()
+        self.assertEqual(len(cases), 10)
+        self.assertEqual([req.get("seed") for req in cases], [10] * 5 + [11] * 5)
+
 
 if __name__ == "__main__":
     unittest.main()

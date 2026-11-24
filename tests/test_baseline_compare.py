@@ -520,7 +520,10 @@ class SignificanceIntegration(Base):
         with open(est, "w", encoding="utf-8") as f:
             f.write("".join(lines))
         out, _ = run("--state", est, "--compare-state", nat, "--report-format", "markdown", "--no-mdcat")
-        self.assertIn("left out of paired Δ (missing or mixed native/estimate): native decode 6, native prefill 6", out)
+        self.assertIn(
+            "left out of paired \u0394 (missing or mixed native/estimate): native decode 6, native prefill 6",
+            out,
+        )
 
     def test_speed_deltas_match_old_client_delta_exactly(self):
         from bench import compare, state
@@ -608,10 +611,15 @@ class SignificanceIntegration(Base):
         this_p = write_dict("t7.jsonl", "this", this_rows)
 
         with mock.patch.dict(os.environ, {"COLUMNS": "150"}):
-            tui, _ = run("--state", this_p, "--compare-state", base_p, "--reference", ref_p, "--match", "targets",
-                         "--no-mdcat")
+            tui, _ = run(
+                "--state", this_p, "--compare-state", base_p,
+                "--reference", ref_p, "--match", "targets", "--no-mdcat",
+            )
         calls_sec = tui.split("Same calls by first tool")[1].split("Same targets by first tool")[0]
-        sub_labels = [ln.strip("│").split("│")[0].strip() for ln in calls_sec.splitlines() if ln.startswith("│   ")]
+        sub_labels = [
+            ln.strip("\u2502").split("\u2502")[0].strip()
+            for ln in calls_sec.splitlines() if ln.startswith("\u2502   ")
+        ]
         self.assertEqual(sub_labels, ["bash", "read", "write", "edit", "grep", "other"])
         other_row = next(ln for ln in calls_sec.splitlines() if ln.startswith("│   other"))
         self.assertEqual([c.strip() for c in other_row.strip("│").split("│")],
@@ -647,9 +655,15 @@ class SignificanceIntegration(Base):
         val, is_est = compare._client_decode_pair(est)
         self.assertTrue(is_est)
         self.assertEqual(val, (100.0, 1.0))
-        pairs, excl = S.paired_values([est], [nat], lambda r: (
-            (r["native_decode_tps"], False) if r.get("native_decode_tps") is not None
-            else compare._client_decode_pair(r)))
+        pairs, excl = S.paired_values(
+            [est],
+            [nat],
+            lambda r: (
+                (r["native_decode_tps"], False)
+                if r.get("native_decode_tps") is not None
+                else compare._client_decode_pair(r)
+            ),
+        )
         self.assertEqual(pairs, [])
         self.assertEqual(excl, 1)
 

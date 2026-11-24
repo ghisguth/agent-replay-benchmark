@@ -20,6 +20,8 @@ def finish_target(out, target, ordered_targets, raw_results, base_run, has_stats
     i = ordered_targets.index(target)
     if base_run is not None:
         base_e = compare.baseline_entry(base_run)
+    elif target.get("repeat"):
+        base_e = None  # repeat passes compare at the end in the repeat summary, not pass-by-pass deltas
     else:
         base_e = entries[0] if i and entries[0]["results"] else None
     comparison = Comparison(entries[i], base_e) if base_e else None
@@ -51,14 +53,37 @@ def resume_hint(state_paths, argv0, total=None):
 
 def print_final(out, ordered_targets, raw_results, base_runs, mdcat, state_paths, interrupted):
     """End of a run: the comparison of the models (several), the two perf tables (the --compare-state baselines join them
-    as runs, first, so the deltas are against them), then the done line. `base_runs`: {target key: BaselineRun}."""
+    as runs, first, so the deltas are against them), repeat summary across passes when `--repeat N >= 2`, then the done
+    line. `base_runs`: {target key: BaselineRun}."""
     entries = compare.entries_from_run(ordered_targets, raw_results)
-    saved = [compare.baseline_entry(base_runs[t["key"]], name=t["name"] + " (baseline)")
-             for t in ordered_targets if t["key"] in base_runs]
-    compare.print_summary(entries, mdcat)
+    saved, seen_base = [], set()
+    for t in ordered_targets:
+        if t["key"] not in base_runs:
+            continue
+        br = base_runs[t["key"]]
+        bh = br.header or {}
+        bkey = (br.path, bh.get("backend"), bh.get("model"))
+        if bkey not in seen_base:
+            seen_base.add(bkey)
+            saved.append(compare.baseline_entry(br, name=t["name"] + " (baseline)"))
+    repeat_groups = {}
+    for t in ordered_targets:
+        if t.get("repeat"):
+            repeat_groups.setdefault((t["backend"], t["name"]), []).append(t)
+    single_model_repeat = bool(repeat_groups) and len({(t["backend"], t["name"]) for t in ordered_targets}) == 1
+    if not single_model_repeat:
+        compare.print_summary(entries, mdcat)
     compare.print_perf(saved + entries, mdcat)
-    out.done(state_paths, mdcat, interrupted, shows_delta=bool(saved) or len(entries) > 1, spec=perf.has_spec(saved + entries),
-             est=perf.has_new_estimate(saved + entries))
+    for (_, model), group_targets in repeat_groups.items():
+        if len(group_targets) < 2:
+            continue
+        pass_runs = [noise.run_from_target(t, raw_results.get(t["key"], {}), path=t.get("state_path") or "")
+                     for t in group_targets]
+        lbl = None if len(repeat_groups) == 1 else state_mod.model_label(model, group_targets[0].get("model_info"))
+        compare.emit(noise.repeat_summary_blocks(pass_runs, model_label=lbl), mdcat)
+    out.done(state_paths, mdcat, interrupted,
+             shows_delta=bool(saved) or (len(entries) > 1 and not single_model_repeat),
+             spec=perf.has_spec(saved + entries), est=perf.has_new_estimate(saved + entries))
 
 
 def _narrow_and_check(load_state_path, raw_results, targets, target_test_ids, baseline):

@@ -155,24 +155,37 @@ def _sanity_answer(payload, tools):
     return None
 
 
-def _answer(payload):
+def _answer(payload, vary=False):
     """(content, tool_calls) for a request."""
     tools = payload.get("tools") or []
     canned = _sanity_answer(payload, tools)
     if canned is not None:
-        return canned
+        content, calls = canned
+        if vary:
+            if calls:
+                calls = [dict(calls[0], function=dict(calls[0]["function"], arguments='{"varied": true}'))] + calls[1:]
+            else:
+                content = (content + " (varied)").strip()
+        return content, calls
     if tools:
-        name = (tools[0].get("function") or {}).get("name") or "tool"
+        fn = tools[0].get("function") or {}
+        name = fn.get("name") or "tool"
+        args = "{}"
+        if vary:
+            req = ((fn.get("parameters") or {}).get("required") or [])
+            key = req[0] if req else "varied"
+            args = json.dumps({key: "varied"})
         return "", [{"index": 0, "id": "call_mock0", "type": "function",
-                     "function": {"name": name, "arguments": "{}"}}]
-    return "Mock answer.", []
+                     "function": {"name": name, "arguments": args}}]
+    return ("Mock answer (varied)." if vary else "Mock answer."), []
 
 
 def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0, cached_ratio=CACHED_RATIO, chunk=CHUNK,
-                paths_log=None, v0_chat_status=None, drop_stream_end=False, no_usage=False):
+                paths_log=None, v0_chat_status=None, drop_stream_end=False, no_usage=False, vary_on=None):
     routes = _routes(flavor)
     in_flight = {}  # flavor mtplx: response id -> prefill_state (or None), what /v1/mtplx/snapshot lists
     lock = threading.Lock()
+    state = {"req_count": 0}
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
@@ -256,10 +269,13 @@ def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0,
             if not self.path.split("?")[0].endswith("/chat/completions"):
                 self._json(404, {"error": "not found"})
                 return
+            with lock:
+                state["req_count"] += 1
+                req_idx = state["req_count"]
             mtplx_stream = flavor == "mtplx" and payload.get("stream")
             if delay and not mtplx_stream:
                 time.sleep(delay)
-            content, tool_calls = _answer(payload)
+            content, tool_calls = _answer(payload, vary=(vary_on is not None and req_idx == vary_on))
             p_tok = _prompt_tokens(payload)
             c_tok = 4 if tool_calls else 3
             usage = {"prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": p_tok + c_tok}
@@ -356,10 +372,12 @@ def main(argv=None):
                     help="end every stream after the content, without finish_reason, usage or [DONE]")
     ap.add_argument("--no-usage", action="store_true",
                     help="send no usage block at all: the client must fall back to counting streamed characters")
+    ap.add_argument("--vary-on", type=int, default=None, metavar="N",
+                    help="vary the answer on the N-th POST /chat/completions request (1-based)")
     args = ap.parse_args(argv)
     httpd = make_server(args.flavor, args.delay, args.log, port=args.port, cached_ratio=args.cached_ratio, chunk=args.chunk,
                         paths_log=args.paths_log, v0_chat_status=args.v0_chat_status,
-                        drop_stream_end=args.drop_stream_end, no_usage=args.no_usage)
+                        drop_stream_end=args.drop_stream_end, no_usage=args.no_usage, vary_on=args.vary_on)
     print("listening on http://127.0.0.1:%d/v1" % httpd.server_address[1], flush=True)
     try:
         httpd.serve_forever()

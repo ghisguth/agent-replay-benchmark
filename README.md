@@ -124,6 +124,18 @@ Custom selection options apply to replay suites (`coding` and `judge`); `smoke` 
 - `--test ID`: Run a specific smoke or sanity case by id (not with replay suites).
 - `--warmup-first-test`: Warm up with the first scored smoke test instead of a generic probe.
 
+### Sampling and repeat options
+
+- `--temperature T` / `--no-temperature`: Sampling temperature to send (`0.0` by default for `smoke` and `sanity`,
+  not sent by default for replay suites so the server default applies).
+- `--reasoning-effort LEVEL`: `reasoning_effort` value to send (default: not sent).
+- `--thinking on|off`: Sets `chat_template_kwargs.enable_thinking` (default: as recorded).
+- `--seed N`: Sampling seed sent as `seed` (servers that ignore it give unseeded sampling). With `--repeat N`, pass
+  `i` sends `S + i - 1`.
+- `--repeat N`: Run the whole selection `N` times per model into separate state files (`_r1`, `_r2`, ...). Warms up
+  once per model and prints a summary across passes, with a determinism check at temperature 0 (not with `--resume`,
+  `--state`, or `--dry-run`).
+
 ---
 
 ## Reading the results
@@ -165,14 +177,15 @@ Custom selection options apply to replay suites (`coding` and `judge`); `smoke` 
 ### Reading the numbers
 
 - **Intervals on shares (`50% (38-62)`)**: Every percentage over a set of requests (`PASS %`, `Not FAIL %`,
-  `Same tools as recorded %`, `In line %`, and the `--reference` shares) shows its 95% Wilson score interval in
-  parentheses. On the default 58-request `large` preset, a 50% rate has an interval of roughly ±12–13 points, so small
-  differences between runs are usually within sampling noise. On narrow terminals the interval drops off first so the
-  percentage itself stays readable.
+  `Same tools as recorded %`, `In line %`, the `--reference` shares, `Edits that match seen text %`, and
+  `Paths known %`) shows its 95% Wilson score interval in parentheses (the context-check rows also include `k/n` in
+  that tail, e.g. `100% (57-100) · 5/5`). On the default 58-request `large` preset, a 50% rate has an interval of
+  roughly ±12–13 points, so small differences between runs are usually within sampling noise. On narrow terminals
+  the interval drops off first so the percentage itself stays readable.
 - **Paired tests (`--compare-state`)**: Both runs are compared on the same request ids, which removes per-request
   difficulty differences.
   - Share rows test the discordant pairs (requests where only one run succeeded) with an exact two-sided McNemar test
-    (`p < 0.05`).
+    (`p < 0.05`). Context rows count calls, not requests: no paired test; their `Δ` stays an unmarked dim change.
   - Speed rows (`Wall time`, `TTFT`, `Request time`, `Decode tok/s`, `End-to-end tok/s`, `Native decode`,
     `Native prefill`) report the exact change between the two columns and resample the paired requests (2,000
     resamples, fixed seed) to recompute each row's displayed statistic on both sides (median for p50 rows, sum of
@@ -306,10 +319,24 @@ sent at temperature 0.
 To measure self-agreement from repeated runs of a configuration and normalize `--reference` reports against it:
 
 ```bash
-python3 tools/noise_floor.py --write states/floor.json run1.jsonl run2.jsonl run3.jsonl
+python3 replay_bench.py --temperature 0.6 --seed 1 --repeat 3 --state-file run.jsonl
+python3 tools/noise_floor.py --write states/floor.json run_r1.jsonl run_r2.jsonl run_r3.jsonl
 python3 replay_bench.py --state quant.jsonl --reference ref.jsonl --match targets \
     --noise-floor states/floor.json
 ```
+
+`--repeat N` runs the selection `N` times per model into separate state files (`..._r1`, `..._r2`, ...; with
+`--state-file run.jsonl`: `run_r1.jsonl`, `run_r2.jsonl`, ...), warming up once per model. With `--seed S`, pass `i`
+sends `seed = S + i - 1` so passes differ while the set stays reproducible (sent as `seed`; servers that ignore it give
+unseeded sampling). To check whether the server honours `seed`, run the same
+`--seed S --repeat N --state-file run.jsonl` command again with another `--state-file` (e.g. `other.jsonl`) and compare
+matching passes with `--state run_r1.jsonl --compare-state other_r1.jsonl`; a server ignoring `seed` shows differences
+at temperature > 0.
+Passes after the first start with the server's cache warm from the previous pass, which is marked in the header
+(`cache_warm_start: true`) and noted in the report so the first request's `C%` and prefill are not read as cold
+figures. At the end, a repeat summary prints per-pass `P/W/F` and agreement shares plus pairwise agreement across
+passes on `step`, `tools`, `targets`, and `calls`, and when `--temperature 0` (`N >= 2`), prints
+`deterministic: yes (N/N identical calls)` or `deterministic: no (K/N; first difference at ...)`.
 
 `--noise-floor FILE` adds the share of the self-agreement floor next to each level (`step`, `tools`, `targets`, `calls`)
 in `vs reference` and Metrics, and inserts a `Same calls on stable turns %` row restricted to turns where every repeat
@@ -512,14 +539,16 @@ by 0.1.0 under `./states` are still found by `--state NAME` from that directory.
 
 By default, files are named:
 ```text
-states/<backend>-<version>[_<device>]_<model-slug>_<preset or suite>[_t<temp>][_e-<effort>][_<run note>]_<timestamp>.jsonl
+states/<backend>-<version>[_<device>]_<model-slug>_<preset or suite>
+      [_t<temp>][_e-<effort>][_think-on|off][_s<seed>][_<run note>]_<timestamp>[_r<pass>].jsonl
 ```
 Example:
 `states/splash-1.6.0-m1_MBP-M2Max-64GB_qwen3.8-27b_coding-large_t0.6_20261108-161443.jsonl`
 
 ### State file options
 
-- `--state-file FILE`: Specify an explicit output path instead of the automatic path.
+- `--state-file FILE`: Specify an explicit output path instead of the automatic path (`run_r1.jsonl`, `run_r2.jsonl`,
+  ... with `--repeat N`).
 - `--no-save-state`: Run without writing a state file.
 - `--run-note TEXT`: Attach a custom note (1–60 chars, e.g. `MTP`, `DFlash2`, or `spec-v2`). Recorded in the state header, displayed in tables, and included in the filename.
 - `--server-version VERSION`: Override detected server version string.

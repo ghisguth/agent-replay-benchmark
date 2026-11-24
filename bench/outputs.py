@@ -115,11 +115,22 @@ class TuiOutput:
     def header(self, infos, names, n_cases, mdcat):
         print(f"{Clr.BLD}{Clr.MAG}{R.headline(infos, n_cases)}{Clr.RST}")
 
+    def _info(self, target):
+        return self.infos.get(target["key"]) or self.infos.get(target.get("base_key"), {})
+
+    def _label(self, target):
+        return self.labels.get(target["key"]) or self.labels.get(target.get("base_key"), target["name"])
+
     def model_line(self, target):
-        i = self.infos.get(target["key"], {})
+        i = self._info(target)
+        h = target.get("header") or {}
         m_name = state.model_label(target["name"], target.get("model_info") or i.get("model_info"))
-        more = [x for x in (i.get("server") if self.multi else None, ("ctx %s" % F.ctx_k(i["ctx"])) if self.multi and i.get("ctx") else None,
-                            target["backend"]) if x]
+        rep_str = R.pass_label(target.get("repeat") or h.get("repeat"))
+        seed = (h.get("request") or i.get("request") or {}).get("seed")
+        seed_str = ("seed %d" % seed) if seed is not None else None
+        more = [x for x in (i.get("server") if self.multi else None,
+                            ("ctx %s" % F.ctx_k(i["ctx"])) if self.multi and i.get("ctx") else None,
+                            rep_str, seed_str, target["backend"]) if x]
         return f"{Clr.BLD}{Clr.BCYN}{m_name}{Clr.RST}" + (f" {Clr.DIM}· {' · '.join(more)}{Clr.RST}" if more else "")
 
     def target_start(self, target, has_stats, cases, base_run=None):
@@ -127,7 +138,7 @@ class TuiOutput:
         self.layout = R.CaseLayout(has_stats, self.multi, any(c.get("stream") for c in cases),
                                    base=self.use_baseline(base_run, cases))
         self.table = Table(self.layout.header, [], aligns=self.layout.aligns, dim_cols=self.layout.dim_cols)
-        label = self.labels.get(target["key"], target["name"])
+        label = self._label(target)
         self.widths = self.layout.widths([c["id"] for c in cases], [label], [R.stream_label(c) for c in cases],
                                          term=report.term_limit())
         print(f"\n{self.model_line(target)}")
@@ -137,7 +148,7 @@ class TuiOutput:
         print(self.table.tui_head(self.widths))
 
     def case_done(self, target, metrics, has_stats):
-        label = self.labels.get(target["key"], target["name"])
+        label = self._label(target)
         for row in R.case_rows(self.layout, [metrics], label, self.base_results()):
             print(self.table.tui_row(row, self.widths), flush=True)
 
@@ -195,7 +206,7 @@ class MarkdownOutput(TuiOutput):
         self.finished.append(metrics)
 
     def target_done(self, target, entry, comparison, has_stats, mdcat, interrupted=None):
-        label = self.labels.get(target["key"], target["name"])
+        label = self._label(target)
         rows = R.case_rows(self.layout, self.finished, label, self.base_results())
         rows += R.totals_rows(self.layout, self.finished, comparison)
         table = Table(self.layout.header, rows, aligns=self.layout.aligns, dim_cols=self.layout.dim_cols)

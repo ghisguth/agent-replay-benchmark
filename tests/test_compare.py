@@ -501,8 +501,11 @@ class QualityPerfTableTests(unittest.TestCase):
         self.assertIn("50% (19-81)", md)
         self.assertIn("83% (44-97)", md)
         # Summary lines stay one-line without intervals
-        self.assertIn("3 PASS · 3 WARN · 0 FAIL · 0 SKIP · same tools as recorded 50% · "
-                      "in line with reference models 5/6 (83%)", md)
+        self.assertIn(
+            "3 PASS \u00b7 3 WARN \u00b7 0 FAIL \u00b7 0 SKIP \u00b7 same tools as recorded 50% "
+            "\u00b7 in line with reference models 5/6 (83%)",
+            md,
+        )
         metrics_tbl = next(b for b in blocks if isinstance(b, report.Table) and b.header == ["Metric", "Value"])
         with mock.patch.object(report, "term_limit", return_value=24):
             narrow = metrics_tbl.tui()

@@ -511,8 +511,10 @@ BREAKDOWN_HEADER = [
 ]
 BREAKDOWN_ALIGNS = ["l", "l", "r", "r", "r", "r", "r", "r", "r", "r", "r", "r"]
 BREAKDOWN_SHRINK = (("Stream", 8),)
-BREAKDOWN_DROP = ("Δ", "ms/cycle", "Cycles/s", "Tok/cycle", "Ctx ok %", "Prefill tok/s p50", "Decode tok/s p50",
-                  "In line N/M (%)", "SKIP", "Same tools %")
+BREAKDOWN_DROP = (
+    "Δ", "ms/cycle", "Cycles/s", "Tok/cycle", "Ctx ok %",
+    "Prefill tok/s p50", "Decode tok/s p50", "In line N/M (%)", "SKIP", "Same tools %",
+)
 
 
 def speculation(r):
@@ -699,7 +701,9 @@ def run_info(mode, target, request=None, selection=None, summary=None, note=None
             "ctx": target.get("n_ctx") or h.get("n_ctx"), "request": request or h.get("request") or {},
             "selection": selection if selection is not None else h.get("selection"), "summary": summary,
             "note": note or h.get("note"), "preset": preset or h.get("preset"),
-            "model_info": model_info}
+            "model_info": model_info,
+            "repeat": target.get("repeat") or h.get("repeat"),
+            "cache_warm_start": bool(target.get("cache_warm_start") or h.get("cache_warm_start"))}
 
 
 def model_info_text(mi):
@@ -732,12 +736,23 @@ def selection_text(sel):
     return ", ".join(parts) or "full"
 
 
+def pass_label(repeat):
+    """Return 'pass i/N' for a repeat dict {'index': i, 'of': N}, or None."""
+    if isinstance(repeat, dict) and repeat.get("index"):
+        return "pass %d/%d" % (repeat["index"], repeat["of"])
+    return None
+
+
 def sampling_text(req):
     req = req or {}
     t, e = req.get("temperature"), req.get("reasoning_effort")
-    th = req.get("thinking")
-    return "temperature %s, reasoning effort %s%s" % ("server default" if t is None else t, "none sent" if e is None else e,
-                                                     "" if th is None else ", thinking %s" % th)
+    th, sd = req.get("thinking"), req.get("seed")
+    return "temperature %s, reasoning effort %s%s%s" % (
+        "server default" if t is None else t,
+        "none sent" if e is None else e,
+        "" if th is None else ", thinking %s" % th,
+        "" if sd is None else ", seed %s" % sd,
+    )
 
 
 def headline(infos, n_cases):
@@ -766,12 +781,19 @@ def run_blocks(infos, labels, n_cases):
         i = infos[0]
         mi = i.get("model_info")
         mi_str = model_info_text(mi) if mi else None
+        rep = i.get("repeat") if isinstance(i.get("repeat"), dict) else None
+        rep_text = pass_label(rep)
+        if rep_text and i.get("cache_warm_start"):
+            rep_text += " (warm cache start)"
+        elif not rep_text and rep and rep.get("of"):
+            rep_text = "%d passes" % rep["of"]
         rows = [("Server", i["server"]), ("Model", Cell((i.get("model_info") or {}).get("label") or i["model"], "code")),
                 ("Model info", mi_str),
                 ("Note", i.get("note")), ("Device", i.get("device")), ("Endpoint", i["backend"]),
                 ("Context", ("%s tokens (%s)" % (F.num(i["ctx"]), F.ctx_k(i["ctx"]))) if i["ctx"] else None),
                 ("Suite", "%s, %d requests" % (suite, n_cases)), ("Requests", i.get("summary")),
-                ("Selection", selection_text(i["selection"])), ("Sampling", sampling_text(i["request"]))]
+                ("Selection", selection_text(i["selection"])), ("Sampling", sampling_text(i["request"])),
+                ("Repeat", rep_text)]
         out.append(Table(["Field", "Value"], [(k, v) for k, v in rows if v], aligns=["l", "l"]))
     else:
         rows = [[Cell(lb, "code"), i["server"] or F.DASH, ("%s" % F.ctx_k(i["ctx"])) if i["ctx"] else F.DASH,

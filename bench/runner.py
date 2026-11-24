@@ -101,14 +101,14 @@ def _thinking_flag(thinking):
 
 
 def query_model(endpoint_url, model_name, tc, max_tokens=None, reasoning_effort=None, state=None, temperature=None,
-                prompt_progress=False, thinking=None):
+                prompt_progress=False, thinking=None, seed=None):
     """prompt_progress: ask the server for prefill progress on streaming requests: True adds return_progress to the
     body, "header" sends the Kapitsa opt-in header instead, "snapshot" (MTPLX) sends x-mtplx-request-id and polls the
     snapshot endpoint meanwhile."""
     if tc.get("fixture") is not None:
         # Replay case: the recorded request, built now and dropped when this call returns.
         payload = replay_cases.build_payload(tc, model_name, reasoning_effort=reasoning_effort, temperature=temperature,
-                                             thinking=_thinking_flag(thinking))
+                                             thinking=_thinking_flag(thinking), seed=seed)
         if max_tokens is not None:  # only the --warmup-first-test warmup caps a replay request
             payload["max_tokens"] = max_tokens
         return send_progress(endpoint_url, payload, tc, state, prompt_progress)
@@ -136,6 +136,9 @@ def query_model(endpoint_url, model_name, tc, max_tokens=None, reasoning_effort=
     # Sampling temperature: sent only when given (--temperature), else the server's default applies.
     if temperature is not None:
         payload["temperature"] = temperature
+
+    if seed is not None:
+        payload["seed"] = seed
 
     if "tools" in tc:
         payload["tools"] = tc["tools"]
@@ -218,11 +221,15 @@ def _resume_plan(path, mode, replay, targets, test_cases):
     return {"path": path, "loaded": loaded, "todo": todo}
 
 
-def _case_state_path(path, model, taken):
-    """The state file of one model of a run with several models and one --state-file: the given name with `_<model>`
-    before its extension (run.jsonl -> run_<model>.jsonl); `-2`, `-3` ... when two models share a slug."""
+def _case_state_path(path, model, taken, n_targets=1, repeat_index=None):
+    """Explicit `--state-file` path for one (model, repeat pass): appends `_<model>` when several models run,
+    `_r<pass>` when `--repeat >= 2`, and `-2`, `-3` ... on collisions."""
+    if n_targets == 1 and repeat_index is None:
+        return path
     stem, ext = os.path.splitext(path)
-    base = "%s_%s" % (stem, state_mod.slug(model))
+    base = "%s_%s" % (stem, state_mod.slug(model)) if n_targets > 1 else stem
+    if repeat_index is not None:
+        base = "%s_r%d" % (base, repeat_index)
     out, n = base + (ext or ".jsonl"), 1
     while out in taken:
         n += 1
@@ -244,7 +251,7 @@ def _grade(tc, metrics):
         metrics["server_paused_ms"] = round(paused)
 
 
-def _warm_up(ctx, tr):
+def _warm_up(ctx, t):
     """Warm the model up (weights loaded) with a small generic case, not the first real one, so that case does not come
     back as a spurious ~100% cache hit with no cold prefill speed; --warmup-first-test warms with the first case. Returns
     whether the server reports token counts, or None when the warmup failed (one warning line; the first real result
@@ -257,12 +264,11 @@ def _warm_up(ctx, tr):
         warmup_tc = get_warmup_case() or ctx.test_cases[0]
     if warmup_tc is None:
         return any(m.get("prompt_tokens") for m in ctx.resume["loaded"].values())
-    t = tr.target
     ctx.spinner.start(f"{Clr.YEL}⚡ WARMUP{Clr.RST} | {Clr.WHT}{t['backend']}{Clr.RST} :: {Clr.DIM}{t['name']}{Clr.RST}")
     try:
         res = post_with_fallback(t, lambda url: query_model(
             url, t["name"], warmup_tc, max_tokens=256, reasoning_effort=ctx.reasoning_effort,
-            temperature=ctx.temperature, thinking=ctx.thinking))
+            temperature=ctx.temperature, thinking=ctx.thinking, seed=ctx.seed))
     finally:
         ctx.spinner.stop()
     if res.get("error"):
@@ -274,10 +280,12 @@ def _warm_up(ctx, tr):
 def _open_state(ctx, tr):
     """The state writer of a target (None: nothing is saved, or a resumed file is already complete) and its path."""
     target = tr.target
+    pass_request = dict(ctx.request_settings, seed=tr.seed)
     hdr = state_mod.make_header(
-        ctx.mode, target, request=ctx.request_settings, fixture_path=ctx.replay["fixture"] if ctx.replay else None,
+        ctx.mode, target, request=pass_request, fixture_path=ctx.replay["fixture"] if ctx.replay else None,
         argv=ctx.cmdline, selection=ctx.selection, preset=ctx.preset, note=ctx.run_note,
         reference=ctx.reference.info() if ctx.reference else None,
+        repeat=target.get("repeat"), cache_warm_start=bool(target.get("cache_warm_start")),
         started_at=ctx.run_started.astimezone(timezone.utc).isoformat(timespec="seconds"))
     target["suite"] = ctx.mode
     target["header"] = hdr
@@ -290,17 +298,19 @@ def _open_state(ctx, tr):
     if not ctx.save_state:
         return None, None
     if ctx.state_file:
-        path = ctx.state_file if ctx.n_targets == 1 else _case_state_path(ctx.state_file, target["name"], ctx.state_paths)
+        path = _case_state_path(ctx.state_file, target["name"], ctx.state_paths,
+                                n_targets=ctx.n_targets, repeat_index=tr.pass_index)
     else:
         path = state_mod.default_path(ctx.states_dir, target.get("backend_info"), target["name"], ctx.mode,
-                                      when=ctx.run_started, request=ctx.request_settings, dev=target.get("device"),
-                                      preset=ctx.preset, note=ctx.run_note, model_info=target.get("model_info"))
+                                      when=ctx.run_started, request=pass_request, dev=target.get("device"),
+                                      preset=ctx.preset, note=ctx.run_note, model_info=target.get("model_info"),
+                                      repeat_index=tr.pass_index)
     writer = state_mod.StateWriter(path)
     writer.write(hdr)
     return writer, path
 
 
-def _send_case(ctx, target, tc, label, live, prog, hist):
+def _send_case(ctx, target, tc, label, live, prog, hist, seed=None):
     """Send one request (retrying transient failures) behind the live spinner; returns its metrics. `live`: the dict the
     spinner reads and query_model writes."""
     spinner, policy = ctx.spinner, ctx.progress_policy
@@ -319,7 +329,7 @@ def _send_case(ctx, target, tc, label, live, prog, hist):
                 lambda with_progress: post_with_fallback(target, lambda url: query_model(
                     url, target["name"], tc, reasoning_effort=ctx.reasoning_effort,
                     temperature=ctx.temperature, state=live, prompt_progress=with_progress,
-                    thinking=ctx.thinking)),
+                    thinking=ctx.thinking, seed=seed)),
                 policy, target, spinner, start_spinner),
             target["url"], spinner, start_spinner)
     finally:
@@ -327,12 +337,12 @@ def _send_case(ctx, target, tc, label, live, prog, hist):
 
 
 def _run_target(ctx, tr):
-    """Run every case on one model: warmup, state file, the live table row by row, then its tables and end record."""
+    """Run every case on one model: state file, the live table row by row, then its tables and end record."""
     target, out = tr.target, ctx.out
     key = target["key"]
     results = ctx.raw_results[key] = {}
     ctx.targets.append(target)
-    warm = _warm_up(ctx, tr)
+    warm = tr.warm
     loaded = ctx.resume["loaded"] if ctx.resume else {}
     if warm is None and loaded:  # a resumed run: its loaded results say
         warm = any(m.get("prompt_tokens") for m in loaded.values())
@@ -340,6 +350,7 @@ def _run_target(ctx, tr):
     deferred = warm is None and out.layout_needs_stats  # the columns wait for the first real result
     tr.writer, tr.path = _open_state(ctx, tr)
     tr.target["state_writer"] = tr.writer
+    tr.target["state_path"] = tr.path
     tr.target["noise_floor"] = ctx.noise_floor
     if tr.path and tr.path not in ctx.state_paths:
         ctx.state_paths.append(tr.path)
@@ -393,7 +404,8 @@ def _run_target(ctx, tr):
         else:
             live = live_state(tc, hist, ctx.progress_policy, target)
             prog["done"] = len(results)
-            metrics = _send_case(ctx, target, tc, f"[{idx:02d}/{total:02d}] {tc['id']}...", live, prog, hist)
+            metrics = _send_case(ctx, target, tc, f"[{idx:02d}/{total:02d}] {tc['id']}...", live, prog, hist,
+                                 seed=tr.seed)
             metrics["id"] = tc["id"]
             metrics.update(_replay_fields(tc))
             _grade(tc, metrics)
@@ -463,6 +475,7 @@ def run_benchmark(mode, target_test_ids=None,
                   state_file=None, save_state=True, states_dir=None, cmdline=None,
                   compare_state_path=None, load_state_path=None,
                   warmup_first_test=False, reasoning_effort=None, temperature=None, thinking=None,
+                  seed=None, repeat=1,
                   mdcat=True, replay=None, report_format="tui", prompt_progress=True, resume=None,
                   preset=None, run_note=None, server_version=None, reference_path=None, match="step",
                   noise_floor_path=None):
@@ -517,12 +530,16 @@ def run_benchmark(mode, target_test_ids=None,
     for t in targets:
         t["backend_info"] = backend.apply_version_override(t.get("backend_info"), server_version)
 
-    request_settings = {"temperature": temperature, "reasoning_effort": reasoning_effort, "thinking": thinking}
+    request_settings = {"temperature": temperature, "reasoning_effort": reasoning_effort,
+                        "thinking": thinking, "seed": seed}
     selection = None
     if replay is not None:
         selection = {"max_context": replay.get("max_context"), "no_subagents": replay.get("no_subagents", False),
                      "turns": list(replay["turns"]) if replay.get("turns") else None}
     infos = [R.run_info(mode, t, request_settings, selection, selection_summary, run_note, preset) for t in targets]
+    if repeat > 1:
+        for info in infos:
+            info["repeat"] = {"of": repeat}
     out.begin(infos, targets, len(test_cases), mdcat)
     out.live_run = True
 
@@ -532,8 +549,9 @@ def run_benchmark(mode, target_test_ids=None,
         reference=reference, noise_floor=floor, infos={t["key"]: i for t, i in zip(targets, infos)},
         replay=replay, preset=preset, run_note=run_note,
         selection=selection, request_settings=request_settings, cmdline=cmdline, run_started=datetime.now(),
-        save_state=save_state, state_file=state_file, states_dir=states_dir or paths.default_states_dir(), reasoning_effort=reasoning_effort, thinking=thinking,
-        temperature=temperature, warmup_first_test=warmup_first_test, mdcat=mdcat,
+        save_state=save_state, state_file=state_file, states_dir=states_dir or paths.default_states_dir(),
+        reasoning_effort=reasoning_effort, thinking=thinking, temperature=temperature, seed=seed, repeat=repeat,
+        warmup_first_test=warmup_first_test, mdcat=mdcat,
         targets=[], raw_results={}, state_paths=[], base_runs={}, n_targets=len(targets))
 
     interrupted = None  # why the run stopped early: "Ctrl+C" or "error: ..."
@@ -542,9 +560,33 @@ def run_benchmark(mode, target_test_ids=None,
     with _interrupt_guard():
         try:
             for target in targets:
-                tr = SimpleNamespace(target=target, writer=None, path=None, base_run=None, has_stats=False, started=False)
-                _run_target(ctx, tr)
-                tr = None
+                warm = _warm_up(ctx, target)
+                for pass_idx in range(1, repeat + 1):
+                    if repeat > 1:
+                        pass_target = dict(
+                            target,
+                            key="%s#r%d" % (target["key"], pass_idx),
+                            base_key=target["key"],
+                            repeat={"index": pass_idx, "of": repeat},
+                            cache_warm_start=pass_idx > 1,
+                        )
+                        ctx.infos[pass_target["key"]] = dict(
+                            ctx.infos[target["key"]],
+                            repeat=pass_target["repeat"],
+                            cache_warm_start=pass_target["cache_warm_start"],
+                        )
+                    else:
+                        pass_target = target
+                    pass_seed = (seed + pass_idx - 1) if seed is not None else None
+                    tr = SimpleNamespace(
+                        target=pass_target, writer=None, path=None, base_run=None, has_stats=False, started=False,
+                        warm=warm, pass_index=pass_idx if repeat > 1 else None, seed=pass_seed,
+                    )
+                    _run_target(ctx, tr)
+                    target["url"] = pass_target["url"]
+                    if warm is None and tr.has_stats:
+                        warm = True
+                    tr = None
         except KeyboardInterrupt:
             interrupted, exit_code = "Ctrl+C", 130
         except Exception as e:

@@ -27,8 +27,8 @@ CALIBRATED_CHECKS = frozenset(("edit_no_match", "edit_unseen_file", "edit_noop")
 
 # Internal URI schemes (turn 10 skill://, turn 39 proc://, turn 338 history://) and URLs are not filesystem paths.
 _URI_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
-# Inline selectors on read paths: :N (turn 187), :N-M (turn 10), :10-30,840-960 (ref R010), :raw / :N-M:raw
-# (refs R080, R211).
+# Inline selectors on read paths: :N (turn 187), :N-M (turn 10), :10-30,840-960 (ref R010),
+# and :raw / :N-M:raw (refs R080, R211).
 _SELECTOR_RE = re.compile(r"(?::\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)?(?::raw)?$")
 # Working directory in omp's <system-reminder> (turns 208, 331).
 _CWD_RE = re.compile(r"current working directory:\s*'([^']+)'")
@@ -41,8 +41,8 @@ _READ_ELIDED_RE = re.compile(r"\n?\[\u2026\d+ln elided;[^\]]*\]\s*$")
 # edit result line-number prefix `<line>:` (turn 58).
 _EDIT_LINE_RE = re.compile(r"^\d+:(.*)$")
 
-# grep result markdown headings (`# dir/`, `## File.cs`, turns 41, 382) and match/context prefixes (` N|`, `*N|`,
-# turns 408, 410).
+# grep result markdown headings (`# dir/`, `## File.cs`, turns 41, 382)
+# and match/context prefixes (` N|`, `*N|`, turns 408, 410).
 _GREP_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _GREP_LINE_RE = re.compile(r"^\s*\*?\d+\|(.*)$")
 
@@ -58,8 +58,8 @@ _LS_SEP_OUT_RE = re.compile(r"(?m)^={3,}\s*$")
 _LS_HEADER_RE = re.compile(r"^([A-Za-z0-9_./-]+):$")
 _LS_ENTRY_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
-# Path extraction from prose/tool output and `git diff --stat` ellipsis paths (`.../Services/Foo.cs`, turns 210, 212,
-# 215).
+# Path extraction from prose/tool output and `git diff --stat` ellipsis paths
+# (`.../Services/Foo.cs`, turns 210, 212, 215).
 _ELLIPSIS_PATH_RE = re.compile(r"\.\.\./([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)")
 _PATH_TOKEN_RE = re.compile(r"(?:(?:\.\.?/|/|[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+/?)")
 # Top-level files (`LetUsCook.slnx` turn 8, `.editorconfig` turn 40).

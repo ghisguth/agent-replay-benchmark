@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -13,13 +14,20 @@ import isolation  # noqa: F401 imported for its side effect (test isolation)
 
 from bench import compare, report
 from bench import results as R
+from bench.baseline import Comparison
 from bench.cases import context_checks, grading, replay
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 FIXTURE_PATH = os.path.join(ROOT, "fixtures", "conv-3.json.gz")
 TOOLS = [
-    {"type": "function", "function": {"name": n, "description": n,
-                                      "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}}
+    {
+        "type": "function",
+        "function": {
+            "name": n,
+            "description": n,
+            "parameters": {"type": "object", "properties": {"path": {"type": "string"}}},
+        },
+    }
     for n in ("read", "write", "edit", "grep", "bash")
 ]
 
@@ -90,8 +98,8 @@ class SyntheticContextCheckTests(unittest.TestCase):
 
     def test_edit_no_match_warns(self):
         case, _ = _make_fixture_case(self._history_with_file(), [_call("edit", {"path": "src/App.cs"})])
-        v, r, m = _grade(case, [_call("edit", {"path": "src/App.cs", "old_string": "not present anywhere",
-                                               "new_string": "x"})])
+        call = _call("edit", {"path": "src/App.cs", "old_string": "not present anywhere", "new_string": "x"})
+        v, r, m = _grade(case, [call])
         self.assertEqual(v, "WARN")
         self.assertTrue(r.startswith("edit old_string not found in seen text: "), r)
         self.assertIn("edit_no_match", [n["code"] for n in m["notes"]])
@@ -132,8 +140,9 @@ class SyntheticContextCheckTests(unittest.TestCase):
 
     def test_fuzzy_match_counts_info_and_passes(self):
         long_block = "\n".join(f"    public int Field{i} {{ get; set; }} = {i};" for i in range(10))
-        case, _ = _make_fixture_case(self._history_with_file(content=long_block),
-                                     [_call("edit", {"path": "src/App.cs"})])
+        case, _ = _make_fixture_case(
+            self._history_with_file(content=long_block), [_call("edit", {"path": "src/App.cs"})]
+        )
         # One character difference across ~400 chars (> 99% similar)
         near = long_block.replace("Field5", "FieldX")
         v, r, m = _grade(case, [_call("edit", {"path": "src/App.cs", "old_string": near, "new_string": "updated"})])
@@ -178,8 +187,10 @@ class SyntheticContextCheckTests(unittest.TestCase):
 class RenderingUndoAndPathTests(unittest.TestCase):
     def test_undo_read_markers(self):
         # Turn 10: [Skill file: ...] + [Showing lines ...]; Turn 210: [... elided ...]
-        raw = ("[Skill file: /repo/.claude/skills/s/SKILL.md]\nalpha\nbeta\n"
-               "[Showing lines 1-2 of 10. Use :3 to continue]")
+        raw = (
+            "[Skill file: /repo/.claude/skills/s/SKILL.md]\nalpha\nbeta\n"
+            "[Showing lines 1-2 of 10. Use :3 to continue]"
+        )
         self.assertEqual(context_checks.undo_read_rendering(raw), "alpha\nbeta")
         elided = "line1\nline2\n[\u2026275ln elided; re-read needed ranges with Foo.cs:1-50]"
         self.assertEqual(context_checks.undo_read_rendering(elided), "line1\nline2")
@@ -228,8 +239,8 @@ class RenderingUndoAndPathTests(unittest.TestCase):
         self.assertTrue(idx.path_is_known("out/flag.txt"))
         self.assertTrue(idx.path_is_known("out/log.txt"))
         cnts, _ = idx.check_calls([
-            ("edit", {"path": "src/Runner.cs", "old_string": "\tprivate static int TierRank()\n\t{\n\t\treturn 1;",
-                      "new_string": "x"})
+            ("edit", {"path": "src/Runner.cs",
+                      "old_string": "\tprivate static int TierRank()\n\t{\n\t\treturn 1;", "new_string": "x"})
         ])
         self.assertEqual(cnts["edit_ok"], 1)
 
@@ -301,16 +312,18 @@ class RenderingUndoAndPathTests(unittest.TestCase):
     def test_known_filename_in_another_known_folder_still_fires(self):
         # Review item 1: Lexicon/FdcNormalizer.cs + Matching/FdcMatcher.cs must NOT accept Matching/FdcNormalizer.cs
         msgs = [
-            {"role": "user", "content": "Files: src/LetUsCook.Fdc/Lexicon/FdcNormalizer.cs "
-                                        "and src/LetUsCook.Fdc/Matching/FdcMatcher.cs"},
+            {"role": "user",
+             "content": "Files: src/LetUsCook.Fdc/Lexicon/FdcNormalizer.cs and "
+                        "src/LetUsCook.Fdc/Matching/FdcMatcher.cs"},
         ]
         idx = context_checks.ContextIndex()
         for i, m in enumerate(msgs):
             idx.add_message(i, m)
         self.assertTrue(idx.path_is_known("src/LetUsCook.Fdc/Lexicon/FdcNormalizer.cs"))
         self.assertTrue(idx.path_is_known("src/LetUsCook.Fdc/Matching/FdcMatcher.cs"))
-        cnts, findings = idx.check_calls([("grep", {"path": "src/LetUsCook.Fdc/Matching/FdcNormalizer.cs",
-                                                    "pattern": "x"})])
+        cnts, findings = idx.check_calls(
+            [("grep", {"path": "src/LetUsCook.Fdc/Matching/FdcNormalizer.cs", "pattern": "x"})]
+        )
         self.assertEqual(cnts["path_unknown"], 1)
         self.assertEqual([c for c, _ in findings], ["path_unknown"])
 
@@ -345,12 +358,14 @@ class CompactionTests(unittest.TestCase):
         fx = {"turns": [e0, e1], "messages": msgs, "checks": {}}
         case = replay.make_case(fx, 2, e1)
         # Valid edit to epoch 0 file succeeds post-compaction
-        v1, r1, _ = _grade(case, [_call("edit", {"path": "src/Old.cs", "old_string": "int X = 1;",
-                                                 "new_string": "int X = 2;"})])
+        v1, r1, _ = _grade(
+            case, [_call("edit", {"path": "src/Old.cs", "old_string": "int X = 1;", "new_string": "int X = 2;"})]
+        )
         self.assertEqual(v1, "PASS", r1)
         # Hallucinated edit to epoch 0 file warns post-compaction
-        v2, _, m2 = _grade(case, [_call("edit", {"path": "src/Old.cs", "old_string": "int Y = 99;",
-                                                 "new_string": "int Y = 0;"})])
+        v2, _, m2 = _grade(
+            case, [_call("edit", {"path": "src/Old.cs", "old_string": "int Y = 99;", "new_string": "int Y = 0;"})]
+        )
         self.assertEqual(v2, "WARN")
         self.assertIn("edit_no_match", [n["code"] for n in m2["notes"]])
 
@@ -362,8 +377,9 @@ class CompactionTests(unittest.TestCase):
         }
         fx = {"turns": [e1], "messages": msgs, "checks": {}}
         case = replay.make_case(fx, 1, e1)
-        v, r, m = _grade(case, [_call("edit", {"path": "src/MissingFromSlice.cs", "old_string": "a",
-                                               "new_string": "b"})])
+        v, r, m = _grade(
+            case, [_call("edit", {"path": "src/MissingFromSlice.cs", "old_string": "a", "new_string": "b"})]
+        )
         self.assertEqual(v, "PASS", r)
         self.assertEqual(m["context"]["edit_unseen_file"], 0)
         self.assertEqual(m["context"]["path_unknown"], 0)
@@ -385,15 +401,83 @@ class ReportingContextTests(unittest.TestCase):
         )
         md = report.blocks_markdown(compare.run_blocks(e))
         self.assertIn("Edits that match seen text %", md)
-        self.assertIn("2/3 (67%)", md)
+        self.assertIn("67% (21-94) \u00b7 2/3", md)
         self.assertIn("Paths known %", md)
-        self.assertIn("3/4 (75%)", md)
-        self.assertIn("recorded: 97% (140/145)", md)
+        self.assertIn("75% (30-95) \u00b7 3/4", md)
+        self.assertIn("recorded: 97% (140/145); paths known \u2014 recorded: 100% (215/215).", md)
 
         bd = R.breakdown_table(res)
         self.assertIn("Ctx ok %", bd.header)
         narrow = bd.fitted(bd.widths(), limit=80)
         self.assertIsNone(narrow[bd.header.index("Ctx ok %")])
+
+    def test_context_rows_compare_state_format_note_and_narrow_drop(self):
+        base_res = [
+            {"id": "R001", "stream": "main", "prompt_tokens": 1000, "total_ms": 1000, "ttft_ms": 100, "tokens": 50,
+             "eval_result": "PASS", "matches_recorded": True, "in_line": True,
+             "context": {"checked": 2, "edits": 2, "edit_ok": 2, "paths": 2, "path_ok": 2}},
+            {"id": "R002", "stream": "main", "prompt_tokens": 1000, "total_ms": 1000, "ttft_ms": 100, "tokens": 50,
+             "eval_result": "PASS", "matches_recorded": True, "in_line": True,
+             "context": {"checked": 1, "edits": 1, "edit_ok": 1, "paths": 1, "path_ok": 1}},
+        ]
+        this_res = [
+            {"id": "R001", "stream": "main", "prompt_tokens": 1000, "total_ms": 1000, "ttft_ms": 100, "tokens": 50,
+             "eval_result": "PASS", "matches_recorded": True, "in_line": True,
+             "context": {"checked": 2, "edits": 2, "edit_ok": 1, "paths": 2, "path_ok": 2}},
+            {"id": "R002", "stream": "main", "prompt_tokens": 1000, "total_ms": 1000, "ttft_ms": 100, "tokens": 50,
+             "eval_result": "PASS", "matches_recorded": True, "in_line": True,
+             "context": {"checked": 1, "edits": 1, "edit_ok": 1, "paths": 1, "path_ok": 0}},
+        ]
+        rec = {"edits": 145, "edit_ok": 140, "paths": 215, "path_ok": 215}
+        base_e = compare.entry("h:1", "base", base_res)
+        this_e = compare.entry("h:1", "cand", this_res, recorded_context=rec)
+        blocks = compare.run_blocks(this_e, Comparison(this_e, base_e))
+        md = report.blocks_markdown(blocks)
+        self.assertIn("100% (44-100) \u00b7 3/3", md)
+        self.assertIn("67% (21-94) \u00b7 2/3", md)
+        self.assertIn("-33.3 pt", md)
+        self.assertNotIn("-33.3 pt\\*", md)
+        self.assertIn("context rows count calls, not requests: no paired test", md)
+
+        metrics_tbl = next(b for b in blocks if isinstance(b, report.Table) and b.header[0] == "Metric")
+        with mock.patch.object(report, "term_limit", return_value=72):
+            narrow = metrics_tbl.tui()
+        self.assertIn("100%", narrow)
+        self.assertIn("67%", narrow)
+        self.assertNotIn("\u00b7 3/3", narrow)
+        self.assertNotIn("(21-94)", narrow)
+
+        # Comparison without context rows omits the context note.
+        no_ctx_res = [
+            {"id": "R001", "stream": "main", "prompt_tokens": 1000, "total_ms": 1000, "ttft_ms": 100, "tokens": 50,
+             "eval_result": "PASS", "matches_recorded": True, "in_line": True},
+        ]
+        no_ctx_base = compare.entry("h:1", "base", no_ctx_res)
+        no_ctx_this = compare.entry("h:1", "cand", no_ctx_res)
+        no_ctx_md = report.blocks_markdown(compare.run_blocks(no_ctx_this, Comparison(no_ctx_this, no_ctx_base)))
+        self.assertNotIn("context rows count calls, not requests: no paired test", no_ctx_md)
+
+    def test_recorded_context_note_only_shows_displayed_rows(self):
+        rec = {"edits": 145, "edit_ok": 140, "paths": 215, "path_ok": 215}
+        paths_only = [
+            {"id": "R001", "stream": "main", "prompt_tokens": 1000, "total_ms": 1000, "ttft_ms": 100, "tokens": 50,
+             "eval_result": "PASS", "matches_recorded": True, "in_line": True,
+             "context": {"checked": 1, "edits": 0, "edit_ok": 0, "paths": 2, "path_ok": 2}},
+        ]
+        e_paths = compare.entry("h:1", "m", paths_only, recorded_context=rec)
+        md_paths = report.blocks_markdown(compare.run_blocks(e_paths))
+        self.assertIn("100% (34-100) \u00b7 2/2", md_paths)
+        self.assertIn("Paths known \u2014 recorded: 100% (215/215).", md_paths)
+        self.assertNotIn("Edits that match seen text", md_paths)
+
+        no_ctx = [
+            {"id": "R001", "stream": "main", "prompt_tokens": 1000, "total_ms": 1000, "ttft_ms": 100, "tokens": 50,
+             "eval_result": "PASS", "matches_recorded": True, "in_line": True},
+        ]
+        e_none = compare.entry("h:1", "m", no_ctx, recorded_context=rec)
+        md_none = report.blocks_markdown(compare.run_blocks(e_none))
+        self.assertNotIn("recorded:", md_none)
+        self.assertIsNone(compare.recorded_context_note(rec, shown_rows=[]))
 
     def test_attach_recorded_only_when_checked(self):
         fx = replay.load_fixture(FIXTURE_PATH)

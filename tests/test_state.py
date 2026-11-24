@@ -186,7 +186,7 @@ class Format(unittest.TestCase):
         self.assertEqual((h["type"], h["schema"], h["suite"], h["model"], h["n_ctx"]), ("run", 1, "smoke", "m", 4096))
         self.assertEqual(h["endpoint"], "http://h:1/v1")
         self.assertEqual(h["server"]["version"], "1a2b3c4d")
-        self.assertEqual(h["request"], {"temperature": 0.0, "reasoning_effort": None, "thinking": None})
+        self.assertEqual(h["request"], {"temperature": 0.0, "reasoning_effort": None, "thinking": None, "seed": None})
         self.assertEqual(h["argv"], ["--suite", "smoke"])
         self.assertRegex(h["started_at"], r"^\d{4}-\d\d-\d\dT")
         self.assertIsNone(h["fixture"])
@@ -314,7 +314,7 @@ class EndToEnd(unittest.TestCase):
         h, results, end = recs[0], recs[1:-1], recs[-1]
         self.assertEqual((h["type"], h["suite"], h["model"], h["endpoint"]), ("run", "coding", "m", srv.url))
         self.assertEqual(h["server"]["kind"], "splash")
-        self.assertEqual(h["request"], {"temperature": 0.5, "reasoning_effort": None, "thinking": None})
+        self.assertEqual(h["request"], {"temperature": 0.5, "reasoning_effort": None, "thinking": None, "seed": None})
         self.assertEqual(h["fixture"]["file"], "fx.json.gz")
         self.assertRegex(h["fixture"]["sha256"], r"^[0-9a-f]{64}$")
         self.assertEqual(h["selection"]["turns"], None)
@@ -563,8 +563,8 @@ class RegradeWarningTests(unittest.TestCase):
              "fail_reason": "schema: bash unknown key 'x' (omp drops it); "
                             "off pattern: look (reference models: change)"},
             {"type": "result", "id": "R002_S1_t000", "eval_result": "SKIP", "fail_reason": "prompt too big"},
-            {"type": "result", "id": "R003_S1_t001", "eval_result": "FAIL", "error": "timeout",
-             "fail_reason": "timeout"},
+            {"type": "result", "id": "R003_S1_t001", "eval_result": "FAIL",
+             "error": "timeout", "fail_reason": "timeout"},
         ])
         with contextlib.redirect_stderr(io.StringIO()):
             blocks = state.read_blocks(p)
@@ -621,8 +621,10 @@ class RegradeWarningTests(unittest.TestCase):
     def test_the_status_is_reported_even_when_there_is_nothing_to_regrade(self):
         """regrade never calls a not-found fixture 'ok'; only read_blocks stays quiet about a block it could not
         have regraded anyway (all SKIP or errors)."""
-        # fx.json.gz has another sha
-        header = {"suite": "coding", "fixture": {"file": "fx.json.gz", "sha256": "0" * 64}}
+        header = {
+            "suite": "coding",
+            "fixture": {"file": "fx.json.gz", "sha256": "0" * 64},  # fx.json.gz has another sha
+        }
         # a state file in the folder that holds fx.json.gz
         state_path = os.path.join(self.build, "s.jsonl")
         self.assertEqual(state.regrade({"header": header, "results": {self.cid: {"eval_result": "SKIP"}}},

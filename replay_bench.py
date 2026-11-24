@@ -13,7 +13,7 @@ import textwrap
 
 from bench import auth, device, paths, reference, report, state
 from bench.cases import replay as replay_cases
-from bench.cli_args import parse_max_context, parse_run_note, parse_server_version, parse_turns_range
+from bench.cli_args import parse_max_context, parse_repeat, parse_run_note, parse_server_version, parse_turns_range
 from bench.colors import Clr
 from bench.discovery import describe_targets, discover_and_report
 from bench.endpoints import DEFAULT_ENDPOINT, parse_endpoint, resolve_endpoints
@@ -270,6 +270,13 @@ def build_parser():
                    help="reasoning_effort to send (e.g. low, medium, high)\ndefault: no field sent")
     g.add_argument("--thinking", choices=["on", "off"], default=None,
                    help="on/off sets chat_template_kwargs.enable_thinking (llama.cpp, vLLM, SGLang, Splash)\ndefault: as recorded")
+    g.add_argument("--seed", type=int, default=None, metavar="N",
+                   help="Sampling seed sent as `seed` (servers that ignore it give unseeded sampling)\n"
+                        "with --repeat N, pass i sends seed S + i - 1\ndefault: no field sent")
+    g.add_argument("--repeat", type=parse_repeat, default=None, metavar="N",
+                   help="Run the selection N times per model into separate state files (_r1, _r2, ...);\n"
+                        "warms up once per model and summarizes pass agreement (and determinism at\n"
+                        "temperature 0)\nnot with: --resume, --state, --dry-run\ndefault: 1")
 
     g = parser.add_argument_group("State files & resume")
     g.add_argument("--state-file", metavar="FILE", dest="state_file",
@@ -371,6 +378,10 @@ def _main(argv=None):
         parser.error("--state and --state-file are mutually exclusive.")
     if args.state_file and args.no_save_state:
         parser.error("--state-file and --no-save-state are mutually exclusive.")
+    if args.repeat and args.load_state:
+        parser.error("--repeat cannot be combined with --state")
+    if args.repeat and args.dry_run:
+        parser.error("--repeat cannot be combined with --dry-run")
 
     # No suite, preset or fixture: the default preset (the smoke suite for --test, --state, --list, which need no replay).
     preset, suite_key, max_context, no_subagents, turns = resolve_selection(
@@ -448,6 +459,8 @@ def _main(argv=None):
         reasoning_effort=args.reasoning_effort,
         thinking=args.thinking,
         temperature=temperature,
+        seed=args.seed,
+        repeat=args.repeat or 1,
         replay=replay,
         preset=preset,
         report_format=args.report_format,

@@ -422,8 +422,9 @@ class BuildChecks(unittest.TestCase):
                             "notes": [grading.make_note("off_pattern", "off pattern: change")]}))
         self.assertTrue(b({"eval_result": "WARN",
                            "notes": [grading.make_note("stopped", "stopped: text where the agent continued")]}))
-        self.assertTrue(b({"eval_result": "WARN",
-                           "fail_reason": "stopped: text where the agent continued (recorded bash)"}))
+        self.assertTrue(
+            b({"eval_result": "WARN", "fail_reason": "stopped: text where the agent continued (recorded bash)"})
+        )
         self.assertTrue(b({"eval_result": "WARN",
                            "notes": [grading.make_note("reported_early", "reported early (recorded bash)")]}))
         self.assertTrue(b({"eval_result": "WARN",
@@ -664,8 +665,8 @@ class NoteCodes(unittest.TestCase):
             fb = grading.notes_from_reason(v, r)
             self.assertEqual(fb, m["notes"], expected_code)
 
-        # Every emitted replay code in CODES was covered; path_unknown is count-only (no note) with fallback
-        # support; PASS carries no notes
+        # Every emitted replay code in CODES was covered; path_unknown is count-only (no note) with fallback support
+        # PASS carries no notes
         replay_codes = {k for k in grading.CODES if k not in ("ref_diff", "validator", "path_unknown")}
         self.assertEqual(seen, replay_codes)
         self.assertIn("path_unknown", grading.CODES)

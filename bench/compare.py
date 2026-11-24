@@ -22,7 +22,8 @@ from .state import decoded_model, model_label, with_note
 
 
 def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=None, path=None, note=None, server=None,
-          preset=None, model_info=None, recorded_context=None, noise_floor=None):
+          preset=None, model_info=None, recorded_context=None, noise_floor=None, repeat=None,
+          cache_warm_start=False):
     """One comparison row from a target's raw results dict ({case id: metrics}) or list of results; `note` is the run note,
     `server` the server's label (`Splash 1.6.0-m1`). The label is the model and its note; run_labels() makes labels of runs
     of one model differ by what differs."""
@@ -31,16 +32,18 @@ def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=N
     else:
         res_dict = {k: v for k, v in (results or {}).items() if isinstance(v, dict)}
     m_lbl = model_label(name, model_info)
+    rep_lbl = R.pass_label(repeat)
     return {"label": label or with_note(m_lbl, note), "note": note, "backend": backend_label, "name": name,
             "server": server, "preset": preset, "model_info": model_info,
             "results": res_dict,
             "suite": suite, "fixture_sha256": fixture_sha256, "path": path,
-            "recorded_context": recorded_context, "noise_floor": noise_floor}
+            "recorded_context": recorded_context, "noise_floor": noise_floor,
+            "repeat": repeat, "repeat_label": rep_lbl, "cache_warm_start": bool(cache_warm_start)}
 
 
 def run_labels(entries):
     """Set each entry's label: the model and its run note; where several runs have the same model name, also what tells
-    them apart (server and version, preset, note), and the host (`host:port`) only when nothing else differs."""
+    them apart (server and version, preset, note, pass), and the host (`host:port`) only when nothing else differs."""
     groups = {}
     for e in entries:
         base_name = model_label(e["name"], e.get("model_info"))
@@ -48,7 +51,8 @@ def run_labels(entries):
     for name, group in groups.items():
         if len(group) == 1:
             continue
-        fields = [k for k in ("server", "preset", "note", "backend") if len({e.get(k) for e in group}) > 1]
+        fields = [k for k in ("server", "preset", "note", "repeat_label", "backend")
+                  if len({e.get(k) for e in group}) > 1]
         if "backend" in fields and len(fields) > 1:
             fields.remove("backend")  # the host only when it is the only difference
         seen = {}
@@ -67,7 +71,8 @@ def _entry_of_header(backend_label, name, results, h, **kw):
     sha = (h.get("fixture") or {}).get("sha256") if isinstance(h.get("fixture"), dict) else None
     return entry(backend_label, name, results, suite=h.get("suite"), fixture_sha256=sha, note=h.get("note"),
                  preset=h.get("preset"), server=backend.label(h["server"]) if h.get("server") else None,
-                 model_info=h.get("model_info"), **kw)
+                 model_info=h.get("model_info"), repeat=h.get("repeat"),
+                 cache_warm_start=bool(h.get("cache_warm_start")), **kw)
 
 
 def entries_from_run(ordered_targets, raw_results):
@@ -252,19 +257,19 @@ def _extra_rows(s):
     return [(label, F.num(n)) for label, n in (("Skipped", s["skip"]), ("Telemetry drops", drops)) if n]
 
 
-def _share_cell(k, n, floor_pct=None):
-    """Percentage with 95% Wilson interval as a droppable dim tail (`50% (37-63)`), or dash when n == 0."""
+def _share_cell(k, n, floor_pct=None, show_count=False):
+    """Percentage with 95% Wilson interval (and optional `k/n`) in a droppable dim tail, or dash when n == 0."""
     if not n:
         return F.DASH
     pct_val = 100.0 * k / n
     ci = S.wilson(k, n)
-    if ci is None:
-        return F.pct(pct_val)
-    tail = " (%d-%d)" % (round(ci[0]), round(ci[1]))
+    tail = " (%d-%d)" % (round(ci[0]), round(ci[1])) if ci is not None else ""
     share = noise.floor_share_text(pct_val, floor_pct, short=True)
     if share:
         tail += " \u00b7 " + share
-    return Cell(F.pct(pct_val), tail=tail)
+    if show_count:
+        tail += " \u00b7 %d/%d" % (k, n)
+    return Cell(F.pct(pct_val), tail=tail) if tail else F.pct(pct_val)
 
 
 def _mcnemar_delta_cell(t_pct, b_pct, b_disc, c_disc):
@@ -352,8 +357,8 @@ def _col_no_tail(rows, col_i, header_text):
 
 
 def client_table(s, b, name, base_name, shares=None, this_results=None, base_results=None):
-    """Per-run vertical metrics view, against the baseline's numbers when there is one. `shares`: verdict, share and
-    --reference rows `[(label, baseline cell, this cell, change)]` inserted under Requests (with a baseline,
+    """Per-run vertical metrics view, against the baseline's numbers when there is one. `shares`: verdict, share,
+    and --reference rows `[(label, baseline cell, this cell, change)]` inserted under Requests (with a baseline,
     columns 1-3; single run, column 2)."""
     extra = _extra_rows(s)
     if b:
@@ -377,12 +382,18 @@ def client_table(s, b, name, base_name, shares=None, this_results=None, base_res
                   ("Metric", 10))
         n_common = (sum(1 for _ in S.common_pairs(this_results, base_results))
                     if this_results is not None and base_results is not None else s["requests"])
+        ctx_tail = ("; context rows count calls, not requests: no paired test"
+                    if any(label in _CONTEXT_LABELS for label, *_ in (shares or ())) else "")
         excl_tail = ("; left out of paired \u0394 (missing or mixed native/estimate): "
                      + ", ".join(excluded_notes)) if excluded_notes else ""
-        sig_tui = ("\u0394 in color (*): significant at 95%% (paired by request, %d common requests); "
-                   "dim: within noise%s" % (n_common, excl_tail))
-        sig_md = ("*\u0394 marked \\*: significant at 95%% (paired by request, %d common requests); "
-                  "unmarked: within noise%s*" % (n_common, excl_tail.replace("*", "\\*")))
+        sig_tui = (
+            "\u0394 in color (*): significant at 95%% (paired by request, %d common requests); "
+            "dim: within noise%s%s" % (n_common, ctx_tail, excl_tail)
+        )
+        sig_md = (
+            "*\u0394 marked \\*: significant at 95%% (paired by request, %d common requests); "
+            "unmarked: within noise%s%s*" % (n_common, ctx_tail, excl_tail.replace("*", "\\*"))
+        )
         tbl = Table(["Metric", head, name, "\u0394"], rows, aligns=["l", "r", "r", "r"], shrink=shrink)
         sig_note = Note(
             sig_tui,
@@ -432,8 +443,8 @@ def _pred_not_fail(r):
 
 
 def _pred_same_tools(r):
-    if (r.get("matches_recorded") is None or r.get("kind") == "compaction" or r.get("eval_result") == "SKIP"
-            or r.get("error")):
+    if (r.get("matches_recorded") is None or r.get("kind") == "compaction"
+            or r.get("eval_result") == "SKIP" or r.get("error")):
         return None
     return bool(r["matches_recorded"])
 
@@ -447,7 +458,8 @@ def _pred_in_line(r):
 def single_share_rows(results):
     """Share rows with 95% Wilson intervals for a single-run Metrics table (no P/W/F)."""
     rows = []
-    for label, pred in (("PASS %", _pred_pass), ("Same tools as recorded %", _pred_same_tools),
+    for label, pred in (("PASS %", _pred_pass),
+                        ("Same tools as recorded %", _pred_same_tools),
                         ("In line %", _pred_in_line)):
         k, n = _bool_counts(results, pred)
         if n:
@@ -533,23 +545,29 @@ def context_totals(results):
     return totals
 
 
+_CONTEXT_SPECS = (
+    ("Edits that match seen text %", "edit_ok", "edits", "Edits that match seen text"),
+    ("Paths known %", "path_ok", "paths", "Paths known"),
+)
+_CONTEXT_LABELS = frozenset(spec[0] for spec in _CONTEXT_SPECS)
+
+
 def context_rows(this_results, base_results=None):
     """Metrics rows for reference-free context checks (`Edits that match seen text %`, `Paths known %`),
     shown when any call was checked on either side."""
     t = context_totals(this_results)
     b = context_totals(base_results) if base_results is not None else None
     rows = []
-    for label, ok_key, den_key in (("Edits that match seen text %", "edit_ok", "edits"),
-                                   ("Paths known %", "path_ok", "paths")):
+    for label, ok_key, den_key, _ in _CONTEXT_SPECS:
         tn = t[den_key]
         bn = b[den_key] if b is not None else 0
         if not tn and not bn:
             continue
         tk = t[ok_key]
-        tcell = _count_share_cell(tk, tn)
+        tcell = _share_cell(tk, tn, show_count=True)
         if b is not None:
             bk = b[ok_key]
-            bcell = _count_share_cell(bk, bn)
+            bcell = _share_cell(bk, bn, show_count=True)
             if tn and bn:
                 dcell = Cell(F.signed_pt(100.0 * tk / tn, 100.0 * bk / bn), "dim")
             else:
@@ -560,17 +578,18 @@ def context_rows(this_results, base_results=None):
     return rows
 
 
-def recorded_context_note(rec):
-    """One-line yardstick note showing the recorded agent's own edit/path rates, or None."""
+def recorded_context_note(rec, shown_rows=None):
+    """One-line yardstick note showing recorded rates for `shown_rows` (or all context rows if None), or None."""
     if not isinstance(rec, dict):
         return None
+    shown = {row[0] for row in shown_rows} if shown_rows is not None else _CONTEXT_LABELS
     parts = []
-    if rec.get("edits"):
-        ek, en = rec.get("edit_ok") or 0, rec["edits"]
-        parts.append("Edits that match seen text — recorded: %d%% (%d/%d)" % (round(100.0 * ek / en), ek, en))
-    if rec.get("paths"):
-        pk, pn = rec.get("path_ok") or 0, rec["paths"]
-        parts.append("paths known — recorded: %d%% (%d/%d)" % (round(100.0 * pk / pn), pk, pn))
+    for label, ok_key, den_key, phrase in _CONTEXT_SPECS:
+        if label not in shown or not rec.get(den_key):
+            continue
+        k, n = rec.get(ok_key) or 0, rec[den_key]
+        head = phrase if not parts else phrase.lower()
+        parts.append("%s \u2014 recorded: %d%% (%d/%d)" % (head, round(100.0 * k / n), k, n))
     return "; ".join(parts) + "." if parts else None
 
 
@@ -649,7 +668,10 @@ def run_blocks(e, comparison=None, cases=None, anomalies=None, titles=True, inte
                                       % (len(comparison.ids), comparison.n_base, comparison.n_this))
     out = []
     if titles:
-        out += ["## " + decoded_model(e["name"], e.get("model_info")), "### Results"]
+        title = decoded_model(e["name"], e.get("model_info"))
+        if e.get("repeat_label"):
+            title += " \u00b7 " + e["repeat_label"]
+        out += ["## " + title, "### Results"]
     out.append(R.counts_line(R.verdict_counts(all_res), R.tools_agreement(all_res), R.in_line_share(all_res)))
     floor = e.get("noise_floor")
     ref_stats = ref.stats(all_res, floor=floor)
@@ -658,6 +680,12 @@ def run_blocks(e, comparison=None, cases=None, anomalies=None, titles=True, inte
         cov_note = ref.coverage_note(ref_stats)
         if cov_note:
             out.append(report.Note(cov_note))
+    if e.get("cache_warm_start"):
+        prefix = "Warm cache start (%s)" % e["repeat_label"] if e.get("repeat_label") else "Warm cache start"
+        out.append(Note(
+            "%s: the server's cache may still hold the previous pass, so the first request's "
+            "C%% and prefill are not cold figures." % prefix
+        ))
     if interrupted:
         out.append(R.interrupted_line(interrupted, len(all_res)))
     if cases is not None:
@@ -692,7 +720,7 @@ def run_blocks(e, comparison=None, cases=None, anomalies=None, titles=True, inte
     if floor is not None and ref_stats:
         out.append(Note(noise.floor_note(floor)))
     if ctx_rows:
-        rec_note = recorded_context_note(e.get("recorded_context"))
+        rec_note = recorded_context_note(e.get("recorded_context"), shown_rows=ctx_rows)
         if rec_note:
             out.append(Note(rec_note))
     if s["paused_note"]:

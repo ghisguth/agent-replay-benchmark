@@ -67,7 +67,15 @@ is realistic, so speed and cache behaviour at depth are measured too.
 - Selection: `--max-context LIMIT` keeps turns whose recorded prompt plus the 4096-token output reserve fits (k = 1024;
   below the first compaction a stream simply ends at the limit), `--no-subagents`, `--turns A-B` (1-based).
   Subagents run interleaved in the recorded order, so prefix-cache behaviour matches the real run.
-- One send per case; to see run-to-run drift, compare two saved states.
+- One send per case; to see run-to-run drift, compare two saved states or use `--repeat N` (N >= 1), which runs the
+  whole selection N times per model into separate state files (`_r1`, `_r2`, ...; with `--state-file run.jsonl`:
+  `run_r1.jsonl`, ...) with header `repeat: {"index": i, "of": N}`. Warmup runs once per model; passes after the first
+  mark `cache_warm_start: true` in the header and show a warm-cache note so their first request's C% and prefill are
+  not read as cold figures. `--seed N` sends `seed: N` (with `--repeat N`, pass i sends `S + i - 1`), records `_s<N>`
+  in the default path and `seed` in `request` / `RESUME_MATCH`. Not with `--resume`, `--state`, `--dry-run`; works with
+  `--compare-state` and `--reference` per pass. At the end `bench/noise.py` summarizes per-pass P/W/F, shares, pairwise
+  agreement (`step`, `tools`, `targets`, `calls`), and prints `deterministic: yes/no (...)` when temperature is 0
+  (`N >= 2`).
 - State: JSONL, one flushed line per finished case (`bench/state.py`); `--resume FILE` re-sends only missing or failed
   cases; `--state FILE` shows a run; `--compare-state FILE` compares with another run of the same suite and fixture
   digest (no `--baseline`). Names resolve in the states folder, `./states`, `fixtures/refs/` and `fixtures/samples/`.
@@ -82,7 +90,8 @@ is realistic, so speed and cache behaviour at depth are measured too.
 Gzipped JSON: a shared message pool plus per-entry index lists, entries in chronological order (turns and compactions).
 Each entry holds the stream, the message count, the recorded request parameters, the recorded answer and the recorded
 prompt and output token counts. Payload = recorded parameters, messages and tools with `model` swapped; no temperature,
-reasoning effort or thinking switch unless given (omp sent `enable_thinking: true`; `--thinking off` overrides it).
+reasoning effort, thinking switch or seed unless given (omp sent `enable_thinking: true`; `--thinking off` overrides it;
+`--seed N` sends `"seed": N`, servers that ignore it give unseeded sampling).
 Cutoffs: 32768 output tokens, 1800 s per request. A case is SKIP when prompt plus reserve exceeds the server's context.
 
 ### Proof that a rebuilt request is exact

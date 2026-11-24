@@ -46,3 +46,14 @@ def parse_server_version(value):
     if not v or len(v) > 40 or any(c.isspace() for c in v):
         raise argparse.ArgumentTypeError("invalid --server-version %r (expected 1..40 characters, no spaces)" % (value,))
     return v
+
+
+def parse_repeat(value):
+    """--repeat N: positive integer pass count (>= 1)."""
+    try:
+        n = int(str(value).strip())
+    except ValueError:
+        raise argparse.ArgumentTypeError("invalid --repeat %r (expected integer >= 1)" % (value,))
+    if n < 1:
+        raise argparse.ArgumentTypeError("invalid --repeat %r (expected integer >= 1)" % (value,))
+    return n

@@ -3,8 +3,10 @@
 File layout (one JSON object per line):
   {"type": "run", ...}      header, first line of a model's block: schema, suite, fixture {file, sha256}, started_at,
                             endpoint, backend (host:port label), model, n_ctx, server (bench/backend.py's
-                            {kind, version, build, details}), request {temperature, reasoning_effort, thinking}, git_commit, argv, and note (--run-note, e.g. "MTP": what the
-                            server's settings were when the header cannot tell, shown next to the model everywhere)
+                            {kind, version, build, details}), request {temperature, reasoning_effort, thinking, seed},
+                            optional repeat {index, of} and cache_warm_start, git_commit, argv, and note
+                            (--run-note, e.g. "MTP": what the server's settings were when the header cannot tell, shown
+                            next to the model everywhere)
   {"type": "result", ...}   one per case, written and flushed as soon as the case is graded: id, the runner's metrics,
                             content, tool_calls, finish_reason, reasoning_chars / reasoning_tokens (never the thinking
                             text), and the server's own telemetry objects raw: usage, timings (llama.cpp style),
@@ -128,7 +130,7 @@ def sanitize_argv(argv, cwd=None):
 
 
 def make_header(suite, target, request=None, fixture_path=None, argv=None, selection=None, started_at=None,
-                preset=None, note=None, reference=None):
+                preset=None, note=None, reference=None, repeat=None, cache_warm_start=False):
     """The run header of one (endpoint, model) target."""
     fixture = None
     if fixture_path:
@@ -150,7 +152,8 @@ def make_header(suite, target, request=None, fixture_path=None, argv=None, selec
         "server": target.get("backend_info"),
         "device": target.get("device"),
         "client_device": device.local(),
-        "request": {"temperature": None, "reasoning_effort": None, "thinking": None, **(request or {})},
+        "request": {"temperature": None, "reasoning_effort": None, "thinking": None, "seed": None,
+                    **(request or {})},
         "git_commit": git_commit(),
         "argv": sanitize_argv(argv),
     }
@@ -162,6 +165,10 @@ def make_header(suite, target, request=None, fixture_path=None, argv=None, selec
         header["note"] = note
     if reference:
         header["reference"] = reference
+    if repeat:
+        header["repeat"] = repeat
+    if cache_warm_start:
+        header["cache_warm_start"] = True
     if target.get("model_info"):
         header["model_info"] = target["model_info"]
     return header
@@ -207,9 +214,13 @@ def model_file_slug(model, model_info=None):
     return slug(model)
 
 
-def default_path(states_dir, info, model, suite, when=None, request=None, dev=None, preset=None, note=None, model_info=None):
-    """states/<backend>-<version>[_<device>]_<model-slug>_<suite>[_t<temperature>][_e-<effort>][_think-on|off]_<YYYYmmdd-HHMMSS>.jsonl (never an
-    existing file; `_<note>` after the sampling parts, slugified and lower-cased: ..._t0.6_mtp_...). A run with a preset is named <suite>-<preset> (coding-large) instead of <suite>, unless the preset has the suite's name (judge, smoke). The sampling parts appear only when --temperature / --reasoning-effort / --thinking were given."""
+def default_path(states_dir, info, model, suite, when=None, request=None, dev=None, preset=None, note=None,
+                 model_info=None, repeat_index=None):
+    """Automatic JSONL path under `states_dir`:
+    `<backend>-<version>[_<device>]_<model-slug>_<suite>[_t<temp>][_e-<effort>][_think-on|off][_s<seed>]`
+    followed by `[_<note>]_<YYYYmmdd-HHMMSS>[_r<pass>].jsonl` (never overwrites an existing file). Presets use
+    `<suite>-<preset>` unless the preset shares the suite name; sampling parts appear only when set.
+    """
     info = info or {}
     note = note or (model_info.get("mode") if isinstance(model_info, dict) else None)  # mlx-dspark: _dflash_ / _dspark_
     prefix = slug(info.get("kind") or "generic") + ("-" + slug(info["version"]) if info.get("version") else "")
@@ -222,14 +233,17 @@ def default_path(states_dir, info, model, suite, when=None, request=None, dev=No
         sampling += "_e-%s" % slug(request["reasoning_effort"])
     if request.get("thinking") is not None:
         sampling += "_think-%s" % slug(request["thinking"])
+    if request.get("seed") is not None:
+        sampling += "_s%d" % request["seed"]
     if note:
         sampling += "_%s" % slug(note).lower()
     short = device.short(dev.get("name")) if dev else None
     if short:
         prefix += "_" + short
     m_slug = model_file_slug(model, model_info)
-    base = os.path.join(states_dir, "%s_%s_%s%s_%s" % (prefix, m_slug, slug("%s-%s" % (suite, preset) if preset and preset != suite else suite),
-                                          sampling, stamp))
+    suite_part = slug("%s-%s" % (suite, preset) if preset and preset != suite else suite)
+    rep_part = "_r%d" % repeat_index if repeat_index else ""
+    base = os.path.join(states_dir, "%s_%s_%s%s_%s%s" % (prefix, m_slug, suite_part, sampling, stamp, rep_part))
     path, n = base + ".jsonl", 1
     while os.path.exists(path):
         n += 1
@@ -520,8 +534,10 @@ def check_explicit_fixture(blocks, path):
         if isinstance(fx, dict) and fx.get("file"):
             recorded.append(fx)
     if not recorded:
-        raise UserError("--fixture %s does not apply: the run in %s records no fixture "
-                        "(smoke and sanity runs have none)" % (label, path))
+        raise UserError(
+            "--fixture %s does not apply: the run in %s records no fixture (smoke and sanity runs have none)"
+            % (label, path)
+        )
     try:
         given = file_sha256(_explicit_fixture)
     except OSError as e:
