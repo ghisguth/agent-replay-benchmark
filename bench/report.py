@@ -43,6 +43,20 @@ def set_nerd_font(on):
     _nerd_font = None if on is None else bool(on)
 
 
+_all_anomalies = False  # --all-anomalies: the anomaly list keeps every WARN under the kinds table
+
+
+def set_all_anomalies(on):
+    """--all-anomalies: True keeps the whole anomaly list when the "Anomalies by kind" table shows."""
+    global _all_anomalies
+    _all_anomalies = bool(on)
+
+
+def all_anomalies():
+    """Whether the anomaly list shows every WARN and FAIL request instead of the kinds table's examples."""
+    return _all_anomalies
+
+
 def _icons_wanted():
     if _nerd_font is not None:
         return _nerd_font
@@ -307,6 +321,20 @@ def wider_terminals_note(table, text="", md=None):
     )
 
 
+def dropped_columns_note(table, what="columns", limit=None):
+    """A ``Note`` naming the columns `table.fitted` drops at `limit` (default the terminal width): their counts leave
+    the table silently, so a reader can otherwise read the remaining ones as the whole picture. "3 band and stream
+    columns shown on wider terminals: 96-128k, 128-160k, subagent". Empty in markdown, where no column is dropped, and
+    empty when the table fits. `what` names the kind of column, with a trailing "columns" read as singular for one."""
+    def tui():
+        names = table.dropped_columns(limit)
+        if not names:
+            return ""
+        word = what[:-len("columns")] + "column" if len(names) == 1 and what.endswith("columns") else what
+        return "%d %s shown on wider terminals: %s" % (len(names), word, ", ".join(names))
+    return Note("", md="", tui=tui)
+
+
 _NUM = re.compile(r"^(base|[-+\u00b1\u2265<>\u2264]?\s*[\d.,]+\s*[a-zA-Z%]{0,3}(\s*pt)?|[-\u2013\u2014])$")
 _SIGNED = re.compile(r"^[+\-\u2212]\d")
 _ZERO = re.compile(r"^[+\-\u2212]0(\.0*)?\s*(%|pt)?$")
@@ -445,6 +473,11 @@ class Table:
 
     def tui_bottom(self, w):
         return self._rule(w, "\u2514", "\u2534", "\u2518")
+
+    def dropped_columns(self, limit=None):
+        """The header names `fitted` drops when this table is drawn at `limit` (default the terminal width), in header
+        order: a dropped column shows nothing, so a caller can name it in a note."""
+        return [name for name, x in zip(self.header, self.fitted(self.widths(), limit=limit)) if x is None]
 
     def tails_dropped(self, limit=None):
         """True when fitting this table to `limit` (default terminal width) drops any cell's `tail`."""

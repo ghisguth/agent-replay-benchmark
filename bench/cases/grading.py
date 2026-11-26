@@ -27,47 +27,73 @@ MAX_SCHEMA_NOTES = 3
 
 _MARKUP_RE = re.compile(r'<tool_call>|<function=|<\|im_start\|>|\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:')
 
-CodeSpec = collections.namedtuple("CodeSpec", "verdict compares_with_recording description")
+CodeSpec = collections.namedtuple("CodeSpec", "verdict compares_with_recording description label")
 
-# Closed set of structured note codes attached to results as metrics["notes"] = [{"code": ..., "text": ...}].
+# Closed set of structured note codes attached to results as metrics["notes"] = [{"code": ..., "text": ...}]; a schema
+# note also carries "items", the individual problems its text joins.
+# The label is the short human name the "Anomalies by kind" table shows; the code is what the JSON report carries.
 CODES = {
     # FAIL
-    "error":               CodeSpec("FAIL", False, "Request, transport, or server error"),
-    "length":              CodeSpec("FAIL", False, "Cut off at the completion token cap"),
-    "empty":               CodeSpec("FAIL", False, "Empty response with no content and no tool calls"),
-    "bad_json":            CodeSpec("FAIL", False, "Tool-call arguments are not valid JSON or not a JSON object"),
-    "unknown_tool":        CodeSpec("FAIL", False, "Called tool is not in the request's tool schemas"),
-    "markup_text":         CodeSpec("FAIL", False, "Tool-call markup written as plain text with no parsed calls"),
-    "repeat_calls":        CodeSpec("FAIL", False, "Same tool call repeated 3 or more times"),
-    "repeat_text":         CodeSpec("FAIL", False, "Answer text is mostly a repeated chunk or line"),
-    "compaction_calls":    CodeSpec("FAIL", False, "Compaction response emitted tool calls"),
-    "compaction_short":    CodeSpec("FAIL", False, "Compaction summary shorter than the minimum token estimate"),
-    "compaction_headings": CodeSpec("FAIL", False, "Compaction summary missing too many required headings"),
-    "judge_verdict":       CodeSpec("FAIL", False, "Judge final verdict does not match the expectation"),
+    "error":               CodeSpec("FAIL", False, "Request, transport, or server error", "request or server error"),
+    "length":              CodeSpec("FAIL", False, "Cut off at the completion token cap", "cut at the token cap"),
+    "empty":               CodeSpec("FAIL", False, "Empty response with no content and no tool calls", "empty answer"),
+    "bad_json":            CodeSpec("FAIL", False, "Tool-call arguments are not valid JSON or not a JSON object",
+                                    "unparsable tool call"),
+    "unknown_tool":        CodeSpec("FAIL", False, "Called tool is not in the request's tool schemas",
+                                    "unknown tool called"),
+    "markup_text":         CodeSpec("FAIL", False, "Tool-call markup written as plain text with no parsed calls",
+                                    "tool call as text"),
+    "repeat_calls":        CodeSpec("FAIL", False, "Same tool call repeated 3 or more times", "same call 3+ times"),
+    "repeat_text":         CodeSpec("FAIL", False, "Answer text is mostly a repeated chunk or line", "repeated text"),
+    "compaction_calls":    CodeSpec("FAIL", False, "Compaction response emitted tool calls", "calls in a compaction"),
+    "compaction_short":    CodeSpec("FAIL", False, "Compaction summary shorter than the minimum token estimate",
+                                    "compaction too short"),
+    "compaction_headings": CodeSpec("FAIL", False, "Compaction summary missing too many required headings",
+                                    "compaction headings missing"),
+    "judge_verdict":       CodeSpec("FAIL", False, "Judge final verdict does not match the expectation",
+                                    "judge verdict wrong"),
     # WARN
-    "intent_long":         CodeSpec("WARN", False, "Tool intent argument exceeds the character limit"),
-    "markup_args":         CodeSpec("WARN", False, "Tool-call markup leaked into parsed tool arguments"),
-    "path_dir":            CodeSpec("WARN", False, "Write or edit target path ends with a directory slash"),
-    "path_glob":           CodeSpec("WARN", False, "Glob characters used in a read, write, or edit path"),
-    "write_syntax":        CodeSpec("WARN", False, "Written file content fails syntax check for its extension"),
-    "schema":              CodeSpec("WARN", False, "Tool-call arguments fail JSON schema validation"),
-    "call_twice":          CodeSpec("WARN", False, "Same tool call repeated twice"),
-    "reported_early":      CodeSpec("WARN", True, "Subagent emitted final report where recording called a tool"),
-    "stopped":             CodeSpec("WARN", True,  "Main agent answered in text where recording called a tool"),
-    "text_for_call":       CodeSpec("WARN", True,  "Subagent answered in text where recording called a tool"),
-    "report_parts":        CodeSpec("WARN", False, "Subagent final report lacks required parts"),
-    "off_pattern":         CodeSpec("WARN", True,  "First action category not taken by recording or reference models"),
-    "compaction_heading":  CodeSpec("WARN", False, "Compaction summary lacks a required heading"),
-    "compaction_preamble": CodeSpec("WARN", False, "Compaction summary has preamble text before the first heading"),
-    "compaction_long":     CodeSpec("WARN", False, "Compaction summary exceeds 3x the recorded length"),
+    "intent_long":         CodeSpec("WARN", False, "Tool intent argument exceeds the character limit",
+                                    "intent argument too long"),
+    "markup_args":         CodeSpec("WARN", False, "Tool-call markup leaked into parsed tool arguments",
+                                    "markup in arguments"),
+    "path_dir":            CodeSpec("WARN", False, "Write or edit target path ends with a directory slash",
+                                    "path is a directory"),
+    "path_glob":           CodeSpec("WARN", False, "Glob characters used in a read, write, or edit path",
+                                    "glob in a path"),
+    "write_syntax":        CodeSpec("WARN", False, "Written file content fails syntax check for its extension",
+                                    "invalid syntax written"),
+    "schema":              CodeSpec("WARN", False, "Tool-call arguments fail JSON schema validation",
+                                    "schema problem in arguments"),
+    "call_twice":          CodeSpec("WARN", False, "Same tool call repeated twice", "same call twice"),
+    "reported_early":      CodeSpec("WARN", True, "Subagent emitted final report where recording called a tool",
+                                    "subagent reported early"),
+    "stopped":             CodeSpec("WARN", True,  "Main agent answered in text where recording called a tool",
+                                    "stopped before the calls"),
+    "text_for_call":       CodeSpec("WARN", True,  "Subagent answered in text where recording called a tool",
+                                    "text where a call was due"),
+    "report_parts":        CodeSpec("WARN", False, "Subagent final report lacks required parts",
+                                    "report parts missing"),
+    "off_pattern":         CodeSpec("WARN", True,  "First action category not taken by recording or reference models",
+                                    "off first-step pattern"),
+    "compaction_heading":  CodeSpec("WARN", False, "Compaction summary lacks a required heading",
+                                    "compaction heading missing"),
+    "compaction_preamble": CodeSpec("WARN", False, "Compaction summary has preamble text before the first heading",
+                                    "compaction preamble"),
+    "compaction_long":     CodeSpec("WARN", False, "Compaction summary exceeds 3x the recorded length",
+                                    "compaction 3x too long"),
     # Reference-free context checks
-    "edit_no_match":       CodeSpec("WARN", False, "Edit old_string does not appear in any seen text of the file"),
-    "edit_unseen_file":    CodeSpec("WARN", False, "Edit targets a file never read or written in the session"),
-    "path_unknown":        CodeSpec("WARN", False, "Read, edit, or grep path does not appear in session history"),
-    "edit_noop":           CodeSpec("WARN", False, "Edit old_string is identical to new_string"),
+    "edit_no_match":       CodeSpec("WARN", False, "Edit old_string does not appear in any seen text of the file",
+                                    "edit misses seen text"),
+    "edit_unseen_file":    CodeSpec("WARN", False, "Edit targets a file never read or written in the session",
+                                    "edit on an unseen file"),
+    "path_unknown":        CodeSpec("WARN", False, "Read, edit, or grep path does not appear in session history",
+                                    "path not seen in history"),
+    "edit_noop":           CodeSpec("WARN", False, "Edit old_string is identical to new_string", "edit is a no-op"),
     # Reference view and non-replay validators
-    "ref_diff":            CodeSpec("WARN", False, "Answer differs from the --reference run"),
-    "validator":           CodeSpec("FAIL/WARN", False, "Smoke or sanity validator failed (or recovered as WARN)"),
+    "ref_diff":            CodeSpec("WARN", False, "Answer differs from the --reference run", "differs from reference"),
+    "validator":           CodeSpec("FAIL/WARN", False, "Smoke or sanity validator failed (or recovered as WARN)",
+                                    "validator failed"),
 }
 
 
@@ -77,11 +103,15 @@ def compares_with_recording(code):
     return bool(spec and spec.compares_with_recording)
 
 
-def make_note(code, text):
-    """Build a structured note dict, validating that `code` belongs to CODES."""
+def make_note(code, text, items=None):
+    """Build a structured note dict, validating that `code` belongs to CODES. `items` keeps the individual problems a
+    schema note joins into its text, so they can be counted without parsing the text; every schema note carries them."""
     if code not in CODES:
         raise ValueError("unknown note code: %r" % (code,))
-    return {"code": code, "text": text}
+    note = {"code": code, "text": text}
+    if items:
+        note["items"] = list(items)
+    return note
 
 
 def dedupe_notes(notes):
@@ -139,9 +169,14 @@ _WARN_PREFIXES = (
     (re.compile(r"^Recovered from MarkDown Fence"), "validator"),
 )
 
+# The "schema: a; b (+2 more)" tail of a note built from more than MAX_SCHEMA_NOTES problems (fallback items only).
+_SCHEMA_MORE_RE = re.compile(r" \(\+\d+ more\)$")
+
 
 def notes_from_reason(verdict, reason, error=None, validator=False):
-    """Fallback for old or un-regradable results without stored `notes`: map today's fail_reason prefixes to codes."""
+    """Fallback for old or un-regradable results without stored `notes`: map today's fail_reason prefixes to codes.
+    A schema note gets the items its text carries; a problem folded into its "(+N more)" tail is not in the text, so
+    it cannot be read back."""
     if verdict not in ("FAIL", "WARN"):
         return []
     if verdict == "FAIL":
@@ -165,10 +200,14 @@ def notes_from_reason(verdict, reason, error=None, validator=False):
     for part in (p for p in text.split("; ") if p):
         matched = next((code for rx, code in _WARN_PREFIXES if rx.match(part)), None)
         if matched is not None:
-            out.append(make_note(matched, part))
+            note = make_note(matched, part)
+            if matched == "schema":
+                note["items"] = [_SCHEMA_MORE_RE.sub("", part[len("schema: "):])]
+            out.append(note)
         elif out and out[-1]["code"] == "schema":
             # schema notes join up to MAX_SCHEMA_NOTES problems with "; " inside one note
             out[-1]["text"] += "; " + part
+            out[-1]["items"].append(_SCHEMA_MORE_RE.sub("", part))
     return out
 
 
@@ -527,7 +566,8 @@ def schema_tool_names(entry):
 
 def grade(case, metrics):
     """(verdict, reason) of a finished replay request. Sets metrics["tool_names"], metrics["matches_recorded"],
-    metrics["in_line"], and metrics["notes"] (list of {"code", "text"} dicts for FAIL/WARN; [] on PASS).
+    metrics["in_line"], and metrics["notes"] (list of {"code", "text"} dicts for FAIL/WARN, "items" additionally on the
+    schema note; [] on PASS).
 
     FAIL (clearly broken): cut at the token cap (finish_reason "length"), empty answer, tool-call arguments that are
     not a JSON object, a tool name outside the request's schemas, tool-call markup written as text, the same call 3+
@@ -621,7 +661,7 @@ def grade(case, metrics):
     notes += [make_note(code, text) for code, text in ctx_findings]
     if problems:
         tail = " (+%d more)" % (len(problems) - MAX_SCHEMA_NOTES) if len(problems) > MAX_SCHEMA_NOTES else ""
-        notes.append(make_note("schema", "schema: " + "; ".join(problems[:MAX_SCHEMA_NOTES]) + tail))
+        notes.append(make_note("schema", "schema: " + "; ".join(problems[:MAX_SCHEMA_NOTES]) + tail, items=problems))
     if top_n == 2:
         notes.append(make_note("call_twice", "same call twice: %s" % top_key[0]))
     spec = _report_spec(case, checks) if case["stream"] != "main" else None

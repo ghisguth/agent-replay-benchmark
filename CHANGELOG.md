@@ -5,6 +5,15 @@ and state formats, fixtures).
 
 ## [Unreleased]
 
+- `Anomalies by kind` table above the anomaly list (runs with six or more `WARN`/`FAIL` requests): one row per reason
+  code with its request count, its share of the requests that ran, the context bands and stream groups it falls in and
+  the first case that showed it, plus `Base` and `Δ` columns against the `--compare-state` baseline, and a second table
+  of the recurring problems behind the kinds (a `schema` note's individual problems, the kind of difference behind a
+  `--reference` `ref_diff` note). A band or stream group with no anomaly gets no column, and the ones the terminal is
+  too narrow for are named in a `3 band and stream columns shown on wider terminals: 128-160k, …` note (markdown has
+  no width limit and shows every column). The anomaly list then keeps every `FAIL` and the first three requests of
+  each `WARN` kind; `--all-anomalies` lists them all again. `--report-format json` gains `runs[].summary.anomaly_kinds`
+  and `tools/triage_states.py` a per-kind line under each file's verdicts.
 - `--reference`: emit per-target temperature warnings, warn when `thinking` or `reasoning_effort` differs from the
   picked reference, and add a coverage note under `vs reference` when more than 10% of judged turns lack a reference
   answer.

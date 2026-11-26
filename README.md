@@ -167,6 +167,63 @@ Custom selection options apply to replay suites (`coding` and `judge`); `smoke` 
   - Broken compaction (compaction call emitting tool calls, or missing mandatory summary sections).
 - **`SKIP`**: Request prompt plus the 4096-token output reserve exceeded the model's configured context window.
 
+### Anomaly kinds
+
+Every `WARN` or `FAIL` request carries one or more reason codes, and `Anomalies by kind` groups the run's notes by
+them: one row per code with its request count, its share of the requests that ran (`<1%` shows a nonzero share below
+one percent), a column for every context band and stream group an anomaly falls in (a band with no anomaly gets no
+column) and the first case that showed it, as its case number (`R013`). `Base` and `Δ` columns appear against the
+`--compare-state` baseline. `--report-format json` writes the same grouping to `runs[].summary.anomaly_kinds`. The
+names:
+
+| Code | Meaning |
+|---|---|
+| `error` | request or server error |
+| `length` | cut at the token cap |
+| `empty` | empty answer |
+| `bad_json` | unparsable tool call |
+| `unknown_tool` | unknown tool called |
+| `markup_text` | tool call as text |
+| `repeat_calls` | same call 3+ times |
+| `repeat_text` | repeated text |
+| `compaction_calls` | calls in a compaction |
+| `compaction_short` | compaction too short |
+| `compaction_headings` | compaction headings missing |
+| `judge_verdict` | judge verdict wrong |
+| `intent_long` | intent argument too long |
+| `markup_args` | markup in arguments |
+| `path_dir` | path is a directory |
+| `path_glob` | glob in a path |
+| `write_syntax` | invalid syntax written |
+| `schema` | schema problem in arguments |
+| `call_twice` | same call twice |
+| `reported_early` | subagent reported early |
+| `stopped` | stopped before the calls |
+| `text_for_call` | text where a call was due |
+| `report_parts` | report parts missing |
+| `off_pattern` | off first-step pattern |
+| `compaction_heading` | compaction heading missing |
+| `compaction_preamble` | compaction preamble |
+| `compaction_long` | compaction 3x too long |
+| `edit_no_match` | edit misses seen text |
+| `edit_unseen_file` | edit on an unseen file |
+| `path_unknown` | path not seen in history |
+| `edit_noop` | edit is a no-op |
+| `ref_diff` | differs from reference |
+| `validator` | validator failed |
+
+- A request with two notes counts in both rows, so the rows' requests add up to more than the `WARN` + `FAIL` count.
+  `path_unknown` raises no note, so it never shows.
+- Under the table, a second table lists the individual problems behind the kinds: a `schema` note's separate problems
+  (`read unknown key 'limit' (omp drops it)`), and the kind of difference behind a `ref_diff` note (`other tool`,
+  `other programs`, `bash command differs`, …) when the run is judged with `--reference`.
+- A context band or stream group with no anomaly gets no column at all, and one that does not fit the terminal is
+  dropped with `3 band and stream columns shown on wider terminals: 128-160k, 160-192k, 192-224k` under the table;
+  markdown has no width limit, so it shows every column.
+- The anomaly list below the tables then keeps every `FAIL` and the first three requests of each `WARN` kind, ending
+  with `… and 43 more (schema 24 · off_pattern 16 · edit_no_match 5)`; one hidden kind names itself, as in
+  `… and 24 more (ref_diff)`. `--all-anomalies` lists every `WARN` and `FAIL` request again.
+
 ### Agreement rates
 
 - **`same tools as recorded`**: Percentage of turns where the evaluated model called the same tool names with the same
@@ -232,17 +289,11 @@ Custom selection options apply to replay suites (`coding` and `judge`); `smoke` 
      in history), and a correct guess can lower it without raising a `WARN`.
 3. **By Context Breakdown Table**:
    - Aggregates cases in 32k token context bands (`0-32k`, `32-64k`, `64-96k`, etc.; k = 1024). Shows verdict counts,
-     agreement rates (`Same tools %`, `In line %`, or with `--reference`: `Same targets %`,
-     `Same calls %`, and `Same step %` when `--match step`), `Edit no-match` when any edit missed seen text, `Ctx ok %`,
-     decode and prefill speeds, with `pct% (lo-hi) · k/n` share cells and
-     main-agent AME depth trend tests below the table.
-4. **Performance Tables**:
-   - **Prefill by append size**: breaks down prefill performance by newly appended (uncached) tokens: `< 1k`, `1-5k`,
-     `>= 5k`.
-   - **Cache efficiency**: counts cache misses (`expected >= 4096` and `cached < 0.5 * expected`, also marked `!` in
-     the `C%` column), lists missed cases with what ran just before (`after main`, `after subagent ...`,
-     `after compaction`), and splits same-stream vs cross-stream efficiency when subagents are interleaved (shows
-     `–` when a server reports no cache counts).
+     agreement rates (`Same tools %` and `In line N/M (%)`, or with `--reference`: `Same targets`, `Same calls`, and
+     `Same step` when `--match step`), `Edit no-match` when any edit missed seen text, `Ctx ok %`, decode and prefill
+     speeds, with `pct% (lo-hi) · k/n` share cells and main-agent AME depth trend tests below the table.
+4. **Performance by Append Size Table**:
+   - Breaks down prefill performance by the size of the newly appended (uncached) tokens: `< 1k`, `1-5k`, `>= 5k`.
 5. **Anomalies by kind Table** (runs with more than five `WARN` or `FAIL` requests):
    - One row per reason code (`Anomaly kinds` above): label, verdict, request count, share of the requests that ran
      (`<1%` under one percent), the context band and stream group columns an anomaly falls in, the first case that
@@ -679,7 +730,7 @@ python3 replay_bench.py --resume states/interrupted_run.jsonl
 - Cases that already completed with a valid grade are not re-sent.
 - Re-executes any failed or uncompleted requests.
 - All original run settings (suite, fixture, model, sampling) are preserved and verified. Presentation options
-  (`--report-format`, `--export-cases`, `--no-mdcat`) may be adjusted freely.
+  (`--report-format`, `--export-cases`, `--no-mdcat`, `--all-anomalies`) may be adjusted freely.
 
 ---
 

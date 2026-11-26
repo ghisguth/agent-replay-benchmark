@@ -141,6 +141,9 @@ def triage_file(path, mem, args):
                 missing, results.counts_line(results.verdict_counts(list(res.values()))).tui()))
         else:
             lines.append("  " + verdict_line(res))
+        kinds = results.anomaly_kind_summary(list(res.values()))
+        if kinds:
+            lines.append("  %s%s%s" % (Clr.DIM, kinds, Clr.RST))
         lines += [case_line(c, m) for c, m in shown(res, new_ids, args.quiet_warn)]
         lines += regraded
     return lines, kind, entry

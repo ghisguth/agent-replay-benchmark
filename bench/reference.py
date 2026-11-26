@@ -10,6 +10,7 @@ same order, each on the same target: file, set of programs, path), `calls` (the 
 the same arguments, the same text), `exact` (also the intent argument and the exact text).
 """
 
+import collections
 import difflib
 import json
 import os
@@ -294,23 +295,29 @@ def _show_target(kind, value):
     return ", ".join(value) if kind == "programs" else str(value)
 
 
+# A difference between an answer and the reference answer: `kind` is the short kind name the "Anomalies by kind"
+# detail table groups by (it goes into the note's `items`), `text` is the reason shown in the report.
+Diff = collections.namedtuple("Diff", "kind text")
+
+
 def targets_difference(m, ref):
-    """Why the answer `m` is not on the same targets as `ref`'s (same tool names in order, same target per call; text
-    answers compare as under `calls`), else None."""
+    """`Diff` (kind, reason) of why the answer `m` is not on the same targets as `ref`'s (same tool names in order,
+    same target per call; text answers compare as under `calls`), or None when they are the same."""
     calls, rcalls = grading.calls_from(m), grading.calls_from(ref)
     if not calls and not rcalls:
-        return None if _flat(_text(m)) == _flat(_text(ref)) else "text differs"
+        return None if _flat(_text(m)) == _flat(_text(ref)) else Diff("text differs", "text differs")
     if not calls or not rcalls:
-        return "reference: %s, this: %s" % (_summary(rcalls), _summary(calls))
+        return Diff("text answer vs tool calls", "reference: %s, this: %s" % (_summary(rcalls), _summary(calls)))
     for i, (c, rc) in enumerate(zip(calls, rcalls), 1):
         if _name(c) != _name(rc):
-            return "call %d: %s, reference %s" % (i, _name(c), _name(rc))
+            return Diff("other tool", "call %d: %s, reference %s" % (i, _name(c), _name(rc)))
         (kind, a), (_, b) = target(c), target(rc)
         if a != b:
             what = {"file": "other file", "programs": "other programs", "path": "other path"}.get(kind, "other target")
-            return "call %d %s: %s (%s vs %s)" % (i, _name(c), what, _show_target(kind, a), _show_target(kind, b))
+            return Diff(what, "call %d %s: %s (%s vs %s)"
+                        % (i, _name(c), what, _show_target(kind, a), _show_target(kind, b)))
     if len(calls) != len(rcalls):
-        return "%d calls vs %d" % (len(calls), len(rcalls))
+        return Diff("different number of calls", "%d calls vs %d" % (len(calls), len(rcalls)))
     return None
 
 
@@ -319,28 +326,32 @@ def _summary(calls):
 
 
 def difference(m, ref, match):
-    """Why the answer `m` is not the same as `ref`'s under `match` ("calls" or "exact"), else None."""
+    """`Diff` (kind, reason) of why the answer `m` is not the same as `ref`'s under `match` ("calls" or "exact"),
+    or None when they are the same."""
     exact = match == "exact"
     calls, rcalls = grading.calls_from(m), grading.calls_from(ref)
     if not calls and not rcalls:
         a, b = _text(m), _text(ref)
         same = a.strip() == b.strip() if exact else _flat(a) == _flat(b)
-        return None if same else "text differs"
+        return None if same else Diff("text differs", "text differs")
     if not calls or not rcalls:
-        return "reference: %s, this: %s" % (_summary(rcalls), _summary(calls))
+        return Diff("text answer vs tool calls", "reference: %s, this: %s" % (_summary(rcalls), _summary(calls)))
     for i, (c, rc) in enumerate(zip(calls, rcalls), 1):
         if _name(c) != _name(rc):
-            return "call %d: %s, reference %s" % (i, _name(c), _name(rc))
+            return Diff("other tool", "call %d: %s, reference %s" % (i, _name(c), _name(rc)))
         a, b = _args(c, exact), _args(rc, exact)
         if a != b:
+            name = _name(c)
             if isinstance(a, dict) and isinstance(b, dict):
                 keys = sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
-                return "call %d %s: %s differ%s" % (i, _name(c), ", ".join(keys[:3]), "" if len(keys) != 1 else "s")
-            return "call %d %s: arguments differ" % (i, _name(c))
+                shown, plural = ", ".join(keys[:3]), "" if len(keys) != 1 else "s"
+                return Diff("%s %s differ%s" % (name, shown, plural),
+                            "call %d %s: %s differ%s" % (i, name, shown, plural))
+            return Diff("%s arguments differ" % name, "call %d %s: arguments differ" % (i, name))
     if len(calls) != len(rcalls):
-        return "%d calls vs %d" % (len(calls), len(rcalls))
+        return Diff("different number of calls", "%d calls vs %d" % (len(calls), len(rcalls)))
     if exact and _text(m).strip() != _text(ref).strip():
-        return "text before the calls differs"
+        return Diff("text differs before the calls", "text before the calls differs")
     return None
 
 
@@ -400,14 +411,16 @@ def judge(m, ref, match, label=""):
     if m.get("eval_result") == "FAIL":
         return out
     if match == "step":
-        why = None if cat == rcat else "reference: %s, this: %s" % (rcat, cat)
+        diff = None if cat == rcat else Diff("other first step", "reference: %s, this: %s" % (rcat, cat))
     elif match == "targets":
-        why = targets_diff
+        diff = targets_diff
+    elif match == "exact":
+        diff = difference(m, ref, "exact")  # not calls_diff: exact also compares the intent argument and the text
     else:
-        why = difference(m, ref, match)
+        diff = calls_diff
     notes = _kept_notes(m) if m.get("eval_result") == "WARN" else []
-    if why:
-        notes.insert(0, grading.make_note("ref_diff", why))
+    if diff is not None:
+        notes.insert(0, grading.make_note("ref_diff", diff.text, items=[diff.kind]))
     if notes:
         deduped = grading.dedupe_notes(notes)
         out["eval_result"] = "WARN"

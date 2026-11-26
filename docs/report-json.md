@@ -53,6 +53,7 @@ types). New keys may be added without incrementing `format`.
 | `totals` | object | Totals row numbers from `results.run_totals` (table below) |
 | `metrics` | object | Summary statistics from `compare.stats` (table below) |
 | `reference` | object \| null | Output of `reference.stats` when `--reference` is set, else `null` |
+| `anomaly_kinds` | array | `Anomalies by kind` rows (table below) |
 
 ### `runs[].summary.totals`
 
@@ -100,6 +101,23 @@ All non-SKIP requests (`wall_s`, `ttft_*`, `e2e_*`, `client_tps`, `e2e_tps` excl
 | `native_dec_p75` | float \| null | tok/s | 75th-percentile native decode speed |
 | `native_pre_p50` | float \| null | tok/s | Median native prefill speed |
 | `draft_acc` | float \| null | percent (0–100) | Draft acceptance (`accepted / drafted * 100`) |
+
+### `runs[].summary.anomaly_kinds`
+
+One object per `(note code, verdict)` carried by a `WARN` or `FAIL` request (`results.anomaly_kinds`), most frequent
+first (FAIL kinds before WARN kinds on a tie, then by code). A request that carries two notes appears in both
+objects, so the request counts add up to more than the `WARN` + `FAIL` total.
+
+| Key | Type | Unit | Meaning |
+|---|---|---|---|
+| `code` | string | — | Note code, the `Anomaly kinds` name in `README.md` |
+| `label` | string | — | Human kind name the table shows |
+| `verdict` | string | — | `WARN` or `FAIL` of the requests carrying the code |
+| `requests` | integer | requests | Requests carrying the code |
+| `share_pct` | float | percent (0–100) | `requests` over the requests that ran (non-SKIP) |
+| `bands` | object | requests | Count per 32k context band label, `0` where the kind did not appear |
+| `streams` | object | requests | Count per stream group present in the run (`main`, `compaction`, `subagent`) |
+| `first` | string \| null | — | Case id of the first request of this kind |
 
 ## `runs[].by_context[]`
 

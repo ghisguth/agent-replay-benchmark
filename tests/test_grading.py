@@ -189,6 +189,29 @@ class Warn(unittest.TestCase):
         self.assertEqual(v, "WARN", r)
         return r
 
+    def test_schema_note_keeps_each_problem_as_an_item(self):
+        case = make_case()
+        (v, r), m = grade(case, "", [bash(timeout="5"), bash(description="d")])
+        self.assertEqual(v, "WARN")
+        note = m["notes"][0]
+        self.assertEqual(note["code"], "schema")
+        self.assertEqual(note["items"], ["bash timeout: string, expected number",
+                                         "bash unknown key 'description' (omp drops it)"])
+        self.assertEqual(grading.notes_text([note]), r)
+        self.assertEqual(grading.notes_from_reason(v, r), [note])
+
+    def test_schema_items_keep_the_problem_the_text_folds_away(self):
+        case = make_case()
+        (v, r), m = grade(case, "", [call("bash", {"command": "ls", "i": "x", "timeout": "5",
+                                                   "description": "d", "extra": "e"}),
+                                     call("task", {"tasks": "[]", "i": "t"})])
+        self.assertEqual(v, "WARN")
+        note = [n for n in m["notes"] if n["code"] == "schema"][0]
+        self.assertIn(" (+1 more)", note["text"])
+        self.assertEqual(len(note["items"]), 4)
+        self.assertEqual(grading.notes_from_reason(v, r),
+                         [dict(note, items=note["items"][:3])])  # the folded problem is not in the text
+
     def test_schema_problems_are_named(self):
         case = make_case()
         self.assertEqual(self.warns(case, "", [call("bash", {"command": "ls"})]), "schema: bash missing required 'i'")

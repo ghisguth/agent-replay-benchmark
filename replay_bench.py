@@ -348,6 +348,9 @@ def build_parser():
                         "chat-compact   compact transcript with one live line")
     g.add_argument("--export-cases", metavar="FILE", dest="export_cases", default=None,
                    help="Write per-case rows as CSV (overwrites; works with --state and live runs)")
+    g.add_argument("--all-anomalies", action="store_true", dest="all_anomalies",
+                   help="List every WARN and FAIL request under the Anomalies by kind table\n"
+                        "default: every FAIL, plus the first three requests of each WARN kind")
     g.add_argument("--no-mdcat", action="store_true", dest="no_mdcat",
                    help="Do not render markdown through mdcat/glow on a terminal\ndefault: mdcat when installed and stdout is a terminal")
     g.add_argument("--icons", action="store_true", dest="icons",
@@ -390,6 +393,7 @@ def _main(argv=None):
     if args.resume:
         args, resume = apply_resume(parser, args, argv)
     report.set_nerd_font(True if args.icons else (False if args.no_nerd_font else None))
+    report.set_all_anomalies(args.all_anomalies)  # _main runs many times in one process (the tests): never inherit
 
     if args.leaderboard is None:
         for attr, flag in (("sort", "--sort"), ("latest", "--latest"), ("common", "--common"),

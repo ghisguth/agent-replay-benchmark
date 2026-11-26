@@ -3,14 +3,16 @@ list, the run header / "Run" section. Pure functions over result dicts (the runn
 state) and report blocks; no printing here.
 """
 
+import collections
 import json
 import os
 
 from . import backend, report
 from . import fmt as F
 from . import stats as S
+from .cases import grading
 from .colors import Clr
-from .report import Cell, Line, Table
+from .report import Cell, Line, Note, Table
 
 VERDICTS = ("PASS", "WARN", "FAIL", "SKIP")
 MARKS = {"PASS": "✅ PASS", "WARN": "⚠️ WARN", "FAIL": "❌ FAIL", "SKIP": "⏭️ SKIP"}
@@ -998,6 +1000,181 @@ def anomalies(results):
     """[(case id, verdict, reason)] of the WARN and FAIL results, in order."""
     return [(r.get("id"), r["eval_result"], r.get("fail_reason")) for r in results
             if r.get("eval_result") in ("WARN", "FAIL")]
+
+
+ANOMALY_KIND_MIN = 6      # WARN or FAIL requests at which the "Anomalies by kind" table shows
+ANOMALY_KIND_SHOWN = 3    # requests of one WARN kind kept in the list when the table shows
+ANOMALY_DETAIL_SHOWN = 8  # individual problems kept in the detail table
+
+
+def _note_codes(r):
+    """The distinct note codes of a result, in note order."""
+    return list(dict.fromkeys(n.get("code") for n in grading.result_notes(r)))
+
+
+def _anomaly_results(results):
+    """The WARN and FAIL results, in run order."""
+    return [r for r in results if r.get("eval_result") in ("WARN", "FAIL")]
+
+
+def _note_kind_counts(results):
+    """{(code, verdict): {"requests": n, "bands": {band label: n}, "streams": {stream group: n}, "first": case id}}
+    of the WARN and FAIL results; a request counts once per kind it carries."""
+    out = {}
+    for r in _anomaly_results(results):
+        verdict = r["eval_result"]
+        for code in _note_codes(r):
+            row = out.get((code, verdict))
+            if row is None:
+                row = out[(code, verdict)] = {"requests": 0, "bands": {}, "streams": {}, "first": r.get("id")}
+            row["requests"] += 1
+            band = band_label(prompt_tokens(r))
+            row["bands"][band] = row["bands"].get(band, 0) + 1
+            sg = stream_group(r)
+            row["streams"][sg] = row["streams"].get(sg, 0) + 1
+    return out
+
+
+def anomaly_kinds(results, base_results=None):
+    """The "Anomalies by kind" numbers: {"bands": the context bands with requests, "streams": the stream groups with
+    requests, "ran": how many requests ran, "rows": one per (note code, verdict) of the WARN and FAIL requests, most
+    frequent first with FAIL kinds before WARN kinds on ties and then by code, each {"code", "label", "verdict",
+    "requests", "share_pct" (over the requests that ran), "bands" and "streams" (the run's columns, 0 where the kind
+    did not appear), "first" (the case id of the first request with the kind), "base" (the baseline's count for the
+    same kind and verdict) only when `base_results` is given}}. A request with two notes counts in both rows;
+    `rows` is empty when no result carries a note."""
+    ran = [r for r in results if r.get("eval_result") != "SKIP"]
+    counts = _note_kind_counts(results)
+    bands = [band_label(b * BAND_STEP) for b in sorted({prompt_tokens(r) // BAND_STEP for r in ran})]
+    streams = [g for g in STREAM_GROUPS if any(stream_group(r) == g for r in ran)]
+    base_counts = _note_kind_counts(base_results) if base_results is not None else None
+    rows = []
+    for (code, verdict), row in counts.items():
+        out = {"code": code, "label": grading.CODES[code].label, "verdict": verdict, "requests": row["requests"],
+               "share_pct": 100.0 * row["requests"] / len(ran) if ran else None,
+               "bands": {b: row["bands"].get(b, 0) for b in bands},
+               "streams": {g: row["streams"].get(g, 0) for g in streams}, "first": row["first"]}
+        if base_counts is not None:
+            base_row = base_counts.get((code, verdict))
+            out["base"] = base_row["requests"] if base_row else 0
+        rows.append(out)
+    rows.sort(key=lambda row: (-row["requests"], row["verdict"] != "FAIL", row["code"]))
+    return {"bands": bands, "streams": streams, "ran": len(ran), "rows": rows}
+
+
+def anomaly_kind_table(results, base_results=None):
+    """The "Anomalies by kind" table over `results` (and the `Base`/`Δ` columns of `base_results`, counted on the same
+    paired requests), or None when fewer than ANOMALY_KIND_MIN requests are WARN or FAIL, so short runs stay short.
+    A band or stream group gets a column only where an anomaly of the run falls, and `First seen` shows the case
+    number (`R013`), not the full case id: a label cut to "schema problem in …" is worth more than a column of zeros or
+    a long id. A narrow terminal narrows the label column only as far as it must, then drops the band columns right to
+    left, then the stream columns, then the baseline and the first-seen id."""
+    if len(_anomaly_results(results)) < ANOMALY_KIND_MIN:
+        return None
+    kinds = anomaly_kinds(results, base_results=base_results)
+    if not kinds["rows"]:
+        return None
+    bands = [b for b in kinds["bands"] if any(row["bands"][b] for row in kinds["rows"])]
+    streams = [g for g in kinds["streams"] if any(row["streams"][g] for row in kinds["rows"])]
+    has_base = base_results is not None
+    header = (["Kind", "Verdict", "Requests", "Share"] + bands + streams
+              + (["Base", "\u0394"] if has_base else []) + ["First seen"])
+    aligns = ["l", "l", "r", "r"] + ["r"] * (len(bands) + len(streams)) + (["r", "r"] if has_base else []) + ["l"]
+    drop = (list(reversed(bands)) + list(reversed(streams)) + (["Base", "\u0394"] if has_base else []) + ["First seen"])
+    rows = []
+    for row in kinds["rows"]:
+        cells = [row["label"], Cell(row["verdict"], "fail" if row["verdict"] == "FAIL" else "warn"),
+                 F.num(row["requests"]), _share_text(row["share_pct"])]
+        cells += [F.num(row["bands"][b]) for b in bands]
+        cells += [F.num(row["streams"][g]) for g in streams]
+        if has_base:
+            cells += [F.num(row["base"]), "%+d" % (row["requests"] - row["base"])]
+        cells.append(Cell((row["first"] or "").split("_", 1)[0] or F.DASH, "id"))
+        rows.append(cells)
+    dirs = {header.index("\u0394"): "down"} if has_base else {}
+    return Table(header, rows, aligns=aligns, dirs=dirs, shrink=(("Kind", 14),), drop=tuple(drop), mid=("First seen",))
+
+
+def _share_text(share_pct):
+    """The `Share` column: `F.pct`, except a nonzero share below one percent shows as `<1%` so a kind of a couple of
+    requests of a long run does not read as zero."""
+    if share_pct is None or share_pct <= 0.0 or share_pct >= 1.0:
+        return F.pct(share_pct)
+    return "<1%"
+
+
+def anomaly_details(results):
+    """The individual problems behind the kinds: `[(kind label, problem, requests)]` of a schema note's `items` and of
+    the difference kind a ref_diff note carries, each counted over the distinct requests that name it, most frequent
+    first. Returns `(rows, hidden)`: `rows` clipped to ANOMALY_DETAIL_SHOWN, `hidden` how many problem kinds were left
+    out."""
+    by_problem = {}
+    for r in _anomaly_results(results):
+        for n in grading.result_notes(r):
+            for item in n.get("items") or ():
+                by_problem.setdefault((n["code"], item), set()).add(r.get("id"))
+    problems = sorted(((grading.CODES[code].label, item, len(ids)) for (code, item), ids in by_problem.items()),
+                      key=lambda p: (-p[2], p[0], p[1]))
+    return problems[:ANOMALY_DETAIL_SHOWN], len(problems) - min(ANOMALY_DETAIL_SHOWN, len(problems))
+
+
+def anomaly_detail_blocks(results):
+    """The blocks of the recurring problems behind the kinds (a schema note's `items`, the difference kind a ref_diff
+    note carries): the clipped `anomaly_details` table, with a note saying how many problem kinds were left out.
+    [] when no note carries any."""
+    problems, hidden = anomaly_details(results)
+    if not problems:
+        return []
+    rows = [[label, clip(problem, 60), F.num(n)] for label, problem, n in problems]
+    out = [Table(["Kind", "Problem", "Requests"], rows, aligns=["l", "l", "r"])]
+    if hidden:
+        out.append(Note("%d more kinds of problem not shown." % hidden))
+    return out
+
+
+def short_anomalies(results):
+    """The shortened anomaly list for the run `anomaly_kind_table` shows: every FAIL request and the first
+    ANOMALY_KIND_SHOWN requests of each WARN kind (a request counts under every kind it carries, so a WARN stays
+    visible while one of its kinds still has room; a WARN with no code, which a legacy `fail_reason` may leave, shows
+    too). Returns `(items, hidden)`: items are the usual `[(case id, verdict, reason)]` in run order, and `hidden` the
+    `(requests left out, [(code, requests of that kind left out)] most frequent first)` they are not shown for."""
+    res = _anomaly_results(results)
+    shown, hidden = collections.Counter(), collections.Counter()
+    items = []
+    for r in res:
+        verdict = r["eval_result"]
+        codes = _note_codes(r)
+        if verdict == "FAIL" or not codes or any(shown[c] < ANOMALY_KIND_SHOWN for c in codes):
+            items.append((r.get("id"), verdict, r.get("fail_reason")))
+            if verdict == "WARN":
+                shown.update(codes)
+        else:
+            hidden.update(codes)
+    out = sorted(hidden.items(), key=lambda kv: (-kv[1], kv[0]))
+    return items, (len(res) - len(items), out)
+
+
+def anomaly_more_note(hidden):
+    """The note that closes a shortened anomaly list: the requests left out and the kinds they carry
+    (`… and 43 more (schema 24 · off_pattern 16)`; one kind names itself), or None when nothing was left out."""
+    n, by_code = hidden
+    if not n:
+        return None
+    what = by_code[0][0] if len(by_code) == 1 else " \u00b7 ".join("%s %d" % (code, k) for code, k in by_code)
+    return Note("\u2026 and %d more (%s)" % (n, what))
+
+
+def anomaly_kind_summary(results, limit=8):
+    """One line of the per-kind counts for the triage output (`schema 31 · repeat_calls 6`), most frequent first, or
+    None when no result carries a note. The `limit` most frequent kinds show, the rest fold into `+N more`."""
+    counts = collections.Counter(c for r in _anomaly_results(results) for c in _note_codes(r))
+    if not counts:
+        return None
+    pairs = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    parts = ["%s %d" % (code, n) for code, n in pairs[:limit]]
+    if len(pairs) > limit:
+        parts.append("+%d more" % (len(pairs) - limit))
+    return " \u00b7 ".join(parts)
 
 
 # -- run description -----------------------------------------------------------------------------------------

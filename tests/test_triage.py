@@ -60,6 +60,24 @@ class Triage(unittest.TestCase):
         self.assertIn("WARN c3", out)
         self.assertNotIn("c1 ", out)
 
+    def test_per_kind_line_under_the_verdicts(self):
+        schema = "schema: bash unknown key 'd' (omp drops it)"
+        self.write([header(suite="conv-3"),
+                    result("c1", "WARN", schema,
+                           notes=[grading.make_note("schema", schema,
+                                                    items=["bash unknown key 'd' (omp drops it)"])]),
+                    result("c2", "WARN", "schema: bash missing required 'i'"),
+                    result("c3", "FAIL", "Empty response (no content and no tool calls)"),
+                    {"type": "end", "interrupted": False}])
+        out = self.run_cli()
+        self.assertIn("0 PASS · 2 WARN · 1 FAIL · 0 SKIP", out)
+        self.assertIn("schema 2 · empty 1", out)
+        path = os.path.join(self.dir, "clean.jsonl")
+        self.write([header(suite="conv-3"), result("c1", "PASS"), {"type": "end", "interrupted": False}], path=path)
+        out = self.run_cli(files=[path])
+        self.assertIn("1 PASS · 0 WARN · 0 FAIL · 0 SKIP", out)
+        self.assertNotIn("schema", out)
+
     def test_second_run_shows_nothing_new(self):
         self.run_cli()
         out = self.run_cli()

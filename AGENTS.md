@@ -93,6 +93,9 @@ is realistic, so speed and cache behaviour at depth are measured too.
   go to stderr) using the same calculation helpers as the tables, without answer content or tool-call arguments.
   `--export-cases FILE.csv` exports the per-case rows as CSV (overwriting existing files; works with `--state` and
   live runs).
+- `--all-anomalies` keeps the whole anomaly list under the `Anomalies by kind` table; by default that table takes the
+  overview and the list keeps every `FAIL` plus the first three requests of each `WARN` kind. Display state like
+  `--icons` (set through `report.set_all_anomalies`), so it is in `RESUME_PRESENTATION`.
 - `--leaderboard [NAME ...]` (`bench/leaderboard.py`) loads saved runs (paths, dirs, globs, or substrings; default: the
   states folder), groups comparable runs by `(suite, fixture_sha256, selection)`, ranks them (`--sort`), supports
   `--latest`, `--common`, `--reference FILE --match RULE`, `--by-band [--metric ...]`, and emits `tui`, `markdown`, or
@@ -144,7 +147,11 @@ gitignored `--names` file. The user decides what session content may be publishe
 - WARN for schema problems, early stops, off-pattern first steps and invalid syntax in written files.
 - PASS otherwise. "Same tools as recorded" is information, not a verdict.
 - Every result carries `notes` (`[{"code": ..., "text": ...}]`; `[]` on PASS/SKIP), and `fail_reason` is joined from
-  them with `"; "`. Closed code table in `grading.CODES`:
+  them with `"; "`. A note may carry `"items"`: the individual problems a `schema` note joins (`make_note` keeps them;
+  `grade` passes all the problems it found, even the ones the text folds into "(+N more)"), and for a `ref_diff` note
+  the kind of difference (`other tool`, `bash command differs`, ...). Closed code table in `grading.CODES`, one
+  `CodeSpec(verdict, compares_with_recording, description, label)` per code; the `label` is the human kind name the
+  "Anomalies by kind" table shows, which `README.md` documents (a test checks its table against `CODES`):
   - FAIL: `error`, `length`, `empty`, `bad_json`, `unknown_tool`, `markup_text`, `repeat_calls`, `repeat_text`,
     `compaction_calls`, `compaction_short`, `compaction_headings`, `judge_verdict`.
   - WARN: `intent_long`, `markup_args`, `path_dir`, `path_glob`, `write_syntax`, `schema`, `call_twice`,
@@ -154,7 +161,8 @@ gitignored `--names` file. The user decides what session content may be publishe
   - FAIL/WARN: `validator` (smoke/sanity).
   - Codes marked `*` have `compares_with_recording=True`; `reference._kept_notes` filters by this flag while
     `build_checks.broken()` keeps only `off_pattern` WARNs usable (`code != "off_pattern"`). Legacy state files
-    without `notes` fall back via `grading.notes_from_reason()`.
+    without `notes` fall back via `grading.notes_from_reason()`; it derives `items` from the joined text, so a problem
+    the text folded into "(+N more)" cannot be read back (shipped replay states re-grade on load and get real `items`).
 - The first action category (`look`, `wait`, `change`, `delegate`, `plan`, `<text>`) is accepted at a turn when the
   recording took it or at least two distinct reference models did. Several quants or runs of one model count once.
   Argument-level agreement is not built.
@@ -179,6 +187,21 @@ gitignored `--names` file. The user decides what session content may be publishe
   another configuration.
 - References (`fixtures/refs/`) are the expected answers and the only input of `tools/build_checks.py`. Samples
   (`fixtures/samples/`) are for comparison only.
+- `bench/results.py` turns the notes into the report's `Anomalies by kind` table: `anomaly_kinds` groups the WARN and
+  FAIL requests by `(note code, verdict)` with per-band and per-stream-group counts (band and stream groups come from
+  the requests that ran, so a column always matches the other tables; a request with two notes counts in both rows),
+  `anomaly_kind_table` draws it with a `Base`/`Δ` pair when `--compare-state` gives it the baseline's results, and
+  `anomaly_detail_blocks` draws the recurring problems out of the notes' `items`. The table gives a band or stream
+  group no column when no anomaly falls in it and shows `First seen` as the case number (`R013`); a narrow terminal
+  narrows the label column only as far as it must before band, stream, baseline and id columns give way right to
+  left, and `report.dropped_columns_note` (`Table.dropped_columns`) names the ones that did not fit under the table.
+  `compare.run_blocks` shows both only
+  when more than `ANOMALY_KIND_MIN` requests are WARN or FAIL, and then shortens the anomaly list to every FAIL plus
+  the first `ANOMALY_KIND_SHOWN` requests of each WARN kind (`short_anomalies`, closed by `anomaly_more_note`:
+  `… and 43 more (schema 24 · off_pattern 16)`); `--all-anomalies` (`report.set_all_anomalies`) keeps the whole list,
+  and chat formats list their WARNs under the transcript turns anyway, so nothing is shortened there.
+  `anomaly_kind_summary` is the same grouping as one line for `tools/triage_states.py`, and
+  `summary.anomaly_kinds` is it as data for `--report-format json`.
 
 ### Servers
 Detection, telemetry and prefill progress per server are in `bench/backend.py`, `bench/telemetry.py` and

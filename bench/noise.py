@@ -488,9 +488,9 @@ def first_calls_difference(runs, analysis):
         for i in range(len(runs)):
             ri = runs[i]["results"][cid]
             for j in range(i + 1, len(runs)):
-                reason = reference.difference(runs[j]["results"][cid], ri, "calls")
-                if reason is not None:
-                    return cid, reason
+                diff = reference.difference(runs[j]["results"][cid], ri, "calls")
+                if diff is not None:
+                    return cid, diff.text
     return None
 
 

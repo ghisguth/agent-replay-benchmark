@@ -683,22 +683,24 @@ def fail_lines(results, title):
     return lines
 
 
-def run_blocks(e, comparison=None, cases=None, anomalies=None, titles=True, interrupted=None):
-    """Report blocks for one finished (endpoint, model): its heading and `### Results` (the verdict counts, then the
-    case table when given), the context breakdown, `### Metrics` (with the baseline's column and the change when there is
-    a baseline.Comparison), the context bands and the anomalies. titles=False leaves out the two headings (the live
-    terminal table printed them already)."""
-    all_res = list(e["results"].values())
-    res, bres, out_cmp = all_res, None, None
-    if comparison is not None:
-        if not comparison:
-            out_cmp = report.Line("no common requests with the baseline %s (baseline %d, this run %d): nothing to compare"
-                                  % (comparison.base["label"], comparison.n_base, comparison.n_this))
-        else:
-            res, bres = comparison.this_results, comparison.base_results
-            if comparison.partial:
-                out_cmp = report.Line("compared on %d common requests (baseline %d, this run %d)"
-                                      % (len(comparison.ids), comparison.n_base, comparison.n_this))
+def _comparison_view(all_res, comparison):
+    """`(results, baseline results, note)` a run is shown with: the common requests of a comparison, and a line when
+    the baseline shares none or only some of the requests."""
+    if comparison is None:
+        return all_res, None, None
+    if not comparison:
+        note = report.Line("no common requests with the baseline %s (baseline %d, this run %d): nothing to compare"
+                           % (comparison.base["label"], comparison.n_base, comparison.n_this))
+        return all_res, None, note
+    note = None
+    if comparison.partial:
+        note = report.Line("compared on %d common requests (baseline %d, this run %d)"
+                           % (len(comparison.ids), comparison.n_base, comparison.n_this))
+    return comparison.this_results, comparison.base_results, note
+
+
+def _result_head_blocks(e, all_res, ref_stats, titles, interrupted):
+    """The headings, the verdict counts, the reference line and the notes that open a run's report."""
     out = []
     if titles:
         title = decoded_model(e["name"], e.get("model_info"))
@@ -707,7 +709,6 @@ def run_blocks(e, comparison=None, cases=None, anomalies=None, titles=True, inte
         out += ["## " + title, "### Results"]
     out.append(R.counts_line(R.verdict_counts(all_res), R.tools_agreement(all_res), R.in_line_share(all_res)))
     floor = e.get("noise_floor")
-    ref_stats = ref.stats(all_res, floor=floor)
     if ref_stats:
         out.append(report.Line(ref.line(ref_stats, floor=floor)))
         cov_note = ref.coverage_note(ref_stats)
@@ -721,19 +722,61 @@ def run_blocks(e, comparison=None, cases=None, anomalies=None, titles=True, inte
         ))
     if interrupted:
         out.append(R.interrupted_line(interrupted, len(all_res)))
-    if cases is not None:
-        c_list = cases if isinstance(cases, list) else [cases]
-        if out_cmp:
-            if c_list and isinstance(c_list[0], report.Note) and "compared with:" in str(c_list[0]):
-                out += [c_list[0], out_cmp] + c_list[1:]
-            else:
-                out += [out_cmp] + c_list
-            out_cmp = None
-        else:
-            out += c_list
-    elif out_cmp:
-        out.append(out_cmp)
-        out_cmp = None
+    return out
+
+
+def _case_blocks(cases, cmp_note):
+    """The case table blocks, with the comparison note after a leading `compared with:` note or before the cases."""
+    if cases is None:
+        return [cmp_note] if cmp_note else []
+    c_list = cases if isinstance(cases, list) else [cases]
+    if not cmp_note:
+        return list(c_list)
+    if c_list and isinstance(c_list[0], report.Note) and "compared with:" in str(c_list[0]):
+        return [c_list[0], cmp_note] + c_list[1:]
+    return [cmp_note] + c_list
+
+
+def _anomaly_blocks(res, bres):
+    """The anomalies by kind (with their recurring problems) and the anomaly list."""
+    out = []
+    table = R.anomaly_kind_table(res, base_results=bres)
+    # the kinds table summarizes the list, so the list keeps every FAIL and a few examples of each WARN kind
+    only_examples = table is not None and not report.is_chat() and not report.all_anomalies()
+    items, hidden = R.short_anomalies(res) if only_examples else (R.anomalies(res), None)
+    if table is not None:
+        # a column that does not fit leaves its counts out of the table without a trace, so name the ones that went
+        out += ["### Anomalies by kind", table,
+                report.dropped_columns_note(table, "band and stream columns")] + R.anomaly_detail_blocks(res)
+    if items and report.is_chat():  # the transcript already showed each one under its turn: list only the FAILs
+        warns = sum(1 for _, v, _ in items if v == "WARN")
+        items = [it for it in items if it[1] != "WARN"]
+        if warns:
+            out += ["### Anomalies", Note("%d WARN shown under their turns above%s." % (
+                warns, "; the FAILs follow" if items else ""))]
+            if items:
+                out.append(R.anomaly_block(items))
+            return out
+    if items:
+        out += ["### Anomalies", R.anomaly_block(items)]
+        more = R.anomaly_more_note(hidden) if hidden else None
+        if more:
+            out.append(more)
+    return out
+
+
+def run_blocks(e, comparison=None, cases=None, titles=True, interrupted=None):
+    """Report blocks for one finished (endpoint, model): its heading and `### Results` (the verdict counts, then the
+    case table when given), the context breakdown, `### Metrics` (with the baseline's column and the change when
+    there is a baseline.Comparison), the context bands, the anomalies by kind with their recurring problems when the
+    run has enough of them, and the anomaly list. titles=False leaves out the two headings (the live terminal table
+    printed them already)."""
+    all_res = list(e["results"].values())
+    res, bres, cmp_note = _comparison_view(all_res, comparison)
+    floor = e.get("noise_floor")
+    ref_stats = ref.stats(all_res, floor=floor)
+    out = _result_head_blocks(e, all_res, ref_stats, titles, interrupted)
+    out += _case_blocks(cases, cmp_note)
     bd = R.breakdown_table(all_res, base_results=bres)
     if bd is not None:
         out += ["### By context", bd, report.wider_terminals_note(bd)]
@@ -764,19 +807,7 @@ def run_blocks(e, comparison=None, cases=None, anomalies=None, titles=True, inte
     changes = R.verdict_changes(res, bres) if bres else []
     if changes:
         out += ["### Verdict changes", R.changes_block(changes)]
-    items = anomalies if anomalies is not None else R.anomalies(res)
-    if items and report.is_chat():  # the transcript already showed each one under its turn: list only the FAILs
-        warns = sum(1 for _, v, _ in items if v == "WARN")
-        items = [it for it in items if it[1] != "WARN"]
-        if warns:
-            out += ["### Anomalies", Note("%d WARN shown under their turns above%s." % (
-                warns, "; the FAILs follow" if items else ""))]
-            if items:
-                out.append(R.anomaly_block(items))
-            return out
-    if items:
-        out += ["### Anomalies", R.anomaly_block(items)]
-    return out
+    return out + _anomaly_blocks(res, bres)
 
 
 def md_renderer():

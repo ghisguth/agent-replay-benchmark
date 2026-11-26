@@ -19,6 +19,7 @@ from bench import (
     state,
 )
 from bench import reference as ref
+from bench.cases import grading
 
 
 def call(name, **args):
@@ -32,7 +33,10 @@ def res(calls=(), content="", verdict="PASS", reason="", tokens=10, kind="turn")
 
 class Difference(unittest.TestCase):
     def d(self, a, b, match="calls"):
-        return ref.difference(a, b, match)
+        """The reason `a` is not the same as `b` under `match` (`calls` default), or None; the note kind is checked in
+        RefDiffKinds."""
+        diff = ref.difference(a, b, match)
+        return diff.text if diff is not None else None
 
     def test_identical(self):
         a = res([call("bash", command="ls"), call("read", path="a")])
@@ -80,9 +84,61 @@ class Difference(unittest.TestCase):
         self.assertEqual(self.d(a, b, "exact"), "text before the calls differs")
 
 
+class RefDiffKinds(unittest.TestCase):
+    """The kind each difference carries (`Diff.kind`), so the "Anomalies by kind" detail table groups ref_diff notes
+    without parsing the reason text."""
+
+    def kind(self, a, b, match="calls"):
+        diff = ref.difference(a, b, match)
+        self.assertIsNotNone(diff, (a, b, match))
+        return diff.kind
+
+    def test_kind_of_each_difference(self):
+        cases = [
+            (res(content="done"), res(content="finished"), "calls", "text differs"),
+            (res(content="done"), res([call("bash", command="ls")]), "calls", "text answer vs tool calls"),
+            (res([call("read", path="a")]), res([call("bash", command="ls")]), "calls", "other tool"),
+            (res([call("bash", command="ls")]), res([call("bash", command="pwd")]), "calls", "bash command differs"),
+            (res([call("bash", command="ls", cwd="/x")]), res([call("bash", command="pwd", cwd="/y")]), "calls",
+             "bash command, cwd differ"),
+            (res([{"function": {"name": "bash", "arguments": "ls -la"}}]),
+             res([{"function": {"name": "bash", "arguments": "ls"}}]), "calls", "bash arguments differ"),
+            (res([call("read", path="a"), call("read", path="b")]), res([call("read", path="a")]), "calls",
+             "different number of calls"),
+            (res([call("bash", command="ls")], content="Let me look."),
+             res([call("bash", command="ls")], content="I will look."), "exact", "text differs before the calls"),
+            (res([call("bash", command="ls", i="here")]), res([call("bash", command="ls", i="there")]), "exact",
+             "bash i differs"),
+        ]
+        for a, b, match, expected in cases:
+            self.assertEqual(self.kind(a, b, match), expected, expected)
+
+    def test_targets_kinds(self):
+        self.assertEqual(ref.targets_difference(res([call("read", path="a")]), res([call("read", path="b")])).kind,
+                         "other file")
+        self.assertEqual(ref.targets_difference(res([call("find", path="a")]), res([call("find", path="b")])).kind,
+                         "other path")
+        self.assertEqual(ref.targets_difference(res([call("bash", command="ls")]),
+                                                res([call("bash", command="pwd")])).kind, "other programs")
+
+    def test_the_ref_diff_note_carries_its_kind(self):
+        out = ref.judge(res([call("read", path="a")]), res([call("read", path="b")]), "targets", "REF")
+        self.assertEqual(out["eval_result"], "WARN")
+        self.assertEqual(out["notes"][0], grading.make_note("ref_diff", "call 1 read: other file (a vs b)",
+                                                          items=["other file"]))
+        out = ref.judge(res([call("bash", command="ls")]), res(content="done"), "step", "REF")
+        self.assertEqual(out["notes"][0]["items"], ["other first step"])
+
+    def test_a_match_keeps_no_ref_diff_note(self):
+        a, b = res([call("bash", command="ls")]), res([call("bash", command="ls")])
+        out = ref.judge(a, b, "calls", "REF")
+        self.assertEqual((out["eval_result"], out["notes"]), ("PASS", []))
+
+
 class Targets(unittest.TestCase):
     def d(self, a, b):
-        return ref.targets_difference(a, b)
+        diff = ref.targets_difference(a, b)
+        return diff.text if diff is not None else None
 
     def test_read_line_ranges_and_whitespace_are_ignored(self):
         a, b = res([call("read", path="a.cs:10-20")]), res([call("read", path=" a.cs ")])
@@ -167,6 +223,16 @@ class Judge(unittest.TestCase):
         self.assertTrue(out["ref"]["tools"] and not out["ref"]["calls"])
         self.assertTrue(0 < out["ref"]["sim"] < 1)
 
+    def test_exact_match_also_checks_the_intent_argument(self):
+        a = res([call("todo", todos=[{"id": "1"}], i="plan the tests")], reason="same as recorded: todo")
+        b = res([call("todo", todos=[{"id": "1"}], i="write the tests")])
+        self.assertEqual(self.j(a, b, "calls")["eval_result"], "PASS")  # the intent is not part of `calls`
+        out = self.j(a, b, "exact")
+        self.assertEqual((out["eval_result"], out["fail_reason"]), ("WARN", "call 1 todo: i differs"))
+        self.assertEqual(out["notes"][0]["code"], "ref_diff")
+        self.assertEqual(out["notes"][0]["items"], ["todo i differs"])
+        self.assertTrue(out["ref"]["calls"] and not out["ref"]["text"])
+
     def test_step_match_compares_the_first_action_category(self):
         a, b = res([call("read", path="a")]), res([call("grep", pattern="x")])
         self.assertEqual(self.j(a, b, "step")["eval_result"], "PASS")  # both look
@@ -180,7 +246,7 @@ class Judge(unittest.TestCase):
         self.assertEqual((out["eval_result"], out["fail_reason"]), ("WARN", "schema: read missing required 'path'"))
 
     def test_kept_notes_keeps_schema_with_semicolon_and_drops_off_pattern(self):
-        schema_note = {"code": "schema", "text": "schema: bash a; bash b"}
+        schema_note = grading.make_note("schema", "schema: bash a; bash b", items=["bash a", "bash b"])
         off_note = {"code": "off_pattern", "text": "off pattern: look (reference models: change)"}
         m = res([call("read", path="a")], verdict="WARN", reason=schema_note["text"] + "; " + off_note["text"])
         m["notes"] = [schema_note, off_note]
@@ -188,7 +254,8 @@ class Judge(unittest.TestCase):
         out = self.j(m, dict(m, eval_result="PASS"), "step")
         self.assertEqual((out["eval_result"], out["fail_reason"], out["notes"]),
                          ("WARN", "schema: bash a; bash b", [schema_note]))
-        # Same when notes must be derived from fail_reason without stored notes
+        # Same when notes must be derived from fail_reason without stored notes (the fallback splits the joined text
+        # back into the same items)
         m_old = res([call("read", path="a")], verdict="WARN", reason=schema_note["text"] + "; " + off_note["text"])
         self.assertEqual(ref._kept_notes(m_old), [schema_note])
 
@@ -196,7 +263,8 @@ class Judge(unittest.TestCase):
         a = res([call("bash", command="ls")])
         b = res([call("bash", command="pwd")])
         warn = self.j(a, b, "calls")
-        self.assertEqual(warn["notes"], [{"code": "ref_diff", "text": "call 1 bash: command differs"}])
+        self.assertEqual(warn["notes"], [grading.make_note("ref_diff", "call 1 bash: command differs",
+                                                          items=["bash command differs"])])
         ok = self.j(a, dict(a), "calls")
         self.assertEqual(ok["notes"], [])
 
@@ -283,9 +351,10 @@ class Programs(unittest.TestCase):
         self.assertEqual(P2('cd a && echo "x'), ("cd", "echo"))
 
     def test_warn_text_uses_fixed_sets(self):
-        why = ref.targets_difference(res([call("bash", command="grep -n 'a\\|b' f | head")]),
-                                     res([call("bash", command="cat > f <<'EOF'\nx; y\nEOF")]))
-        self.assertEqual(why, "call 1 bash: other programs (grep, head vs cat)")
+        diff = ref.targets_difference(res([call("bash", command="grep -n 'a\\|b' f | head")]),
+                                      res([call("bash", command="cat > f <<'EOF'\nx; y\nEOF")]))
+        self.assertEqual(diff.text, "call 1 bash: other programs (grep, head vs cat)")
+        self.assertEqual(diff.kind, "other programs")
 
 
 P2 = ref.programs
