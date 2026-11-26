@@ -65,6 +65,34 @@ def paused_note(results):
         "" if n == 1 else " in the worst case")
 
 
+STALL_GAP_MIN_MS = 5000
+STALL_GAP_MULT = 50
+
+
+def stalled_gap_ms(r):
+    """Longest inter-chunk gap in ms when a completed request stalled mid-stream, else None.
+    A request stalled when max_ms > max(5000, 50 * p50_ms)."""
+    if r.get("error") or r.get("eval_result") == "SKIP":
+        return None
+    gaps = r.get("gaps")
+    if not isinstance(gaps, dict):
+        return None
+    max_ms, p50_ms = gaps.get("max_ms"), gaps.get("p50_ms")
+    if max_ms is None or p50_ms is None:
+        return None
+    return max_ms if max_ms > max(STALL_GAP_MIN_MS, STALL_GAP_MULT * p50_ms) else None
+
+
+def stalled_note(results):
+    """One sentence listing requests that stalled mid-stream, or None."""
+    stalled = [(r, ms) for r in results for ms in (stalled_gap_ms(r),) if ms is not None]
+    if not stalled:
+        return None
+    n = len(stalled)
+    parts = ["%s (%.1f s)" % (str(r.get("id") or "?").split("_", 1)[0], ms / 1000.0) for r, ms in stalled]
+    return "%d request%s stalled mid-stream: %s" % (n, "" if n == 1 else "s", ", ".join(parts))
+
+
 def speculation(r):
     return R.speculation(r)
 

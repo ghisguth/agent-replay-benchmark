@@ -410,5 +410,146 @@ class LoadOldStateTest(unittest.TestCase):
         self.assertEqual(bad["fail_reason"], bad["error"])
 
 
+def _reason_chunk(text):
+    return {"object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"reasoning_content": text}}]}
+
+
+class StreamTtfaAndGapsTests(unittest.TestCase):
+    def _acc(self, start=100.0):
+        return transport._StreamAcc(start, 8192, 600, {})
+
+    def test_reasoning_then_content_ttft_vs_ttfa(self):
+        acc = self._acc(100.0)
+        acc.feed(_reason_chunk("think 1"), 101.0)
+        acc.feed(_reason_chunk("think 2"), 102.5)
+        acc.feed(text_chunk("Answer"), 104.0)
+        acc.feed(finish_chunk("stop"), 104.1)
+        m = acc.finish(4.1)
+        self.assertEqual(m["ttft_ms"], 1000)
+        self.assertEqual(m["ttfa_ms"], 4000)
+        self.assertEqual(m["gaps"]["n"], 2)
+        self.assertEqual(m["gaps"]["max_ms"], 1500)
+        self.assertEqual(m["gaps"]["over_1s"], 2)
+
+    def test_no_reasoning_ttfa_equals_ttft_and_zero_ttfa_preserved(self):
+        acc = self._acc(100.0)
+        acc.feed(text_chunk("Hi"), 100.0)
+        acc.feed(finish_chunk("stop"), 100.2)
+        m = acc.finish(0.2)
+        self.assertEqual(m["ttft_ms"], 0)
+        self.assertEqual(m["ttfa_ms"], 0)
+        self.assertIsNone(m["gaps"])
+
+    def test_inline_think_tags_split_and_leading_whitespace(self):
+        acc = self._acc(10.0)
+        acc.feed(text_chunk("  \n"), 10.5)
+        acc.feed(text_chunk("<thi"), 10.6)
+        acc.feed(text_chunk("nk>hmm"), 11.0)
+        acc.feed(text_chunk(" still</thi"), 12.0)
+        acc.feed(text_chunk("nk>"), 12.5)
+        acc.feed(text_chunk("\n\n"), 12.6)
+        acc.feed(text_chunk("Actual answer"), 13.0)
+        acc.feed(finish_chunk("stop"), 13.1)
+        m = acc.finish(3.1)
+        self.assertEqual(m["ttft_ms"], 500)
+        self.assertEqual(m["ttfa_ms"], 3000)
+        self.assertEqual(m["content"], "Actual answer")
+
+    def test_partial_non_think_tag_keeps_ttft_timestamp(self):
+        acc = self._acc(10.0)
+        acc.feed(text_chunk("<"), 10.5)
+        acc.feed(text_chunk("div>hi"), 11.0)
+        acc.feed(finish_chunk("stop"), 11.1)
+        m = acc.finish(1.1)
+        self.assertEqual(m["ttft_ms"], 500)
+        self.assertEqual(m["ttfa_ms"], 500)
+
+    def test_reasoning_only_answer_has_none_ttfa(self):
+        acc = self._acc(10.0)
+        acc.feed(_reason_chunk("only thinking"), 11.0)
+        acc.feed(finish_chunk("stop"), 12.0)
+        m = acc.finish(2.0)
+        self.assertEqual(m["ttft_ms"], 1000)
+        self.assertIsNone(m["ttfa_ms"])
+
+        acc2 = self._acc(10.0)
+        acc2.feed(text_chunk("<think>inline only"), 11.0)
+        acc2.feed(finish_chunk("stop"), 12.0)
+        m2 = acc2.finish(2.0)
+        self.assertIsNone(m2["ttfa_ms"])
+
+    def test_tool_call_only_answer_has_ttfa(self):
+        acc = self._acc(10.0)
+        acc.feed(_reason_chunk("plan"), 11.0)
+        acc.feed(tool_chunk(name="read", args='{"path": "a.py"}'), 12.5)
+        acc.feed(finish_chunk("tool_calls"), 12.6)
+        m = acc.finish(2.6)
+        self.assertEqual(m["ttft_ms"], 1000)
+        self.assertEqual(m["ttfa_ms"], 2500)
+
+    def test_progress_and_unchanged_mtplx_do_not_reset_gap_timer(self):
+        acc = self._acc(0.0)
+        # First token at 1.0s via mtplx_progress without choices
+        acc.feed({"mtplx_progress": {"phase": "generating", "completion_tokens": 0, "heartbeat": True}}, 0.5)
+        self.assertIsNone(acc.ttft)
+        acc.feed({"mtplx_progress": {"phase": "generating", "completion_tokens": 1}}, 1.0)
+        self.assertEqual(acc.ttft, 1.0)
+        # Unchanged heartbeat and prompt_progress must not record a gap or reset _last_tok_at
+        acc.feed({"mtplx_progress": {"phase": "generating", "completion_tokens": 1, "heartbeat": True}}, 1.8)
+        acc.feed({"prompt_progress": {"total": 100, "cache": 0, "processed": 100, "time_ms": 50}}, 2.2)
+        acc.feed({"choices": [{"index": 0, "delta": {}}]}, 2.4)
+        # Advancing mtplx_progress at 3.5s -> gap from 1.0s = 2500 ms
+        acc.feed({"mtplx_progress": {"phase": "generating", "completion_tokens": 2}}, 3.5)
+        acc.feed(finish_chunk("stop"), 3.6)
+        m = acc.finish(3.6)
+        self.assertEqual(m["gaps"]["n"], 1)
+        self.assertEqual(m["gaps"]["max_ms"], 2500)
+        self.assertEqual(m["gaps"]["over_1s"], 1)
+
+    def test_known_gap_sequence_histogram_percentiles(self):
+        acc = self._acc(0.0)
+        t = 1.0
+        acc.feed(text_chunk("0"), t)
+        # 98 fast gaps of 20 ms, then 2 slow gaps of 1500 ms and 2300 ms
+        for _ in range(98):
+            t += 0.02
+            acc.feed(text_chunk("a"), t)
+        t += 1.5
+        acc.feed(text_chunk("b"), t)
+        t += 2.3
+        acc.feed(text_chunk("c"), t)
+        acc.feed(finish_chunk("stop"), t + 0.01)
+        m = acc.finish(t + 0.01)
+        g = m["gaps"]
+        self.assertEqual(g["n"], 100)
+        self.assertEqual(g["max_ms"], 2300)
+        self.assertEqual(g["over_1s"], 2)
+        self.assertLessEqual(g["p50_ms"], g["p99_ms"])
+        self.assertLessEqual(g["p99_ms"], g["max_ms"])
+        # Bucket around 20 ms and bucket around 1500-2300 ms
+        self.assertTrue(12 <= g["p50_ms"] <= 30, g)
+        self.assertTrue(1400 <= g["p99_ms"] <= 2300, g)
+
+    # passes-at-base: guards that result records keep the new fields and old records still load
+    def test_state_round_trip_with_and_without_new_fields(self):
+        gaps = {"n": 10, "p50_ms": 25, "p99_ms": 120, "max_ms": 150, "over_1s": 0}
+        rec = state.result_record({
+            "id": "R001_main_e0_t000", "stream": "main", "kind": "turn", "epoch": 0,
+            "content": "hi", "tool_calls": [], "ttft_ms": 100, "ttfa_ms": 400, "total_ms": 900,
+            "tokens": 12, "prompt_tokens": 500, "cached_tokens": 0, "gaps": gaps,
+            "eval_result": "PASS", "fail_reason": "",
+        })
+        loaded = state._metrics_from_record(json.loads(json.dumps(rec)))
+        self.assertEqual(loaded["ttfa_ms"], 400)
+        self.assertEqual(loaded["gaps"], gaps)
+
+        legacy = state._metrics_from_record({
+            "type": "result", "id": "R002_main_e0_t001", "content": "ok",
+            "ttft_ms": 100, "total_ms": 200, "tokens": 5, "eval_result": "PASS",
+        })
+        self.assertIsNone(legacy.get("ttfa_ms"))
+        self.assertIsNone(legacy.get("gaps"))
+
+
 if __name__ == "__main__":
     unittest.main()

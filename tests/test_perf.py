@@ -313,5 +313,31 @@ class CacheEfficiencyTests(unittest.TestCase):
         self.assertIn("-100.0 pt (100.0% → 0.0%)", rel_lines[1])
 
 
+class StallDetectionTests(unittest.TestCase):
+    @staticmethod
+    def gap(rid, p50, mx, verdict="PASS", **extra):
+        return {"id": rid, "eval_result": verdict, **extra,
+                "gaps": {"n": 10, "p50_ms": p50, "p99_ms": mx, "max_ms": mx, "over_1s": 1}}
+
+    def test_stalled_gap_ms_thresholds_and_exclusions(self):
+        self.assertIsNone(perf.stalled_gap_ms({"id": "R001", "eval_result": "PASS"}))
+        self.assertIsNone(perf.stalled_gap_ms(self.gap("R001", 20, 5000)))
+        self.assertEqual(perf.stalled_gap_ms(self.gap("R001", 20, 5100)), 5100)
+        # p50=200 -> threshold max(5000, 10000)=10000: 8000 does not trigger, 10500 does
+        self.assertIsNone(perf.stalled_gap_ms(self.gap("R002", 200, 8000)))
+        self.assertEqual(perf.stalled_gap_ms(self.gap("R002", 200, 10500)), 10500)
+        self.assertIsNone(perf.stalled_gap_ms(self.gap("R003", 20, 9000, verdict="SKIP")))
+        self.assertIsNone(perf.stalled_gap_ms(self.gap("R004", 20, 9000, verdict="FAIL", error="boom")))
+
+    def test_stalled_note_singular_and_plural(self):
+        one = [{"id": "R044_main_e0_t043", "eval_result": "PASS",
+                "gaps": {"n": 20, "p50_ms": 20, "p99_ms": 7200, "max_ms": 7200, "over_1s": 1}}]
+        self.assertEqual(perf.stalled_note(one), "1 request stalled mid-stream: R044 (7.2 s)")
+        two = one + [{"id": "R051_main_e0_t050", "eval_result": "PASS",
+                      "gaps": {"n": 20, "p50_ms": 25, "p99_ms": 5800, "max_ms": 5800, "over_1s": 1}}]
+        self.assertEqual(perf.stalled_note(two), "2 requests stalled mid-stream: R044 (7.2 s), R051 (5.8 s)")
+        self.assertIsNone(perf.stalled_note([r(1, 1000)]))
+
+
 if __name__ == "__main__":
     unittest.main()

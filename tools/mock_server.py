@@ -124,6 +124,15 @@ def _call(i, name, args):
             "function": {"name": name, "arguments": json.dumps(args)}}
 
 
+def _split_chunks(text, n=6):
+    """Split text into up to n non-empty chunks (returning [text] when empty)."""
+    if not text:
+        return [text]
+    if len(text) < n:
+        return list(text)
+    return [text[i:i + 1] for i in range(n - 1)] + [text[n - 1:]]
+
+
 def _sanity_answer(payload, tools):
     """The right answer to a recognised sanity-suite prompt (bench/cases/sanity.py), else None."""
     msgs = payload.get("messages") or []
@@ -181,7 +190,8 @@ def _answer(payload, vary=False):
 
 
 def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0, cached_ratio=CACHED_RATIO, chunk=CHUNK,
-                paths_log=None, v0_chat_status=None, drop_stream_end=False, no_usage=False, vary_on=None):
+                paths_log=None, v0_chat_status=None, drop_stream_end=False, no_usage=False, vary_on=None,
+                stall_ms=0.0, stall_on=None):
     routes = _routes(flavor)
     in_flight = {}  # flavor mtplx: response id -> prefill_state (or None), what /v1/mtplx/snapshot lists
     lock = threading.Lock()
@@ -302,10 +312,40 @@ def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0,
                 chunks += [{"choices": [{"index": 0, "delta": {}}],
                             "prompt_progress": {"total": p_tok, "cache": 0, "processed": int(p_tok * f),
                                                 "time_ms": int(10 * f)}} for f in PROGRESS]
-            if content:
-                chunks.append({"choices": [{"index": 0, "delta": {"role": "assistant", "content": content}}]})
-            if tool_calls:
-                chunks.append({"choices": [{"index": 0, "delta": {"tool_calls": tool_calls}}]})
+            do_stall = bool(stall_ms and stall_ms > 0 and (stall_on is None or req_idx == stall_on))
+            stall_at = None
+            if do_stall:
+                if content:
+                    for i, part in enumerate(_split_chunks(content, 6)):
+                        d = {"role": "assistant", "content": part} if i == 0 else {"content": part}
+                        chunks.append({"choices": [{"index": 0, "delta": d}]})
+                    stall_at = len(chunks) - 1
+                if tool_calls:
+                    for tc_i, tc in enumerate(tool_calls):
+                        fn = tc["function"]
+                        args = fn["arguments"]
+                        if tc_i == 0:
+                            has_args = bool(args and args != "{}")
+                            chunks.append({"choices": [{"index": 0, "delta": {
+                                "tool_calls": [{"index": tc["index"], "id": tc["id"], "type": "function",
+                                                "function": {"name": fn["name"] if has_args else "",
+                                                             "arguments": ""}}]}}]})
+                            field, text = ("arguments", args) if has_args else ("name", fn["name"])
+                            for part in _split_chunks(text, 6):
+                                chunks.append({"choices": [{"index": 0, "delta": {
+                                    "tool_calls": [{"index": tc["index"], "function": {field: part}}]}}]})
+                            if not has_args and args:
+                                chunks.append({"choices": [{"index": 0, "delta": {
+                                    "tool_calls": [{"index": tc["index"], "function": {"arguments": args}}]}}]})
+                            if stall_at is None:
+                                stall_at = len(chunks) - 1
+                        else:
+                            chunks.append({"choices": [{"index": 0, "delta": {"tool_calls": [tc]}}]})
+            else:
+                if content:
+                    chunks.append({"choices": [{"index": 0, "delta": {"role": "assistant", "content": content}}]})
+                if tool_calls:
+                    chunks.append({"choices": [{"index": 0, "delta": {"tool_calls": tool_calls}}]})
             if mtplx_stream:  # decode progress rides on the content chunks, the stats on the last one
                 for c in chunks:
                     c["mtplx_progress"] = {"completion_tokens": c_tok}
@@ -339,7 +379,9 @@ def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0,
                     rid = hint if hint.startswith("chatcmpl-") else "chatcmpl-" + hint
                     ratio = payload.get("mock_cached_ratio", cached_ratio)
                     self._mtplx_prefill(rid, p_tok, min(p_tok - 1, int(p_tok * ratio)) if p_tok > 1 else 0)
-                for c in chunks:
+                for idx, c in enumerate(chunks):
+                    if stall_at is not None and idx == stall_at:
+                        time.sleep(stall_ms / 1000.0)
                     c.update(id="mock", object="chat.completion.chunk", model=MODEL)
                     self.wfile.write(b"data: " + json.dumps(c).encode() + b"\n\n")
                     self.wfile.flush()
@@ -374,10 +416,15 @@ def main(argv=None):
                     help="send no usage block at all: the client must fall back to counting streamed characters")
     ap.add_argument("--vary-on", type=int, default=None, metavar="N",
                     help="vary the answer on the N-th POST /chat/completions request (1-based)")
+    ap.add_argument("--stall-ms", type=float, default=0.0, metavar="MS",
+                    help="inject a mid-stream gap of MS milliseconds between two token chunks")
+    ap.add_argument("--stall-on", type=int, default=None, metavar="N",
+                    help="only inject --stall-ms on the N-th POST /chat/completions request (1-based)")
     args = ap.parse_args(argv)
     httpd = make_server(args.flavor, args.delay, args.log, port=args.port, cached_ratio=args.cached_ratio, chunk=args.chunk,
                         paths_log=args.paths_log, v0_chat_status=args.v0_chat_status,
-                        drop_stream_end=args.drop_stream_end, no_usage=args.no_usage, vary_on=args.vary_on)
+                        drop_stream_end=args.drop_stream_end, no_usage=args.no_usage, vary_on=args.vary_on,
+                        stall_ms=args.stall_ms, stall_on=args.stall_on)
     print("listening on http://127.0.0.1:%d/v1" % httpd.server_address[1], flush=True)
     try:
         httpd.serve_forever()

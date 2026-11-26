@@ -84,11 +84,19 @@ All non-SKIP requests (`wall_s`, `ttft_*`, `e2e_*`, `client_tps`, `e2e_tps` excl
 | `fail` | integer | requests | `FAIL` count |
 | `skip` | integer | requests | `SKIP` count |
 | `paused_note` | string \| null | — | Summary of requests excluded due to server pauses |
+| `stalled_note` | string \| null | — | Informational list of requests that stalled mid-stream |
 | `wall_s` | float | s | Sum of request wall durations |
 | `ttft_p50` | float \| null | s | Median time to first token |
 | `ttft_p90` | float \| null | s | 90th-percentile time to first token |
+| `ttfa_p50` | float \| null | s | Median time to first answer token |
+| `ttfa_p90` | float \| null | s | 90th-percentile time to first answer token |
+| `ttfa_differs` | boolean | — | `true` when any non-paused request had `ttfa_ms != ttft_ms` |
 | `e2e_p50` | float \| null | s | Median total request duration |
 | `e2e_p90` | float \| null | s | 90th-percentile total request duration |
+| `gap_p50_ms` | float \| null | ms | Median across requests of per-request median chunk gap |
+| `gap_p99_ms` | float \| null | ms | Median across requests of per-request p99 chunk gap |
+| `gap_max_ms` | integer \| null | ms | Longest inter-chunk gap across non-paused requests |
+| `gap_over_1s_reqs` | integer \| null | requests | Count of requests with at least one gap over 1 s |
 | `in` | integer | tokens | Sum of prompt tokens |
 | `cached` | integer \| null | tokens | Sum of cached prompt tokens (`null` when unreported) |
 | `out` | integer | tokens | Sum of output tokens |
@@ -170,10 +178,12 @@ One object per request in run order.
 | `verdict` | string | `PASS`, `WARN`, `FAIL`, or `SKIP` |
 | `reason` | string \| null | Grading reason or note text, else `null` |
 | `ttft_ms` | float \| null | Client time to first token in ms |
+| `ttfa_ms` | integer \| null | Client time to first answer token in ms (`null` if reasoning-only or legacy) |
 | `total_ms` | float \| null | Client total request duration in ms |
 | `prompt_tokens` | integer \| null | Prompt token count |
 | `cached_tokens` | integer \| null | Cached prompt token count (`null` when unreported) |
 | `tokens` | integer \| null | Output token count |
+| `gaps` | object \| null | Inter-chunk gap summary `{"n", "p50_ms", "p99_ms", "max_ms", "over_1s"}`, else `null` |
 | `decode_tps` | float \| null | Decode speed in tok/s (`results.request_decode_speed`) |
 | `decode_estimated` | boolean | `true` when `decode_tps` uses the client clock |
 | `prefill_tps` | float \| null | Prefill speed in tok/s (`results.request_prefill_speed`) |
@@ -206,6 +216,7 @@ Relative entries have `{"pct", ...}`; speed rows add `ci_pct` (`[lo, hi]` in per
 |---|---|---|---|
 | `wall_s` | object | percent | Relative change in total wall time (with CI) |
 | `ttft_p50` | object | percent | Relative change in median TTFT (with CI) |
+| `ttfa_p50` | object | percent | Relative change in median TTFA (present when `ttfa_differs` is `true`) |
 | `e2e_p50` | object | percent | Relative change in median request duration (with CI) |
 | `in` | object | percent | Relative change in total prompt tokens |
 | `cache` | object | percentage points | Change in cache hit share (`pt`) |
@@ -214,6 +225,9 @@ Relative entries have `{"pct", ...}`; speed rows add `ci_pct` (`[lo, hi]` in per
 | `out_per_req` | object | percent | Relative change in mean output tokens per request |
 | `client_tps` | object | percent | Relative change in client decode tok/s (with CI) |
 | `e2e_tps` | object | percent | Relative change in end-to-end client tok/s (with CI) |
+| `gap_p50_ms` | object | percent | Relative change in median chunk gap p50 |
+| `gap_max_ms` | object | percent | Relative change in longest chunk gap |
+| `gap_over_1s_reqs` | object | percent | Relative change in requests with a gap over 1 s |
 | `native_dec_p50` | object | percent | Relative change in median native decode tok/s (with CI) |
 | `native_pre_p50` | object | percent | Relative change in median native prefill tok/s (with CI) |
 | `draft_acc` | object | percentage points | Change in draft acceptance (`pt`) |

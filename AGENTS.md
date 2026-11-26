@@ -207,7 +207,11 @@ gitignored `--names` file. The user decides what session content may be publishe
 ### Servers
 Detection, telemetry and prefill progress per server are in `bench/backend.py`, `bench/telemetry.py` and
 `bench/transport.py`, documented in `docs/servers/`. Unknown servers run as generic with the OpenAI `usage` block and
-client-side timing. Estimates are marked `~` in reports.
+client-side timing. Estimates are marked `~` in reports. `_StreamAcc` also records `ttfa_ms` (first non-empty
+`content` outside `<think>...</think>` or tool-call delta, `None` if reasoning-only) and per-chunk inter-chunk `gaps`
+(`{"n", "p50_ms", "p99_ms", "max_ms", "over_1s"}` from a 24-bucket log-spaced histogram, ignoring keepalives and
+unchanged progress heartbeats); `perf.stalled_note` lists requests with `max_ms > max(5000, 50 * p50_ms)` under Metrics
+for information only.
 
 ### Not built
 - Teacher-forced token agreement (prompt logprobs) needs a Splash scoring path.

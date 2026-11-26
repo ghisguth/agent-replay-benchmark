@@ -53,6 +53,7 @@ def case_record(r):
     pre, pre_est = R.request_prefill_speed(r)
     names = r.get("tool_names")
     ref_d = r.get("ref")
+    gaps = r.get("gaps")
     return {
         "id": r.get("id"),
         "stream": r.get("stream"),
@@ -60,10 +61,12 @@ def case_record(r):
         "verdict": r.get("eval_result"),
         "reason": r.get("fail_reason") or None,
         "ttft_ms": r.get("ttft_ms"),
+        "ttfa_ms": r.get("ttfa_ms"),
         "total_ms": r.get("total_ms"),
         "prompt_tokens": r.get("prompt_tokens"),
         "cached_tokens": r.get("cached_tokens"),
         "tokens": r.get("tokens"),
+        "gaps": dict(gaps) if isinstance(gaps, dict) else None,
         "decode_tps": dec,
         "decode_estimated": dec_est,
         "prefill_tps": pre,

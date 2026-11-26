@@ -515,5 +515,78 @@ class QualityPerfTableTests(unittest.TestCase):
         self.assertNotIn("(1…", narrow)
 
 
+class SmoothnessAndTtfaMetricsTests(unittest.TestCase):
+    def test_ttfa_row_hidden_when_equal_and_shown_when_different(self):
+        same = [dict(res("R001", "PASS", ttft=200), ttfa_ms=200)]
+        md_same = run_markdown(compare.entry("h:1", "m", {"R001": same[0]}))
+        self.assertNotIn("Time to first answer", md_same)
+        self.assertIsNone(compare.stats(same)["stalled_note"])
+
+        diff = [dict(res("R001", "PASS", ttft=200), ttfa_ms=2400),
+                dict(res("R002", "PASS", ttft=200), ttfa_ms=200)]
+        s = compare.stats(diff)
+        self.assertTrue(s["ttfa_differs"])
+        self.assertAlmostEqual(s["ttfa_p50"], 1.3)
+        self.assertAlmostEqual(s["ttfa_p90"], 2.18)
+        md_diff = run_markdown(compare.entry("h:1", "m", {x["id"]: x for x in diff}))
+        self.assertIn("Time to first answer p50 / p90", md_diff)
+
+    def test_old_states_omit_gap_rows(self):
+        old = [res("R001", "PASS")]
+        s = compare.stats(old)
+        self.assertIsNone(s["gap_p50_ms"])
+        self.assertIsNone(s["gap_p99_ms"])
+        self.assertIsNone(s["gap_max_ms"])
+        self.assertIsNone(s["gap_over_1s_reqs"])
+        md = run_markdown(compare.entry("h:1", "m", {"R001": old[0]}))
+        self.assertNotIn("Chunk gap p50 / p99", md)
+        self.assertNotIn("Longest gap", md)
+        self.assertNotIn("Requests with a gap over 1 s", md)
+
+    def test_gap_rows_shown_with_dash_when_one_side_lacks_gaps(self):
+        with_gaps = [dict(res("R001", "PASS"),
+                          gaps={"n": 10, "p50_ms": 20, "p99_ms": 100, "max_ms": 150, "over_1s": 0})]
+        without_gaps = [res("R001", "PASS")]
+        md = run_markdown(
+            compare.entry("h:1", "cand", {"R001": with_gaps[0]}),
+            compare.entry("h:1", "base", {"R001": without_gaps[0]}),
+        )
+        self.assertRegex(
+            md,
+            r"Chunk gap p50 / p99 \*\(median over requests\)\*\s*\|\s*– / –\s*\|\s*0\.02s / 0\.10s\s*\|",
+        )
+        self.assertRegex(md, r"Longest gap\s*\|\s*–\s*\|\s*0\.15s\s*\|")
+        self.assertRegex(md, r"Requests with a gap over 1 s\s*\|\s*–\s*\|\s*0\s*\|")
+
+    def test_gap_stats_stall_note_and_deltas(self):
+        r1 = dict(res("R044_main_e0_t043", "PASS"),
+                  gaps={"n": 100, "p50_ms": 20, "p99_ms": 400, "max_ms": 7200, "over_1s": 2})
+        r2 = dict(res("R045_main_e0_t044", "PASS"),
+                  gaps={"n": 50, "p50_ms": 40, "p99_ms": 120, "max_ms": 300, "over_1s": 0})
+        r3 = dict(res("R046_main_e0_t045", "PASS"),
+                  gaps={"n": 50, "p50_ms": 30, "p99_ms": 200, "max_ms": 4500, "over_1s": 1})
+        s = compare.stats([r1, r2, r3])
+        self.assertEqual(s["gap_p50_ms"], 30.0)
+        self.assertEqual(s["gap_p99_ms"], 200.0)
+        self.assertEqual(s["gap_max_ms"], 7200)
+        self.assertEqual(s["gap_over_1s_reqs"], 2)
+        self.assertEqual(s["stalled_note"], "1 request stalled mid-stream: R044 (7.2 s)")
+
+        md = run_markdown(compare.entry("h:1", "m", {x["id"]: x for x in (r1, r2, r3)}))
+        self.assertIn("1 request stalled mid-stream: R044 (7.2 s)", md)
+        self.assertIn("Longest gap", md)
+
+        # Delta handling when baseline has 0 over_1s_reqs or missing gaps
+        base_rs = [dict(res("R044_main_e0_t043", "PASS"),
+                        gaps={"n": 50, "p50_ms": 20, "p99_ms": 100, "max_ms": 200, "over_1s": 0})]
+        deltas = compare.metric_deltas([r1], base_rs)
+        self.assertIsNone(deltas["gap_over_1s_reqs"]["pct"])
+        self.assertGreater(deltas["gap_max_ms"]["pct"], 0)
+        deltas_old = compare.metric_deltas([r1], [res("R044_main_e0_t043", "PASS")])
+        self.assertIsNone(deltas_old["gap_p50_ms"]["pct"])
+        self.assertEqual(str(compare.client_delta(compare.stats([r1]), compare.stats(base_rs),
+                                                  "gap_over_1s_reqs", "pct-")), "–")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -282,12 +282,19 @@ names:
    - `Verdict`: `PASS`, `WARN`, `FAIL`, or `SKIP`.
    - `Reason / Preview`: Failure/warning details or a preview snippet of the generation.
 2. **Metrics Table**:
-   - Wall time, median (p50) and 90th percentile (p90) for TTFT and total latency, total prompt/output/cached
-     tokens, cache hit rate (`cached ÷ prompt`) and cache efficiency (`cached ÷ cacheable`, clamped at 100% per
-     request), end-to-end client tok/s, server native decode and prefill speeds, plus `Edits that match seen text %`
-     and `Paths known %` (`k/n`) with a footnote giving the recorded session's own rate as the yardstick (for
-     example `recorded: 97% (140/145)`). The paths row counts unverified paths (paths not seen in history), and a
-     correct guess can lower it without raising a `WARN`.
+   - Wall time, median (p50) and 90th percentile (p90) for TTFT, time to first answer (`Time to first answer p50 / p90`,
+     shown when reasoning shifts the first visible text or tool call past TTFT) and total latency, total
+     prompt/output/cached tokens, cache hit rate (`cached ÷ prompt`) and cache efficiency (`cached ÷ cacheable`, clamped
+     at 100% per request), end-to-end client tok/s, stream smoothness (`Chunk gap p50 / p99 (median over requests)`,
+     `Longest gap`, `Requests with a gap over 1 s`, plus an informational note under Metrics listing requests whose
+     longest gap exceeds `max(5 s, 50 × p50 gap)`), server native decode and prefill speeds, plus
+     `Edits that match seen text %` and `Paths known %` (`k/n`) with a footnote giving the recorded session's own rate
+     as the yardstick (for example `recorded: 97% (140/145)`). The paths row counts unverified paths (paths not seen in
+     history), and a correct guess can lower it without raising a `WARN`.
+   - *Chunk gaps*: measured per SSE token-bearing chunk (not per token, since servers batch tokens per chunk),
+     client-observed (including network and JSON parsing), so they are comparable between runs from the same client
+     machine; keepalives and unchanged progress heartbeats are excluded, and old states without gap data omit the gap
+     rows.
 3. **By Context Breakdown Table**:
    - Aggregates cases in 32k token context bands (`0-32k`, `32-64k`, `64-96k`, etc.; k = 1024). Shows verdict counts,
      agreement rates (`Same tools %` and `In line N/M (%)`, or with `--reference`: `Same targets`, `Same calls`, and

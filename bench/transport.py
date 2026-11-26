@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from bisect import bisect_left
 
 from . import auth
 from .colors import Clr
@@ -53,6 +54,11 @@ MTPLX_POLL_TIMEOUT = 2.0
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 
+# Inter-chunk gap histogram: 24 log-spaced buckets from 1 ms to 60,000 ms (23 internal bounds).
+_GAP_BUCKETS = 24
+_GAP_MAX_MS = 60000.0
+_GAP_EDGES = [_GAP_MAX_MS ** (i / _GAP_BUCKETS) for i in range(_GAP_BUCKETS + 1)]
+_GAP_BOUNDS = _GAP_EDGES[1:-1]
 
 
 class TransportError(str):
@@ -326,8 +332,108 @@ class _StreamAcc:
         self.finish_reason = None
         self.stream_error = None  # an error the server reported inside the stream
         self.ttft = None
+        self.ttfa = None
+        self._in_think = False
+        self._saw_think = False
+        self._tag_buf = ""
+        self._tag_buf_at = None
+        self._ws_at = None
+        self._last_tok_at = None
+        self._last_mp_tokens = 0
+        self._gap_n = 0
+        self._gap_max_ms = 0.0
+        self._gap_over_1s = 0
+        self._gap_hist = [0] * _GAP_BUCKETS
         self.chars = 0  # streamed characters incl. tool-call arguments: the live "down" estimate
         self.tel = init_acc()
+
+    def _record_gap(self, gap_ms):
+        """Record one inter-chunk gap in ms into the summary counters and log histogram."""
+        self._gap_n += 1
+        if gap_ms > self._gap_max_ms:
+            self._gap_max_ms = gap_ms
+        if gap_ms > 1000.0:
+            self._gap_over_1s += 1
+        self._gap_hist[bisect_left(_GAP_BOUNDS, gap_ms)] += 1
+
+    def _gap_percentile(self, q):
+        """Approximate quantile q in [0, 1] from the log-spaced gap histogram, clamped to <= max_ms."""
+        target = q * self._gap_n
+        cum = 0
+        for i, count in enumerate(self._gap_hist):
+            if not count:
+                continue
+            prev = cum
+            cum += count
+            if cum >= target:
+                lo = 0.0 if i == 0 else _GAP_EDGES[i]
+                hi = max(_GAP_EDGES[i + 1], self._gap_max_ms) if i == _GAP_BUCKETS - 1 else _GAP_EDGES[i + 1]
+                frac = (target - prev) / count
+                val = lo * ((hi / lo) ** frac) if lo > 0 else hi * frac
+                return min(val, self._gap_max_ms)
+        return self._gap_max_ms
+
+    def _feed_ttfa(self, content, has_tc, now):
+        """Track inline <think>...</think> (including split tags and leading whitespace) until the first answer
+        token."""
+        if has_tc:
+            self.ttfa = now - self.start
+            self._tag_buf = ""
+            self._tag_buf_at = None
+            self._ws_at = None
+            return
+        if not content:
+            return
+        s = self._tag_buf + content if self._tag_buf else content
+        self._tag_buf = ""
+        i, n = 0, len(s)
+        while i < n:
+            if self._in_think:
+                end = s.find("</think>", i)
+                if end != -1:
+                    self._in_think = False
+                    i = end + 8
+                    continue
+                lt = s.rfind("<", i)
+                if lt != -1 and "</think>".startswith(s[lt:]):
+                    self._tag_buf = s[lt:]
+                break
+            while i < n and s[i].isspace():
+                if self._ws_at is None and not self._saw_think:
+                    self._ws_at = now - self.start
+                i += 1
+            if i >= n:
+                break
+            if s[i] != "<":
+                self.ttfa = self._ws_at if (not self._saw_think and self._ws_at is not None) else (now - self.start)
+                self._tag_buf_at = None
+                self._ws_at = None
+                return
+            if s.startswith("<think>", i):
+                self._in_think = True
+                self._saw_think = True
+                self._ws_at = None
+                self._tag_buf_at = None
+                i += 7
+                continue
+            if "<think>".startswith(s[i:]):
+                if self._tag_buf_at is None:
+                    self._tag_buf_at = now - self.start
+                self._tag_buf = s[i:]
+                break
+            self._settle_ttfa(now)
+            return
+
+    def _settle_ttfa(self, now):
+        """Fix ttfa at a `<` that opens no think tag: the leading whitespace, a held partial tag or this chunk."""
+        if not self._saw_think and self._ws_at is not None:
+            self.ttfa = self._ws_at
+        elif self._tag_buf_at is not None:
+            self.ttfa = self._tag_buf_at
+        else:
+            self.ttfa = now - self.start
+        self._tag_buf_at = None
+        self._ws_at = None
 
     def _tool_deltas(self, deltas):
         """Merge the tool-call deltas into self.tool_calls; return (characters added, whether any carried content)."""
@@ -357,27 +463,45 @@ class _StreamAcc:
             state["pp"] = self.tel["last_progress"]
 
         choices = chunk.get("choices")
-        if not choices:
-            return None
-        choice = choices[0]
-        if choice.get("finish_reason"):
-            self.finish_reason = choice["finish_reason"]
-        delta = choice.get("delta", {})
-        content = delta.get("content") or ""
-        reasoning = delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thought") or ""
-        tc_chars, has_tc = self._tool_deltas(delta.get("tool_calls") or [])
-
-        self.chars += len(content) + len(reasoning) + tc_chars
         mp = chunk.get("mtplx_progress")
         mp_tokens = mp.get("completion_tokens") if isinstance(mp, dict) else None
+        if not choices and mp_tokens is None:
+            return None
+
+        content, reasoning, tc_chars, has_tc = "", "", 0, False
+        if choices:
+            choice = choices[0]
+            if choice.get("finish_reason"):
+                self.finish_reason = choice["finish_reason"]
+            delta = choice.get("delta") or {}
+            content = delta.get("content") or ""
+            reasoning = delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thought") or ""
+            tc_chars, has_tc = self._tool_deltas(delta.get("tool_calls") or [])
+
+        mp_advanced = False
+        if mp_tokens is not None:
+            mp_int = int(mp_tokens)
+            if mp_int > self._last_mp_tokens:
+                self._last_mp_tokens = mp_int
+                mp_advanced = True
+
+        self.chars += len(content) + len(reasoning) + tc_chars
         state["down"] = int(mp_tokens) if mp_tokens is not None else int(self.chars / CHARS_PER_TOKEN)
 
-        if content or reasoning or has_tc or (mp_tokens or 0) > 0:
+        if content or reasoning or has_tc or mp_advanced:
             if self.ttft is None:
                 self.ttft = now - self.start
                 state["first"] = now  # the live line shows TTFT and decode speed
+            if self._last_tok_at is not None:
+                self._record_gap(max(0.0, (now - self._last_tok_at) * 1000.0))
+            self._last_tok_at = now
             self.text += content
             self.reasoning += reasoning
+            if reasoning:
+                self._saw_think = True
+                self._ws_at = None
+            if self.ttfa is None:
+                self._feed_ttfa(content, has_tc, now)
 
         # `chars` counts tool-call arguments too: a model streaming an endless argument must be stopped by the token
         # cap, not only by the time cap.
@@ -407,6 +531,17 @@ class _StreamAcc:
         content = answer.strip()
         reasoning_chars = len(self.reasoning) + len(self.text) - len(answer)
 
+        if self.ttfa is None and not self._in_think and self._tag_buf:
+            self.ttfa = self._ws_at if (not self._saw_think and self._ws_at is not None) else self._tag_buf_at
+        if self._gap_n > 0:
+            max_ms = int(round(self._gap_max_ms))
+            p50_ms = min(int(round(self._gap_percentile(0.5))), max_ms)
+            p99_ms = min(max(p50_ms, int(round(self._gap_percentile(0.99)))), max_ms)
+            gaps = {"n": self._gap_n, "p50_ms": p50_ms, "p99_ms": p99_ms, "max_ms": max_ms,
+                    "over_1s": self._gap_over_1s}
+        else:
+            gaps = None
+
         text = self.text
         if self.tool_calls:  # the fully assembled tool calls, serialised after the text
             calls = json.dumps(self.tool_calls)
@@ -415,6 +550,7 @@ class _StreamAcc:
         ret = {
             "text": _THINK.sub("", text).strip(),
             "ttft_ms": int(ttft * 1000) if ttft else 0,
+            "ttfa_ms": int(self.ttfa * 1000) if self.ttfa is not None else None,
             "total_ms": int(total_duration * 1000),
             "tokens": token_count,
             "prompt_tokens": tel["prompt_tokens"],
@@ -427,6 +563,7 @@ class _StreamAcc:
             "finish_reason": self.finish_reason,
             "reasoning_tokens": tel["reasoning_tokens"],
             "reasoning_chars": reasoning_chars,
+            "gaps": gaps,
         }
         if tel["last_progress"]:
             ret["prompt_progress"] = tel["last_progress"]

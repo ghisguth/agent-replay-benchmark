@@ -388,6 +388,29 @@ class JsonAndCsvEdgeTests(unittest.TestCase):
         )
         self.assertEqual(sanitized, ["--export-cases", "cases.csv", "--export-cases=x.csv"])
 
+    def test_case_record_and_summary_metrics_include_ttfa_and_gaps(self):
+        gaps = {"n": 20, "p50_ms": 30, "p99_ms": 200, "max_ms": 250, "over_1s": 0}
+        r = {
+            "id": "R001_main_e0_t000", "stream": "main", "kind": "turn", "eval_result": "PASS",
+            "ttft_ms": 100, "ttfa_ms": 900, "total_ms": 2000, "prompt_tokens": 100, "cached_tokens": 0,
+            "tokens": 20, "gaps": gaps,
+        }
+        rec = export.case_record(r)
+        self.assertEqual(rec["ttfa_ms"], 900)
+        self.assertEqual(rec["gaps"], gaps)
+        summary = export.summary_data([r])
+        self.assertEqual(summary["metrics"]["ttfa_p50"], 0.9)
+        self.assertTrue(summary["metrics"]["ttfa_differs"])
+        self.assertEqual(summary["metrics"]["gap_p50_ms"], 30.0)
+        self.assertEqual(summary["metrics"]["gap_p99_ms"], 200.0)
+        self.assertEqual(summary["metrics"]["gap_max_ms"], 250)
+        self.assertEqual(summary["metrics"]["gap_over_1s_reqs"], 0)
+        self.assertIsNone(summary["metrics"]["stalled_note"])
+
+        old_rec = export.case_record({"id": "R002", "eval_result": "PASS", "ttft_ms": 100, "total_ms": 200})
+        self.assertIsNone(old_rec["ttfa_ms"])
+        self.assertIsNone(old_rec["gaps"])
+
 
 if __name__ == "__main__":
     unittest.main()

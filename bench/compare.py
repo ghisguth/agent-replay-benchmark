@@ -107,7 +107,17 @@ def stats(results):
     s["paused_note"] = perf.paused_note(ran)
     s["wall_s"] = sum(ms(r, "total_ms") for r in cl) / 1000
     s["ttft_p50"], s["ttft_p90"] = (pct([ms(r, "ttft_ms") / 1000 for r in cl], q) for q in (0.5, 0.9))
+    ttfa_vals = [r["ttfa_ms"] / 1000 for r in cl if r.get("ttfa_ms") is not None]
+    s["ttfa_p50"], s["ttfa_p90"] = (pct(ttfa_vals, q) for q in (0.5, 0.9))
+    s["ttfa_differs"] = any(r.get("ttfa_ms") is not None and r["ttfa_ms"] != (r.get("ttft_ms") or 0) for r in cl)
     s["e2e_p50"], s["e2e_p90"] = (pct([ms(r, "total_ms") / 1000 for r in cl], q) for q in (0.5, 0.9))
+    gap_reqs = [r["gaps"] for r in cl if isinstance(r.get("gaps"), dict)]
+    s["gap_p50_ms"] = pct([g.get("p50_ms") for g in gap_reqs], 0.5)
+    s["gap_p99_ms"] = pct([g.get("p99_ms") for g in gap_reqs], 0.5)
+    max_vals = [g["max_ms"] for g in gap_reqs if g.get("max_ms") is not None]
+    s["gap_max_ms"] = max(max_vals) if max_vals else None
+    s["gap_over_1s_reqs"] = sum(1 for g in gap_reqs if (g.get("over_1s") or 0) > 0) if gap_reqs else None
+    s["stalled_note"] = perf.stalled_note(ran)
     s["in"] = sum(ms(r, "prompt_tokens") for r in ran)
     reported = [r for r in ran if r.get("cached_tokens") is not None]
     cached_vals = [r["cached_tokens"] for r in reported]
@@ -227,6 +237,7 @@ CLIENT_ROWS = [
     ("Requests", "requests", F.num, None),
     ("Wall time (sum of requests)", "wall_s", secs, "pct-"),
     ("TTFT p50 / p90", ("ttft_p50", "ttft_p90"), secs, "pct-"),
+    ("Time to first answer p50 / p90", ("ttfa_p50", "ttfa_p90"), secs, "pct-"),
     ("Request time p50 / p90", ("e2e_p50", "e2e_p90"), secs, "pct-"),
     ("Prompt tokens", "in", F.num, "pct"),
     ("Cache hit (cached \u00f7 prompt)", "cache", lambda v: F.pct(v, ".1f"), "pt"),
@@ -235,6 +246,9 @@ CLIENT_ROWS = [
     ("Output per request", "out_per_req", F.num, "pct"),
     ("Decode tok/s (client)", "client_tps", lambda v: fmt(v, ".1f"), "pct+"),
     ("End-to-end tok/s", "e2e_tps", lambda v: fmt(v, ".1f"), "pct+"),
+    ("Chunk gap p50 / p99 (median over requests)", ("gap_p50_ms", "gap_p99_ms"), F.ms, "pct-"),
+    ("Longest gap", "gap_max_ms", F.ms, "pct-"),
+    ("Requests with a gap over 1 s", "gap_over_1s_reqs", F.num, "pct-"),
     ("Native decode tok/s p25 / p50 / p75", ("native_dec_p25", "native_dec_p50", "native_dec_p75"),
      lambda v: fmt(v, ".1f"), "pct+"),
     ("Native prefill tok/s p50", "native_pre_p50", lambda v: fmt(v, ".0f"), "pct+"),
@@ -242,14 +256,28 @@ CLIENT_ROWS = [
 ]
 
 
-NATIVE_ROWS = {"Native decode tok/s p25 / p50 / p75": "native_dec_p50", "Native prefill tok/s p50": "native_pre_p50",
-               "Draft acceptance": "draft_acc"}
+# Optional rows shown only when at least one run has a non-None value for the gate key.
+NATIVE_ROWS = {
+    "Chunk gap p50 / p99 (median over requests)": "gap_over_1s_reqs",
+    "Longest gap": "gap_over_1s_reqs",
+    "Requests with a gap over 1 s": "gap_over_1s_reqs",
+    "Native decode tok/s p25 / p50 / p75": "native_dec_p50",
+    "Native prefill tok/s p50": "native_pre_p50",
+    "Draft acceptance": "draft_acc",
+}
 
 
 def _client_rows(*runs):
-    """CLIENT_ROWS without the native speed rows no run in `runs` has a value for (a server that reports none)."""
-    return [row for row in CLIENT_ROWS
-            if row[0] not in NATIVE_ROWS or any(r and r.get(NATIVE_ROWS[row[0]]) is not None for r in runs)]
+    """CLIENT_ROWS without the native speed rows no run in `runs` has a value for (a server that reports none),
+    and without Time to first answer unless it differs from TTFT in at least one run."""
+    rows = []
+    for row in CLIENT_ROWS:
+        if row[0] in NATIVE_ROWS and not any(r and r.get(NATIVE_ROWS[row[0]]) is not None for r in runs):
+            continue
+        if row[0] == "Time to first answer p50 / p90" and not any(r and r.get("ttfa_differs") for r in runs):
+            continue
+        rows.append(row)
+    return rows
 
 
 def _label_cell(label):
@@ -409,12 +437,18 @@ def client_table(s, b, name, base_name, shares=None, this_results=None, base_res
         )
         tbl = Table(["Metric", head, name, "\u0394"], rows, aligns=["l", "r", "r", "r"], shrink=shrink)
         sig_note = report.wider_terminals_note(tbl, sig_tui, md=sig_md)
-        return [tbl, Note("Baseline: %s." % base_name), sig_note]
+        out = [tbl, Note("Baseline: %s." % base_name), sig_note]
+        if s.get("stalled_note"):
+            out.append(Note(s["stalled_note"]))
+        return out
     rows = [[_label_cell(label), client_cell(s, key, f)] for label, key, f, _ in _client_rows(s)]
     rows[1:1] = [[_label_cell(label), v] for label, _, v, _ in shares or []]
     rows += [[l, v] for l, v in extra]
-    return [Table(["Metric", "Value"], rows, aligns=["l", "r"],
-                  shrink=(("Value", report.col_no_tail(rows, 1, "Value")), ("Metric", 10)))]
+    out = [Table(["Metric", "Value"], rows, aligns=["l", "r"],
+                 shrink=(("Value", report.col_no_tail(rows, 1, "Value")), ("Metric", 10)))]
+    if s.get("stalled_note"):
+        out.append(Note(s["stalled_note"]))
+    return out
 
 
 def _pred_not_fail(r):

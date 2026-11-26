@@ -554,6 +554,21 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(len(cases), 10)
         self.assertEqual([req.get("seed") for req in cases], [10] * 5 + [11] * 5)
 
+    def test_mid_stream_stall_shows_note_and_keeps_pass_verdict(self):
+        srv = self.server(extra=("--stall-ms", "5200", "--stall-on", "2"))
+        state_path = self.path("stall.jsonl")
+        r = self.run_ok(srv, "--suite", "smoke", "--state-file", state_path, "--no-mdcat")
+        self.assertIn("4 PASS · 0 WARN · 0 FAIL · 0 SKIP", r.stdout)
+        self.assertIn("1 request stalled mid-stream: TC01", r.stdout)
+        self.assertIn("Chunk gap p50 / p99", r.stdout)
+        self.assertIn("Longest gap", r.stdout)
+        self.assertIn("Requests with a gap over 1 s", r.stdout)
+        recs = of_type(read_state(state_path), "result")
+        self.assertEqual(len(recs), 4)
+        self.assertEqual([x["eval_result"] for x in recs], ["PASS"] * 4)
+        self.assertIsNotNone(recs[0]["gaps"])
+        self.assertGreater(recs[0]["gaps"]["max_ms"], 5000)
+
 
 if __name__ == "__main__":
     unittest.main()
