@@ -3,7 +3,7 @@
 
     python3 tools/mock_server.py [--port N] [--flavor llamacpp|mtplx|ollama|lmstudio|mlx-dspark|mlx_lm|generic] [--delay SECONDS] [--log FILE]
                                 [--cached-ratio R] [--chunk TOKENS] [--paths-log FILE] [--v0-chat-status CODE]
-                                [--drop-stream-end] [--no-usage]
+                                [--drop-stream-end] [--no-usage] [--loop-reasoning]
 
 Prints `listening on http://127.0.0.1:PORT/v1` and serves until killed. Answers are deterministic: a tool call
 (the first tool offered, empty arguments) when the request has tools, else a short text. Streaming responses carry
@@ -191,7 +191,7 @@ def _answer(payload, vary=False):
 
 def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0, cached_ratio=CACHED_RATIO, chunk=CHUNK,
                 paths_log=None, v0_chat_status=None, drop_stream_end=False, no_usage=False, vary_on=None,
-                stall_ms=0.0, stall_on=None):
+                stall_ms=0.0, stall_on=None, loop_reasoning=False):
     routes = _routes(flavor)
     in_flight = {}  # flavor mtplx: response id -> prefill_state (or None), what /v1/mtplx/snapshot lists
     lock = threading.Lock()
@@ -285,15 +285,28 @@ def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0,
             mtplx_stream = flavor == "mtplx" and payload.get("stream")
             if delay and not mtplx_stream:
                 time.sleep(delay)
-            content, tool_calls = _answer(payload, vary=(vary_on is not None and req_idx == vary_on))
-            p_tok = _prompt_tokens(payload)
-            c_tok = 4 if tool_calls else 3
-            usage = {"prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": p_tok + c_tok}
-            finish = "tool_calls" if tool_calls else "stop"
+            if loop_reasoning:
+                reasoning_line = "Let me check the configuration file again carefully.\n"
+                reasoning_text = reasoning_line * 200
+                content, tool_calls = "", []
+                p_tok = _prompt_tokens(payload)
+                c_tok = payload.get("max_tokens") or 4096
+                usage = {"prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": p_tok + c_tok,
+                         "completion_tokens_details": {"reasoning_tokens": c_tok}}
+                finish = "length"
+            else:
+                reasoning_text = ""
+                content, tool_calls = _answer(payload, vary=(vary_on is not None and req_idx == vary_on))
+                p_tok = _prompt_tokens(payload)
+                c_tok = 4 if tool_calls else 3
+                usage = {"prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": p_tok + c_tok}
+                finish = "tool_calls" if tool_calls else "stop"
             timings = {"prompt_n": p_tok, "prompt_ms": 10.0, "prompt_per_second": p_tok / 0.01,
                        "predicted_n": c_tok, "predicted_ms": 20.0, "predicted_per_second": c_tok / 0.02}
             if not payload.get("stream"):
                 msg = {"role": "assistant", "content": content or None}
+                if reasoning_text:
+                    msg["reasoning_content"] = reasoning_text
                 if tool_calls:
                     msg["tool_calls"] = [{k: v for k, v in tc.items() if k != "index"} for tc in tool_calls]
                 res = {"id": "mock", "object": "chat.completion", "model": MODEL,
@@ -342,8 +355,12 @@ def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0,
                         else:
                             chunks.append({"choices": [{"index": 0, "delta": {"tool_calls": [tc]}}]})
             else:
+                if reasoning_text:
+                    chunks.append({"choices": [{"index": 0, "delta": {
+                        "role": "assistant", "reasoning_content": reasoning_text}}]})
                 if content:
-                    chunks.append({"choices": [{"index": 0, "delta": {"role": "assistant", "content": content}}]})
+                    delta = {"content": content} if reasoning_text else {"role": "assistant", "content": content}
+                    chunks.append({"choices": [{"index": 0, "delta": delta}]})
                 if tool_calls:
                     chunks.append({"choices": [{"index": 0, "delta": {"tool_calls": tool_calls}}]})
             if mtplx_stream:  # decode progress rides on the content chunks, the stats on the last one
@@ -420,11 +437,13 @@ def main(argv=None):
                     help="inject a mid-stream gap of MS milliseconds between two token chunks")
     ap.add_argument("--stall-on", type=int, default=None, metavar="N",
                     help="only inject --stall-ms on the N-th POST /chat/completions request (1-based)")
+    ap.add_argument("--loop-reasoning", action="store_true",
+                    help="stream a looping reasoning block (200 repeated lines) and end with finish_reason length")
     args = ap.parse_args(argv)
     httpd = make_server(args.flavor, args.delay, args.log, port=args.port, cached_ratio=args.cached_ratio, chunk=args.chunk,
                         paths_log=args.paths_log, v0_chat_status=args.v0_chat_status,
                         drop_stream_end=args.drop_stream_end, no_usage=args.no_usage, vary_on=args.vary_on,
-                        stall_ms=args.stall_ms, stall_on=args.stall_on)
+                        stall_ms=args.stall_ms, stall_on=args.stall_on, loop_reasoning=args.loop_reasoning)
     print("listening on http://127.0.0.1:%d/v1" % httpd.server_address[1], flush=True)
     try:
         httpd.serve_forever()

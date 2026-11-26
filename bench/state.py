@@ -8,9 +8,10 @@ File layout (one JSON object per line):
                             (--run-note, e.g. "MTP": what the server's settings were when the header cannot tell, shown
                             next to the model everywhere)
   {"type": "result", ...}   one per case, written and flushed as soon as the case is graded: id, the runner's metrics,
-                            content, tool_calls, finish_reason, reasoning_chars / reasoning_tokens (never the thinking
-                            text), and the server's own telemetry objects raw: usage, timings (llama.cpp style),
-                            metrics (Splash: speculation, request_latency, cache), kapitsa
+                            content, tool_calls, finish_reason, reasoning_chars / reasoning_tokens / optional
+                            reasoning_repeat (and optional reasoning text with --save-reasoning), and the server's own
+                            telemetry objects raw: usage, timings (llama.cpp style), metrics (Splash: speculation,
+                            request_latency, cache), kapitsa
   {"type": "resume", ...}   written by --resume when it continues the block: at, git_commit, server, argv of the new
                             invocation. More result lines follow, then a new end. The block stays one block: a
                             result for an id seen before replaces the earlier one (the last wins) and a resume clears

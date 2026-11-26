@@ -1,12 +1,70 @@
 """Parsing and error helpers shared across the benchmark."""
 
+import collections
 import json
 import os
 import re
 import subprocess
+import zlib
 from importlib import metadata
 
 from . import paths
+
+# Degenerate repetition thresholds (shared by transport reasoning measurement and content grading).
+REPEAT_MIN_CHARS = 2000      # shorter texts are not checked with zlib
+REPEAT_ZLIB_RATIO = 0.15     # compressed / raw size below this: mostly a repeated chunk (good answers: 0.41+)
+REPEAT_LINE_COUNT = 8        # one line (>= 12 chars) occurring this often (good answers: 2 at most)
+REPEAT_LINE_SHARE = 0.30     # ... and making up this share of the text
+
+
+def measure_repetition(text):
+    """Measure repetition in a long text: {"zlib_ratio", "top_line_count", "top_line_share"} when
+    len(text) >= REPEAT_MIN_CHARS, else None."""
+    if not text or len(text) < REPEAT_MIN_CHARS:
+        return None
+    raw = text.encode("utf-8")
+    ratio = len(zlib.compress(raw, 6)) / len(raw)
+    lines = [ln.strip() for ln in text.splitlines() if len(ln.strip()) >= 12]
+    top, n = collections.Counter(lines).most_common(1)[0] if lines else ("", 0)
+    share = n * len(top) / len(text)
+    return {
+        "zlib_ratio": round(ratio, 4),
+        "top_line_count": n,
+        "top_line_share": round(share, 4),
+    }
+
+
+def repetition_kind(rep, prefer_line=False):
+    """Return ('line', count) or ('zlib', pct) when `rep` crosses the repetition thresholds, else None."""
+    if not isinstance(rep, dict):
+        return None
+    ratio = rep.get("zlib_ratio")
+    n = rep.get("top_line_count") or 0
+    share = rep.get("top_line_share") or 0.0
+    line_hit = n >= REPEAT_LINE_COUNT and share >= REPEAT_LINE_SHARE
+    zlib_hit = ratio is not None and ratio < REPEAT_ZLIB_RATIO
+    if prefer_line:
+        if line_hit:
+            return "line", n
+        if zlib_hit:
+            return "zlib", 100.0 * ratio
+    else:
+        if zlib_hit:
+            return "zlib", 100.0 * ratio
+        if line_hit:
+            return "line", n
+    return None
+
+
+def repetition_reason(rep, prefix="text", prefer_line=False):
+    """Reason string when `rep` crosses repetition thresholds, else None."""
+    hit = repetition_kind(rep, prefer_line=prefer_line)
+    if hit is None:
+        return None
+    kind, val = hit
+    if kind == "zlib":
+        return "%s is mostly repeated (compresses to %.1f%%)" % (prefix, val)
+    return "%s repeats one line %d times" % (prefix, val)
 
 
 class UserError(ValueError):

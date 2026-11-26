@@ -18,7 +18,7 @@ from .colors import Clr
 from .discovery import discover_models
 from .telemetry import finalize, init_acc, normalize
 from .tls import ssl_context
-from .utils import CHARS_PER_TOKEN
+from .utils import CHARS_PER_TOKEN, measure_repetition
 
 
 # Seconds a streaming response may send nothing, once it has sent its first line, before the
@@ -52,7 +52,7 @@ MTPLX_POLL_S = 0.5
 MTPLX_POLL_TIMEOUT = 2.0
 
 
-_THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
+_THINK = re.compile(r"<think>(.*?)</think>", re.DOTALL)
 
 # Inter-chunk gap histogram: 24 log-spaced buckets from 1 ms to 60,000 ms (23 internal bounds).
 _GAP_BUCKETS = 24
@@ -289,7 +289,7 @@ def _poll_snapshot(url, headers, response_id, state, stop):
             state["pp"] = pp
 
 
-def _send_snapshot(endpoint_url, payload, tc, state, send_fn):
+def _send_snapshot(endpoint_url, payload, tc, state, send_fn, save_reasoning=False):
     """Send with an x-mtplx-request-id and poll the snapshot endpoint meanwhile (see MTPLX_POLL_S)."""
     rid = "rb-" + uuid.uuid4().hex
     if state is None:
@@ -303,29 +303,31 @@ def _send_snapshot(endpoint_url, payload, tc, state, send_fn):
               "chatcmpl-" + rid, state, stop))
     poller.start()
     try:
-        return send_fn(endpoint_url, payload, tc, state, headers={"x-mtplx-request-id": rid})
+        return send_fn(endpoint_url, payload, tc, state, headers={"x-mtplx-request-id": rid},
+                       save_reasoning=save_reasoning)
     finally:
         stop.set()
 
 
-def send_progress(endpoint_url, payload, tc, state, prompt_progress, send_fn=None):
+def send_progress(endpoint_url, payload, tc, state, prompt_progress, send_fn=None, save_reasoning=False):
     if send_fn is None:
         send_fn = _send
     if prompt_progress == "snapshot" and payload.get("stream"):
-        return _send_snapshot(endpoint_url, payload, tc, state, send_fn)
+        return _send_snapshot(endpoint_url, payload, tc, state, send_fn, save_reasoning=save_reasoning)
     if prompt_progress == "header" and payload.get("stream"):
-        return send_fn(endpoint_url, payload, tc, state, headers=KAPITSA_HEADER)
+        return send_fn(endpoint_url, payload, tc, state, headers=KAPITSA_HEADER, save_reasoning=save_reasoning)
     if prompt_progress is True and payload.get("stream"):
         payload["return_progress"] = True
-    return send_fn(endpoint_url, payload, tc, state)
+    return send_fn(endpoint_url, payload, tc, state, save_reasoning=save_reasoning)
 
 
 class _StreamAcc:
     """Accumulates one streamed chat-completions answer: text, reasoning, tool-call deltas and server telemetry.
     `feed` takes each decoded SSE chunk; `finish` builds the metrics dict."""
 
-    def __init__(self, start_time, max_gen, max_secs, state):
+    def __init__(self, start_time, max_gen, max_secs, state, save_reasoning=False):
         self.start, self.max_gen, self.max_secs, self.state = start_time, max_gen, max_secs, state
+        self.save_reasoning = save_reasoning
         self.text = ""
         self.reasoning = ""
         self.tool_calls = []  # one {"id", "type", "function": {"name", "arguments"}} per tool-call index
@@ -526,10 +528,15 @@ class _StreamAcc:
         token_count = tel["exact_tokens"] if tel["exact_tokens"] > 0 else int(self.chars / CHARS_PER_TOKEN)
         ttft = finalize(tel, total_duration, ttft=self.ttft, token_count=token_count)
 
-        # The answer's own text (no thinking, no tool calls) and how much was thought, as counts only.
+        # The answer's own text (no thinking, no tool calls) and how much was thought, as counts only (plus optional
+        # saved reasoning when --save-reasoning was passed, and numeric repetition stats when long enough).
         answer = _THINK.sub("", self.text)
         content = answer.strip()
         reasoning_chars = len(self.reasoning) + len(self.text) - len(answer)
+        inline_think = [b for b in _THINK.findall(self.text) if b]
+        parts = ([self.reasoning] if self.reasoning else []) + inline_think
+        full_reasoning = "\n".join(parts)
+        reasoning_repeat = measure_repetition(full_reasoning)
 
         if self.ttfa is None and not self._in_think and self._tag_buf:
             self.ttfa = self._ws_at if (not self._saw_think and self._ws_at is not None) else self._tag_buf_at
@@ -565,6 +572,10 @@ class _StreamAcc:
             "reasoning_chars": reasoning_chars,
             "gaps": gaps,
         }
+        if reasoning_repeat is not None:
+            ret["reasoning_repeat"] = reasoning_repeat
+        if self.save_reasoning and full_reasoning:
+            ret["reasoning"] = full_reasoning
         if tel["last_progress"]:
             ret["prompt_progress"] = tel["last_progress"]
         for key, raw in (("usage", tel["raw_usage"]), ("timings", tel["raw_timings"]), ("metrics", tel["raw_metrics"]),
@@ -580,7 +591,38 @@ def _debug(message):
         print(f"[debug] {message}", file=sys.stderr, flush=True)
 
 
-def _send(endpoint_url, payload, tc, state, headers=None):
+def _consume_stream(response, acc, state, start_time):
+    """Feed the SSE lines of `response` to `acc`: (failure, last chunk, saw [DONE]), failure being an `_error` result
+    for a timeout or a runaway answer, else None."""
+    last_chunk = None
+    for line in response:
+        now = time.time()
+        if now - start_time > 3600:
+            return _error("timeout (3600s max duration reached)", "timeout"), last_chunk, False
+        state["last"] = now
+        state["lines"] += 1
+        if state["lines"] == 1:
+            _set_read_timeout(response, STALL_SECONDS)
+        line_str = line.decode("utf-8").strip()
+        if not line_str.startswith("data:"):
+            continue
+        data = line_str[5:].strip()
+        if data == "[DONE]":
+            return None, last_chunk, True
+        try:
+            chunk = json.loads(data)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(chunk, dict):
+            continue
+        last_chunk = chunk
+        runaway = acc.feed(chunk, now)
+        if runaway:
+            return _error(runaway, "runaway"), last_chunk, False
+    return None, last_chunk, False
+
+
+def _send(endpoint_url, payload, tc, state, headers=None, save_reasoning=False):
     """POST a chat-completions payload, stream the answer and collect text, tool calls and server telemetry."""
     _debug(f"POST {endpoint_url} (stream={payload.get('stream')}, stream_options={payload.get('stream_options')})")
     req = urllib.request.Request(
@@ -596,37 +638,13 @@ def _send(endpoint_url, payload, tc, state, headers=None):
     state.pop("first", None)  # a resend reuses the dict: no first token or progress yet
     state.pop("pp", None)
     # Runaway-generation cutoffs (tokens, seconds); cases that reason at length raise them.
-    acc = _StreamAcc(start_time, tc.get("max_gen_tokens", 8192), tc.get("max_gen_seconds", 600), state)
-    last_chunk = None
-    saw_done = False
-
+    acc = _StreamAcc(start_time, tc.get("max_gen_tokens", 8192), tc.get("max_gen_seconds", 600), state,
+                     save_reasoning=save_reasoning)
     try:
         with urllib.request.urlopen(req, timeout=3600, context=ssl_context()) as response:
-            for line in response:
-                now = time.time()
-                if now - start_time > 3600:
-                    return _error("timeout (3600s max duration reached)", "timeout")
-                state["last"] = now
-                state["lines"] += 1
-                if state["lines"] == 1:
-                    _set_read_timeout(response, STALL_SECONDS)
-                line_str = line.decode("utf-8").strip()
-                if not line_str.startswith("data:"):
-                    continue
-                data = line_str[5:].strip()
-                if data == "[DONE]":
-                    saw_done = True
-                    break
-                try:
-                    chunk = json.loads(data)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(chunk, dict):
-                    continue
-                last_chunk = chunk
-                runaway = acc.feed(chunk, now)
-                if runaway:
-                    return _error(runaway, "runaway")
+            failure, last_chunk, saw_done = _consume_stream(response, acc, state, start_time)
+        if failure is not None:
+            return failure
     except urllib.error.HTTPError as e:  # the server answered with an error status: keep it and a short body
         try:
             body = " ".join(e.read(400).decode("utf-8", "replace").split())

@@ -826,6 +826,52 @@ class RecordedOutputAndCutInBackfillTests(unittest.TestCase):
             self.assertEqual(res[c1]["cut_in"], "thinking")
             self.assertNotIn("cut_in", res[c2])
 
+    def test_save_reasoning_and_reasoning_repeat_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = write_fixture(synthetic_fixture(), tmp)
+            states_no = os.path.join(tmp, "states_no")
+            states_yes = os.path.join(tmp, "states_yes")
+            with SplashLike(behaviour) as srv:
+                with mock.patch.object(replay_bench, "STATES_DIR", states_no):
+                    run_main("--suite", "coding", "--fixture", fx, "--turns", "1-1", "--endpoint", srv.url,
+                             "--no-mdcat")
+                with mock.patch.object(replay_bench, "STATES_DIR", states_yes):
+                    run_main("--suite", "coding", "--fixture", fx, "--turns", "1-1", "--endpoint", srv.url,
+                             "--save-reasoning", "--no-mdcat")
+            p_no = os.path.join(states_no, os.listdir(states_no)[0])
+            p_yes = os.path.join(states_yes, os.listdir(states_yes)[0])
+            recs_no = lines(p_no)
+            recs_yes = lines(p_yes)
+            self.assertNotIn("save_reasoning", recs_no[0]["request"])
+            self.assertNotIn("reasoning", recs_no[1])
+            self.assertTrue(recs_yes[0]["request"]["save_reasoning"])
+            self.assertEqual(recs_yes[1]["reasoning"], "hmm, let me think. ")
+
+            # JSON report never exports reasoning text
+            out = run_main("--state", p_yes, "--fixture", fx, "--report-format", "json")
+            doc = json.loads(out)
+            self.assertNotIn("reasoning", doc["runs"][0]["cases"][0])
+            self.assertNotIn("hmm, let me think.", out)
+
+    # passes-at-base: guards that legacy states load unchanged and stored fields round-trip
+    def test_reasoning_repeat_preserved_and_legacy_loads_unchanged(self):
+        rep = {"zlib_ratio": 0.05, "top_line_count": 30, "top_line_share": 0.7}
+        rec = state.result_record({
+            "id": "R001_main_e0_t000", "content": "", "tool_calls": [], "finish_reason": "length",
+            "reasoning_chars": 4000, "reasoning_repeat": rep, "reasoning": "x\n" * 30,
+            "eval_result": "FAIL", "fail_reason": "looped in thinking (line repeated 30 times), cut at 32768 tokens",
+        })
+        loaded = state._metrics_from_record(json.loads(json.dumps(rec)))
+        self.assertEqual(loaded["reasoning_repeat"], rep)
+        self.assertEqual(loaded["reasoning"], "x\n" * 30)
+
+        old = state._metrics_from_record({
+            "type": "result", "id": "R002_main_e0_t001", "content": "ok", "tool_calls": [],
+            "finish_reason": "stop", "eval_result": "PASS", "fail_reason": "",
+        })
+        self.assertNotIn("reasoning_repeat", old)
+        self.assertNotIn("reasoning", old)
+
 
 if __name__ == "__main__":
     unittest.main()

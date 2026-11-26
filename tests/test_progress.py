@@ -240,7 +240,7 @@ class KapitsaStream(unittest.TestCase):
         sent = []
         with mock.patch.object(transport, "_send", side_effect=lambda *a, **k: sent.append((a[1], k)) or {}):
             runner.query_model("u", "m", CASE, prompt_progress="header")
-        self.assertEqual(sent[0][1], {"headers": transport.KAPITSA_HEADER})
+        self.assertEqual(sent[0][1], {"headers": transport.KAPITSA_HEADER, "save_reasoning": False})
         self.assertNotIn("return_progress", sent[0][0])
         self.assertEqual(transport.PromptProgress().sends({"backend_info": {"kind": "kapitsa"}}), "header")
         self.assertFalse(transport.PromptProgress(False).sends({"backend_info": {"kind": "kapitsa"}}))
@@ -257,7 +257,11 @@ class Sending(unittest.TestCase):
 
     def test_only_streaming_requests_carry_it(self):
         sent = []
-        with mock.patch.object(transport, "_send", side_effect=lambda url, payload, tc, st: sent.append(payload) or {}):
+
+        def fake(url, payload, tc, st, save_reasoning=False):
+            return sent.append(payload) or {}
+
+        with mock.patch.object(transport, "_send", side_effect=fake):
             runner.query_model("u", "m", CASE, prompt_progress=True)
             runner.query_model("u", "m", CASE, prompt_progress=False)
             runner.query_model("u", "m", CASE)
@@ -620,8 +624,9 @@ class MtplxSnapshot(unittest.TestCase):
 
     def test_request_id_header_only_on_streaming_mtplx_requests(self):
         sent = []
-        with mock.patch.object(transport, "_send", side_effect=lambda url, p, tc, st, headers=None: sent.append(
-                (p, headers)) or {}), mock.patch.object(transport, "_poll_snapshot"):
+        with mock.patch.object(transport, "_send",
+                               side_effect=lambda url, p, tc, st, headers=None, save_reasoning=False: sent.append(
+                                   (p, headers)) or {}), mock.patch.object(transport, "_poll_snapshot"):
             runner.query_model("http://127.0.0.1:1/v1/chat/completions", "m", CASE, prompt_progress="snapshot")
         (payload, headers), = sent
         self.assertNotIn("return_progress", payload)

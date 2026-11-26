@@ -659,8 +659,9 @@ class NoteCodes(unittest.TestCase):
         leak = call("bash", None, raw=json.dumps({
             "command": "ls", "i": "look", "k\n</parameter": "<parameter=i>x"}))
 
+        loop_rep = {"zlib_ratio": 0.02, "top_line_count": 41, "top_line_share": 0.85}
         cases = [
-            # the FAIL codes: twelve
+            # the FAIL codes (14)
             ("error", make_case(), "", None, {"error": "timeout"}),
             ("length", make_case(), "partial", None, {"finish_reason": "length", "usage": {"completion_tokens": 100}}),
             ("empty", make_case(), "  ", None, {}),
@@ -669,12 +670,16 @@ class NoteCodes(unittest.TestCase):
             ("markup_text", make_case(), "<tool_call>{}</tool_call>", None, {}),
             ("repeat_calls", make_case(), "", [bash(), bash(), bash()], {}),
             ("repeat_text", make_case(), "All work and no play makes Jack a dull boy. " * 200, None, {}),
+            ("repeat_thinking", make_case(), "", None, {
+                "finish_reason": "length", "usage": {"completion_tokens": 32768},
+                "reasoning_chars": 5000, "reasoning_repeat": loop_rep,
+            }),
             ("compaction_calls", comp_case, BODY, [bash()], {}),
             ("compaction_short", comp_case, "short", None, {}),
             ("compaction_headings", comp_case, summary(HEADINGS[:3]), None, {}),
             ("compaction_facts_low", comp_facts_case, BODY, None, {}),
             ("judge_verdict", judge_case, "STATUS: ACCEPT\nID: 99\nDESCRIPTION: x", None, {}),
-            # the WARN codes: fifteen
+            # the WARN codes (20)
             ("intent_long", intent_case, "", [call("bash", {"command": "ls", "i": "x" * 201})], {}),
             ("markup_args", make_case(), "", [leak], {}),
             ("path_dir", write_case, "", [call("write", {"path": "dir/", "content": "x"})], {}),
@@ -682,6 +687,7 @@ class NoteCodes(unittest.TestCase):
             ("write_syntax", write_case, "", [call("write", {"path": "a.json", "content": "{bad"})], {}),
             ("schema", make_case(), "", [call("bash", {"command": "ls"})], {}),
             ("call_twice", make_case(), "", [bash(), bash()], {}),
+            ("thinking_repeat", make_case(), "", [bash()], {"reasoning_chars": 5000, "reasoning_repeat": loop_rep}),
             ("reported_early", sub_case, REPORT, None, {}),
             ("stopped", make_case(), "I am done.", None, {}),
             ("text_for_call", sub_case, "Looking at it.", None, {}),
@@ -870,6 +876,59 @@ class AcceptedTargetsTests(unittest.TestCase):
         (_, _), m = grade(make_case(checks=INTENT), "", [call("read", {"path": "src/Foo.cs", "i": "i"})])
         self.assertIsNone(m["accepted_tool"])
         self.assertIsNone(m["on_target"])
+
+
+class ReasoningLoopGradingTests(unittest.TestCase):
+    LINE_LOOP = {"zlib_ratio": 0.02, "top_line_count": 41, "top_line_share": 0.85}
+    ZLIB_LOOP = {"zlib_ratio": 0.08, "top_line_count": 3, "top_line_share": 0.10}
+    VARIED = {"zlib_ratio": 0.48, "top_line_count": 2, "top_line_share": 0.02}
+
+    def test_cut_at_cap_with_looping_thinking(self):
+        (v, r), m = grade(make_case(), "", None, finish_reason="length",
+                          usage={"completion_tokens": 32768}, reasoning_chars=9000,
+                          reasoning_repeat=self.LINE_LOOP)
+        self.assertEqual(v, "FAIL")
+        self.assertEqual(r, "looped in thinking (line repeated 41 times), cut at 32768 tokens")
+        self.assertEqual(m["cut_in"], "thinking")
+        self.assertEqual([n["code"] for n in m["notes"]], ["repeat_thinking"])
+
+        (v2, r2), m2 = grade(make_case(), "", None, finish_reason="length",
+                             usage={"completion_tokens": 32768}, reasoning_chars=9000,
+                             reasoning_repeat=self.ZLIB_LOOP)
+        self.assertEqual(v2, "FAIL")
+        self.assertEqual(r2, "looped in thinking (compresses to 8.0%), cut at 32768 tokens")
+        self.assertEqual(m2["cut_in"], "thinking")
+        self.assertEqual([n["code"] for n in m2["notes"]], ["repeat_thinking"])
+
+    def test_cut_at_cap_without_looping_thinking_keeps_length_reason(self):
+        (v, r), m = grade(make_case(), "", None, finish_reason="length",
+                          usage={"completion_tokens": 32768}, reasoning_chars=9000,
+                          reasoning_repeat=self.VARIED)
+        self.assertEqual(v, "FAIL")
+        self.assertEqual(r, "cut at 32768 tokens (thinking)")
+        self.assertEqual(m["cut_in"], "thinking")
+        self.assertEqual([n["code"] for n in m["notes"]], ["length"])
+
+    def test_empty_response_with_looping_thinking(self):
+        (v, r), m = grade(make_case(), "", None, reasoning_chars=5000, reasoning_repeat=self.LINE_LOOP)
+        self.assertEqual(v, "FAIL")
+        self.assertEqual(r, "looped in thinking (line repeated 41 times), empty answer")
+        self.assertEqual(m["cut_in"], "thinking")
+        self.assertEqual([n["code"] for n in m["notes"]], ["repeat_thinking"])
+
+    def test_recovered_answer_with_looping_thinking_warns(self):
+        (v, r), m = grade(make_case(), "", [bash()], reasoning_chars=5000, reasoning_repeat=self.LINE_LOOP)
+        self.assertEqual(v, "WARN")
+        self.assertEqual(r, "thinking repeated one line 41 times")
+        self.assertEqual([n["code"] for n in m["notes"]], ["thinking_repeat"])
+
+        (v2, r2), m2 = grade(make_case(), "", [bash()], reasoning_chars=5000, reasoning_repeat=self.ZLIB_LOOP)
+        self.assertEqual(v2, "WARN")
+        self.assertEqual(r2, "thinking is mostly repeated (compresses to 8.0%)")
+        self.assertEqual([n["code"] for n in m2["notes"]], ["thinking_repeat"])
+
+        (v3, _), m3 = grade(make_case(), "", [bash()], reasoning_chars=5000, reasoning_repeat=self.VARIED)
+        self.assertEqual((v3, m3["notes"]), ("PASS", []))
 
 
 if __name__ == "__main__":

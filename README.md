@@ -148,6 +148,8 @@ Custom selection options apply to replay suites (`coding` and `judge`); `smoke` 
   - *Off-pattern*: `off pattern: change (reference models: look)` when the model attempts to write or edit files before reading or investigating (where all reference models investigated).
   - *Early finish / stopped*: The model generated text where the agent framework expected continued tool calls, or a subagent concluded prematurely.
   - *Syntactic validation*: A write to a `.json`, `.py`, or `.csproj` file that produces invalid syntax.
+  - *Recovered thinking loop*: Reasoning looped (`thinking_repeat`) before the model recovered and produced text or
+    tool calls.
   - *Reference-free context checks*: Checks each tool call against what the agent has seen in its prompt history (with
     no reference model needed; post-compaction epochs inherit earlier epochs of the same stream):
     - `edit_no_match`: `edit old_string not found in seen text` (after undoing read/edit/grep/bash rendering, with a
@@ -163,7 +165,8 @@ Custom selection options apply to replay suites (`coding` and `judge`); `smoke` 
   - Generation cut off by token limit (`finish_reason: length`).
   - Tool arguments that fail JSON parsing.
   - Leaked markup written as raw text (e.g., `<tool_call>`, `<|im_start|>`) instead of native tool calls.
-  - Infinite loops or runaway repetition (identical call repeated 3+ times, or repetitive text).
+  - Infinite loops or runaway repetition (identical call repeated 3+ times, repetitive text, or looping in thinking
+    before a token-cap cutoff or empty answer).
   - Broken compaction (compaction call emitting tool calls, missing mandatory summary sections, or retaining under 30%
     of required facts).
 - **`SKIP`**: Request prompt plus the 4096-token output reserve exceeded the model's configured context window.
@@ -187,6 +190,7 @@ names:
 | `markup_text` | tool call as text |
 | `repeat_calls` | same call 3+ times |
 | `repeat_text` | repeated text |
+| `repeat_thinking` | looped in thinking |
 | `compaction_calls` | calls in a compaction |
 | `compaction_short` | compaction too short |
 | `compaction_headings` | compaction headings missing |
@@ -199,6 +203,7 @@ names:
 | `write_syntax` | invalid syntax written |
 | `schema` | schema problem in arguments |
 | `call_twice` | same call twice |
+| `thinking_repeat` | thinking looped |
 | `reported_early` | subagent reported early |
 | `stopped` | stopped before the calls |
 | `text_for_call` | text where a call was due |
@@ -443,8 +448,8 @@ python3 replay_bench.py --state quant_a.jsonl --compare-state quant_b.jsonl \
 - `calls`: the same tool calls in the same order with the same arguments (key order and JSON whitespace do not
   matter, the free-text intent argument `i` is ignored); a text answer must be the same text after whitespace is
   normalised.
-- `exact`: like `calls`, with the intent argument and the exact text. Reasoning text is not stored in state files, so
-  it is not compared.
+- `exact`: like `calls`, with the intent argument and the exact text. Reasoning text is never compared, and is
+  stored only when `--save-reasoning` is passed.
 
 A match is PASS; anything else is WARN and names the first difference (`call 2 bash: command differs`,
 `call 2 read: other file (a.cs vs b.cs)`, `call 1 bash: other programs (grep, ls vs cat)`, `3 calls vs 2`, `text differs`). Broken answers stay FAIL (empty, cut at the cap, invalid tool call, loops), and a
@@ -761,6 +766,10 @@ Example:
 - `--state-file FILE`: Specify an explicit output path instead of the automatic path (`run_r1.jsonl`, `run_r2.jsonl`,
   ... with `--repeat N`).
 - `--no-save-state`: Run without writing a state file.
+- `--save-reasoning`: Store each request's reasoning text (including inline `<think>…</think>` blocks) in the state
+  file; off by default. Shown dimmed (collapsed to the first and last 3 lines) above the answer in
+  `--report-format chat`. `tools/add_ref.py` refuses state files with stored reasoning unless `--allow-reasoning` is
+  given. Numeric `reasoning_repeat` stats are always computed and stored for long reasoning even without this flag.
 - `--run-note TEXT`: Attach a custom note (1–60 chars, e.g. `MTP`, `DFlash2`, or `spec-v2`). Recorded in the state header, displayed in tables, and included in the filename.
 - `--server-version VERSION`: Override detected server version string.
 

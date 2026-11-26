@@ -29,6 +29,7 @@ from .fmt import clip, hard_wrap, term_width, vlen
 from .utils import message_text
 
 USER_ROWS = chat.USER_ROWS
+REASONING_EDGE_LINES = 3
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 
 
@@ -213,6 +214,28 @@ class ChatTranscript(Transcript):
             out.append(f"   {Clr.DIM}… ({len(lines) - USER_ROWS} more lines){Clr.RST}")
         return out
 
+    def reasoning_block(self, text):
+        """Saved thinking text, dimmed and collapsed to the first and last 3 lines when longer than 6 lines."""
+        lines = (text or "").strip("\n").splitlines()
+        if not lines:
+            return []
+        out = []
+        w = max(20, self.width - 3)
+        if len(lines) > 2 * REASONING_EDGE_LINES:
+            groups = (lines[:REASONING_EDGE_LINES], None, lines[-REASONING_EDGE_LINES:])
+            hidden = len(lines) - 2 * REASONING_EDGE_LINES
+        else:
+            groups = (lines,)
+            hidden = 0
+        for g in groups:
+            if g is None:
+                out.append(f" {Clr.DIM}… ({hidden} more lines){Clr.RST}")
+            else:
+                for ln in g:
+                    for p in hard_wrap(ln, w) or [""]:
+                        out.append(f" {Clr.DIM}{p}{Clr.RST}")
+        return out
+
     def calls_block(self, calls, rec, results, rec_text=""):
         """The model's calls with recorded results where they match, recorded calls dimmed where they differ."""
         out = []
@@ -246,6 +269,9 @@ class ChatTranscript(Transcript):
         v, reason = verdict_text(m, self.width)
         if m.get("eval_result") == "SKIP" or ("error" in m and not m.get("tokens")):
             return tidy(out + [f" {v}  {Clr.DIM}{clip(reason or m.get('error', ''), self.width - 30)}{Clr.RST}"])
+        reasoning_lines = self.reasoning_block(m.get("reasoning"))
+        if reasoning_lines:
+            out += reasoning_lines + [""]
         content, calls = self.answer(m)
         if content.strip():
             out += render_prose(content, self.width, " ") + [""]

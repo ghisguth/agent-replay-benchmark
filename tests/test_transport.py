@@ -551,5 +551,69 @@ class StreamTtfaAndGapsTests(unittest.TestCase):
         self.assertIsNone(legacy.get("gaps"))
 
 
+class ReasoningRepetitionAndSaveTests(unittest.TestCase):
+    def _acc(self, save_reasoning=False):
+        return transport._StreamAcc(0.0, 32768, 600, {}, save_reasoning=save_reasoning)
+
+    def test_looping_reasoning_crosses_thresholds_and_omits_text_by_default(self):
+        from bench import utils
+        acc = self._acc(save_reasoning=False)
+        acc.feed(_reason_chunk("Let me inspect that config file again.\n" * 200), 0.1)
+        acc.feed(finish_chunk("length"), 0.2)
+        m = acc.finish(0.2)
+        self.assertIn("reasoning_repeat", m)
+        self.assertNotIn("reasoning", m)
+        self.assertEqual(m["reasoning_repeat"]["top_line_count"], 200)
+        self.assertGreaterEqual(m["reasoning_repeat"]["top_line_share"], utils.REPEAT_LINE_SHARE)
+        self.assertLess(m["reasoning_repeat"]["zlib_ratio"], utils.REPEAT_ZLIB_RATIO)
+        self.assertIsNotNone(utils.repetition_kind(m["reasoning_repeat"]))
+
+    def test_varied_long_reasoning_is_measured_without_crossing_thresholds(self):
+        from bench import utils
+        acc = self._acc(save_reasoning=False)
+        varied = "\n".join(
+            "Step %04d: check file_%d.py symbol_%d for discrepancy %d." % (i, i * 3, i * 7, i * 11)
+            for i in range(80)
+        )
+        self.assertGreaterEqual(len(varied), utils.REPEAT_MIN_CHARS)
+        acc.feed(_reason_chunk(varied), 0.1)
+        acc.feed(text_chunk("Done."), 0.2)
+        acc.feed(finish_chunk("stop"), 0.3)
+        m = acc.finish(0.3)
+        self.assertIn("reasoning_repeat", m)
+        self.assertIsNone(utils.repetition_kind(m["reasoning_repeat"]))
+        self.assertNotIn("reasoning", m)
+
+    def test_short_reasoning_omits_reasoning_repeat(self):
+        acc = self._acc(save_reasoning=False)
+        acc.feed(_reason_chunk("Brief thought."), 0.1)
+        acc.feed(text_chunk("Done."), 0.2)
+        acc.feed(finish_chunk("stop"), 0.3)
+        m = acc.finish(0.3)
+        self.assertNotIn("reasoning_repeat", m)
+        self.assertNotIn("reasoning", m)
+
+    def test_inline_think_and_save_reasoning_toggle(self):
+        from bench import utils
+        line = "Checking the inline think loop branch.\n"
+        acc_off = self._acc(save_reasoning=False)
+        acc_off.feed(text_chunk("<think>" + line * 100 + "</think>Final text."), 0.1)
+        acc_off.feed(finish_chunk("stop"), 0.2)
+        m_off = acc_off.finish(0.2)
+        self.assertEqual(m_off["content"], "Final text.")
+        self.assertIsNotNone(utils.repetition_kind(m_off["reasoning_repeat"]))
+        self.assertNotIn("reasoning", m_off)
+
+        acc_on = self._acc(save_reasoning=True)
+        acc_on.feed(_reason_chunk("Delta thought."), 0.1)
+        acc_on.feed(text_chunk("<think>Inline thought.</think>Answer."), 0.2)
+        acc_on.feed(finish_chunk("stop"), 0.3)
+        m_on = acc_on.finish(0.3)
+        self.assertEqual(m_on["content"], "Answer.")
+        self.assertEqual(m_on["reasoning"], "Delta thought.\nInline thought.")
+        self.assertNotIn("<think>", m_on["reasoning"])
+        self.assertNotIn("</think>", m_on["reasoning"])
+
+
 if __name__ == "__main__":
     unittest.main()

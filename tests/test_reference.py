@@ -322,13 +322,15 @@ class Stats(unittest.TestCase):
     def test_loops_counted_by_note_code_not_substring(self):
         loop_call = dict(res(verdict="FAIL", reason="looped"), notes=[{"code": "repeat_calls", "text": "looped"}])
         loop_text = dict(res(verdict="FAIL", reason="looped"), notes=[{"code": "repeat_text", "text": "looped"}])
+        loop_think = dict(res(verdict="FAIL", reason="looped in thinking"),
+                          notes=[{"code": "repeat_thinking", "text": "looped in thinking"}])
         # A non-loop FAIL whose reason happens to contain "repeat" is not counted as a loop
         other = dict(res(verdict="FAIL", reason="repeat mention in error"),
                      notes=[{"code": "error", "text": "repeat mention in error"}])
         r = res([call("bash", command="ls")])
-        judged = [ref.judge(x, r, "calls", "REF") for x in (loop_call, loop_text, other)]
+        judged = [ref.judge(x, r, "calls", "REF") for x in (loop_call, loop_text, loop_think, other)]
         st = ref.stats(judged)
-        self.assertEqual((st["broken"], st["loops"]), (3, 2))
+        self.assertEqual((st["broken"], st["loops"]), (4, 3))
 
 
 class Programs(unittest.TestCase):

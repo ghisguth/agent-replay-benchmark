@@ -4,8 +4,9 @@
 newline). Discovery output, selection summaries, and live per-case progress lines go to stderr so stdout stays a valid
 JSON document. `--export-cases FILE.csv` writes the per-request rows as UTF-8 CSV (overwriting any existing file).
 
-Neither output includes model answer text, tool-call arguments, endpoints, host labels, command lines, or full
-filesystem paths. Those stay in the JSONL state files.
+Neither output includes model answer text, reasoning text (even when `--save-reasoning` is stored in the state file),
+tool-call arguments, endpoints, host labels, command lines, or full filesystem paths. Those stay in the JSONL state
+files.
 
 ## Versioning
 
@@ -32,7 +33,7 @@ types). New keys may be added without incrementing `format`.
 | `server` | object | Detected server metadata (`kind`, `version`, `build`, `details`) |
 | `device` | string \| null | Server device name |
 | `n_ctx` | integer \| null | Server context window in tokens |
-| `request` | object | Sampling parameters (`temperature`, `reasoning_effort`, `thinking`, `seed`) |
+| `request` | object | Sampling and capture parameters (`temperature`, `reasoning_effort`, `thinking`, `seed`, optional `save_reasoning`) |
 | `selection` | object | Selection filters (`max_context`, `no_subagents`, `turns`) |
 | `note` | string \| null | `--run-note` text |
 | `started_at` | string \| null | ISO-8601 UTC timestamp when the run started |
@@ -201,6 +202,7 @@ One object per request in run order.
 | `cached_tokens` | integer \| null | Cached prompt token count (`null` when unreported) |
 | `tokens` | integer \| null | Output token count |
 | `reasoning_tokens` | integer \| null | Server-reported reasoning token count (`null` when unreported) |
+| `reasoning_repeat` | object \| null | Reasoning repetition stats `{"zlib_ratio", "top_line_count", "top_line_share"}`, else `null` |
 | `recorded_output_tokens` | integer \| null | Recorded output token count from the fixture (`null` if unavailable) |
 | `gaps` | object \| null | Inter-chunk gap summary `{"n", "p50_ms", "p99_ms", "max_ms", "over_1s"}`, else `null` |
 | `decode_tps` | float \| null | Decode speed in tok/s (`results.request_decode_speed`) |

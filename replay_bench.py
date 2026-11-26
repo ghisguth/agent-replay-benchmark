@@ -289,6 +289,9 @@ def build_parser():
                    help="Save results to FILE instead of the automatic path in the states folder (REPLAY_BENCH_STATES_DIR)\nnot with: --state, --no-save-state, --resume\n(see README, State files)")
     g.add_argument("--no-save-state", action="store_true", dest="no_save_state",
                    help="Do not save a state file (a live run saves in the states folder otherwise)\nnot with: --state-file, --resume")
+    g.add_argument("--save-reasoning", action="store_true", dest="save_reasoning",
+                   help="Store each request's reasoning text in the state file (off by default)\n"
+                        "with --report-format chat: shown dimmed above the answer")
     g.add_argument("--state", metavar="FILE", dest="load_state", action="append",
                    help="Show one saved run again without sending anything (schema 1 JSONL); FILE is a path or a name "
                         "(substring) in the states folder, ./states (when it differs), fixtures/refs/ or "
@@ -314,7 +317,7 @@ def build_parser():
                         "same suite and fixture as the run; replay suites only\nnot with: --resume\n"
                         "(see README, Comparing quants against one reference)")
     g.add_argument("--match", choices=reference.MATCHES, default=None, metavar="RULE",
-                   help="What counts as the same answer as the reference's\n  step   the same kind of first step (look, change, ...) (default)\n  targets  the same tools in the same order on the same targets: read/write/edit the file (line range ignored), bash the set of programs, grep/find/glob/ls the path\n  calls  the same tool calls in the same order with the same arguments (the intent argument i ignored), the same text after whitespace normalisation\n  exact  as calls, with i and the exact text; reasoning text is not stored, so it is not compared\nwith: --reference (sampling noise dominates unless both runs use --temperature 0)")
+                   help="What counts as the same answer as the reference's\n  step   the same kind of first step (look, change, ...) (default)\n  targets  the same tools in the same order on the same targets: read/write/edit the file (line range ignored), bash the set of programs, grep/find/glob/ls the path\n  calls  the same tool calls in the same order with the same arguments (the intent argument i ignored), the same text after whitespace normalisation\n  exact  as calls, with i and the exact text; reasoning text is never compared, and is stored only when --save-reasoning is passed\nwith: --reference (sampling noise dominates unless both runs use --temperature 0)")  # noqa: E501 exact help text
     g.add_argument("--noise-floor", metavar="FILE", dest="noise_floor", default=None,
                    help="Noise-floor JSON from tools/noise_floor.py --write: shows agreement as a share of the "
                         "reference's self-agreement and adds a Same calls on stable turns %% row\n"
@@ -380,7 +383,8 @@ _LEADERBOARD_INCOMPATIBLE = (
     ("warmup_first_test", "--warmup-first-test"), ("temperature", "--temperature"),
     ("no_temperature", "--no-temperature"), ("reasoning_effort", "--reasoning-effort"), ("thinking", "--thinking"),
     ("seed", "--seed"), ("repeat", "--repeat"), ("load_state", "--state"), ("state_file", "--state-file"),
-    ("no_save_state", "--no-save-state"), ("compare_state", "--compare-state"), ("noise_floor", "--noise-floor"),
+    ("no_save_state", "--no-save-state"), ("save_reasoning", "--save-reasoning"),
+    ("compare_state", "--compare-state"), ("noise_floor", "--noise-floor"),
     ("export_cases", "--export-cases"), ("dry_run", "--dry-run"), ("list", "--list"),
 )
 
@@ -565,6 +569,7 @@ def _main(argv=None):
         temperature=temperature,
         seed=args.seed,
         repeat=args.repeat or 1,
+        save_reasoning=args.save_reasoning,
         replay=replay,
         preset=preset,
         report_format=args.report_format,

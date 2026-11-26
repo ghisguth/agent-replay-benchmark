@@ -149,6 +149,24 @@ def link_source(src, dest, states_dir):
     return kept
 
 
+def has_stored_reasoning(text):
+    """True when any JSONL record in `text` marks `request.save_reasoning` or stores a `reasoning` field."""
+    for ln in text.splitlines():
+        if not ln.strip():
+            continue
+        try:
+            rec = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("type") == "run" and (rec.get("request") or {}).get("save_reasoning"):
+            return True
+        if rec.get("type") == "result" and "reasoning" in rec:
+            return True
+    return False
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Add runs to the reference set (fixtures/refs) or, with --sample, to fixtures/samples.")
     ap.add_argument("states", nargs="+", help="state files")
@@ -157,6 +175,8 @@ def main(argv=None):
     ap.add_argument("--hosts", default=HOSTS_FILE, help="host alias table (default: sources/hosts.json, gitignored)")
     ap.add_argument("--sample", action="store_true",
                     help="add to fixtures/samples/ instead of fixtures/refs/; the checks are not rebuilt")
+    ap.add_argument("--allow-reasoning", action="store_true",
+                    help="allow state files that contain stored reasoning text (still PII-scanned)")
     ap.add_argument("--refs-dir", default=None, help=argparse.SUPPRESS)
     ap.add_argument("--states-dir", default=STATES_DIR, help=argparse.SUPPRESS)
     ap.add_argument("--fixture", default=build_checks.DEFAULT_FIXTURE)
@@ -182,6 +202,11 @@ def main(argv=None):
             argv_in_header = []
         if any(isinstance(a, str) and (a == "--api-key" or a.startswith("--api-key=")) for a in argv_in_header):
             print("%s: BLOCKED header argv contains --api-key (remove the key from the header first)"
+                  % os.path.basename(path), file=sys.stderr)
+            print("not added: %s" % path, file=sys.stderr)
+            return 1
+        if has_stored_reasoning(text) and not args.allow_reasoning:
+            print("%s: BLOCKED state contains stored reasoning (pass --allow-reasoning to add anyway)"
                   % os.path.basename(path), file=sys.stderr)
             print("not added: %s" % path, file=sys.stderr)
             return 1

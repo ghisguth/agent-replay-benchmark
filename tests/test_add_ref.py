@@ -112,6 +112,34 @@ class AddRefTest(unittest.TestCase):
         with open(os.path.join(self.refs, "x.jsonl")) as f:
             self.assertEqual(f.read(), "old")
 
+    def test_refuses_stored_reasoning_unless_allowed_and_still_scans_pii(self):
+        hdr = {"type": "run", "endpoint": "http://localhost:8133/v1", "backend": "localhost:8133",
+               "request": {"save_reasoning": True}, "argv": []}
+        clean = json.dumps(hdr) + "\n" + json.dumps({
+            "type": "result", "content": "ok", "reasoning": "checked /Users/standard.analyst/file.py",
+        }) + "\n"
+        self.write(clean)
+        rc, err = self.run_main("--dry-run")
+        self.assertEqual(rc, 1)
+        self.assertIn("stored reasoning", err)
+
+        rc_ok, err_ok = self.run_main("--dry-run", "--allow-reasoning")
+        self.assertEqual(rc_ok, 0, err_ok)
+
+        # Result-level reasoning without header flag is also refused unless allowed, and scanned for PII
+        hdr_no_flag = {"type": "run", "endpoint": "http://localhost:8133/v1", "backend": "localhost:8133", "argv": []}
+        with_pii = json.dumps(hdr_no_flag) + "\n" + json.dumps({
+            "type": "result", "content": "ok", "reasoning": "contact secret-user@example.com",
+        }) + "\n"
+        self.write(with_pii)
+        rc_blk, err_blk = self.run_main("--dry-run")
+        self.assertEqual(rc_blk, 1)
+        self.assertIn("stored reasoning", err_blk)
+
+        rc_pii, err_pii = self.run_main("--dry-run", "--allow-reasoning")
+        self.assertEqual(rc_pii, 1)
+        self.assertIn("pii:email", err_pii)
+
 
 if __name__ == "__main__":
     unittest.main()

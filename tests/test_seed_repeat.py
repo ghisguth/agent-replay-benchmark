@@ -62,7 +62,7 @@ class SeedPayloadTests(unittest.TestCase):
     def test_seed_reaches_smoke_and_replay_via_query_model(self):
         sent = []
 
-        def fake_send(endpoint_url, payload, tc, st, prompt_progress):
+        def fake_send(endpoint_url, payload, tc, st, prompt_progress, save_reasoning=False):
             sent.append(payload)
             return {"text": "ok", "ttft_ms": 1.0, "total_ms": 2.0, "tokens": 1}
 

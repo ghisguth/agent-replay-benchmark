@@ -24,7 +24,7 @@ from .utils import UserError
 
 MATCHES = ("step", "targets", "calls", "exact")
 INTENT = "i"  # omp's free-text intent argument, ignored unless --match exact
-_LOOP_CODES = frozenset(("repeat_calls", "repeat_text"))
+_LOOP_CODES = frozenset(("repeat_calls", "repeat_text", "repeat_thinking"))
 
 
 class ReferenceRun:

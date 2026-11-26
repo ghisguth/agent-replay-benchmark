@@ -54,6 +54,7 @@ def case_record(r):
     names = r.get("tool_names")
     ref_d = r.get("ref")
     gaps = r.get("gaps")
+    rep = r.get("reasoning_repeat")
     comp = r.get("compaction")
     return {
         "id": r.get("id"),
@@ -68,6 +69,7 @@ def case_record(r):
         "cached_tokens": r.get("cached_tokens"),
         "tokens": r.get("tokens"),
         "reasoning_tokens": r.get("reasoning_tokens"),
+        "reasoning_repeat": dict(rep) if isinstance(rep, dict) else None,
         "recorded_output_tokens": r.get("recorded_output_tokens"),
         "gaps": dict(gaps) if isinstance(gaps, dict) else None,
         "decode_tps": dec,

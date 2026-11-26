@@ -102,7 +102,7 @@ def _thinking_flag(thinking):
 
 
 def query_model(endpoint_url, model_name, tc, max_tokens=None, reasoning_effort=None, state=None, temperature=None,
-                prompt_progress=False, thinking=None, seed=None):
+                prompt_progress=False, thinking=None, seed=None, save_reasoning=False):
     """prompt_progress: ask the server for prefill progress on streaming requests: True adds return_progress to the
     body, "header" sends the Kapitsa opt-in header instead, "snapshot" (MTPLX) sends x-mtplx-request-id and polls the
     snapshot endpoint meanwhile."""
@@ -112,7 +112,7 @@ def query_model(endpoint_url, model_name, tc, max_tokens=None, reasoning_effort=
                                              thinking=_thinking_flag(thinking), seed=seed)
         if max_tokens is not None:  # only the --warmup-first-test warmup caps a replay request
             payload["max_tokens"] = max_tokens
-        return send_progress(endpoint_url, payload, tc, state, prompt_progress)
+        return send_progress(endpoint_url, payload, tc, state, prompt_progress, save_reasoning=save_reasoning)
 
     messages = smoke.build_messages(tc)
 
@@ -144,7 +144,7 @@ def query_model(endpoint_url, model_name, tc, max_tokens=None, reasoning_effort=
     if "tools" in tc:
         payload["tools"] = tc["tools"]
 
-    return send_progress(endpoint_url, payload, tc, state, prompt_progress)
+    return send_progress(endpoint_url, payload, tc, state, prompt_progress, save_reasoning=save_reasoning)
 
 
 # ---------------------------------------------------------------------------
@@ -330,7 +330,7 @@ def _send_case(ctx, target, tc, label, live, prog, hist, seed=None):
                 lambda with_progress: post_with_fallback(target, lambda url: query_model(
                     url, target["name"], tc, reasoning_effort=ctx.reasoning_effort,
                     temperature=ctx.temperature, state=live, prompt_progress=with_progress,
-                    thinking=ctx.thinking, seed=seed)),
+                    thinking=ctx.thinking, seed=seed, save_reasoning=ctx.save_reasoning)),
                 policy, target, spinner, start_spinner),
             target["url"], spinner, start_spinner)
     finally:
@@ -510,7 +510,7 @@ def run_benchmark(mode, target_test_ids=None,
                   state_file=None, save_state=True, states_dir=None, cmdline=None,
                   compare_state_path=None, load_state_path=None,
                   warmup_first_test=False, reasoning_effort=None, temperature=None, thinking=None,
-                  seed=None, repeat=1,
+                  seed=None, repeat=1, save_reasoning=False,
                   mdcat=True, replay=None, report_format="tui", prompt_progress=True, resume=None,
                   preset=None, run_note=None, server_version=None, reference_path=None, match="step",
                   noise_floor_path=None, export_cases_path=None, rules=None):
@@ -570,6 +570,8 @@ def run_benchmark(mode, target_test_ids=None,
 
     request_settings = {"temperature": temperature, "reasoning_effort": reasoning_effort,
                         "thinking": thinking, "seed": seed}
+    if save_reasoning:
+        request_settings["save_reasoning"] = True
     selection = None
     if replay is not None:
         selection = {"max_context": replay.get("max_context"), "no_subagents": replay.get("no_subagents", False),
@@ -589,7 +591,7 @@ def run_benchmark(mode, target_test_ids=None,
         selection=selection, request_settings=request_settings, cmdline=cmdline, run_started=datetime.now(),
         save_state=save_state, state_file=state_file, states_dir=states_dir or paths.default_states_dir(),
         reasoning_effort=reasoning_effort, thinking=thinking, temperature=temperature, seed=seed, repeat=repeat,
-        warmup_first_test=warmup_first_test, mdcat=mdcat,
+        save_reasoning=save_reasoning, warmup_first_test=warmup_first_test, mdcat=mdcat,
         targets=[], raw_results={}, state_paths=[], base_runs={}, n_targets=len(targets))
 
     interrupted = None  # why the run stopped early: "Ctrl+C" or "error: ..."

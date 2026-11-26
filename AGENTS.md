@@ -32,9 +32,9 @@ notes: layout, rules and the design decisions below. User documentation is `READ
   `context_checks.py`, `tools.py`, `judge.py`).
 - `tools/`: maintainer tools.
   - Results: `triage_states.py` (incremental triage of states/), `add_ref.py` (scrubs and adds a reference run, or a
-    sample with `--sample`), `build_checks.py` (rebuilds the expectation sidecar from the reference states; counts
-    distinct models), `replay_divergence.py` (divergence matrix and split turns), `noise_floor.py` (pairwise noise
-    floor across repeated runs of one configuration).
+    sample with `--sample`; refuses stored reasoning unless `--allow-reasoning`), `build_checks.py` (rebuilds the
+    sidecar from the reference states; counts distinct models), `replay_divergence.py` (divergence matrix and split
+    turns), `noise_floor.py` (pairwise noise floor across repeated runs of one configuration).
   - Testing: `mock_server.py` (llamacpp, mtplx, generic, ollama, lmstudio, mlx-dspark, mlx_lm flavours on 127.0.0.1, used by `make integration`).
   - Capture and fixture build (`docs/capture-traces.md`): `proxy.py` (records request/response pairs), `omp_session.py`, `omp_requests.py`, `omp_tokens.py`, `omp_fixture.py` (session to fixture), `judge_fixture.py` (the `judge` fixture), `omp_session_pii_scan.py` with `pii_patterns.py` (PII scan), `omp-prompt-digest.ts` (independent check of omp's prompt digest).
 - `fixtures/`: built replay fixtures (`conv-3.json.gz` for `coding`, `judge.json.gz` for `judge`), redacted, committed. `fixtures/refs/`: reference runs of high-fidelity models, the expected answers (host names scrubbed before adding; only these feed `conv-3.checks.json`). `fixtures/samples/`: shipped runs of other models and engines, among them the quickstart run of every engine on an M2 Max 64GB, to compare with `--compare-state`, never used for grading. `sources/` is gitignored scratch for raw inputs.
@@ -84,7 +84,9 @@ is realistic, so speed and cache behaviour at depth are measured too.
   (`N >= 2`).
 - State: JSONL, one flushed line per finished case (`bench/state.py`); `--resume FILE` re-sends only missing or failed
   cases; `--state FILE` shows a run; `--compare-state FILE` compares with another run of the same suite and fixture
-  digest (no `--baseline`). Names resolve in the states folder, `./states`, `fixtures/refs/` and `fixtures/samples/`.
+  digest (no `--baseline`). `--save-reasoning` stores reasoning text (including inline `<think>...</think>`) in the
+  state file (header `request.save_reasoning: true`; shown dimmed and collapsed in `--report-format chat`, and in
+  `RESUME_MATCH`). Names resolve in the states folder, `./states`, `fixtures/refs/` and `fixtures/samples/`.
   A replay header records the fixture by name and sha256 only, never a path, so regrading looks for it, in order, in
   the `--fixture FILE`, `fixtures/`, the state file's folder and the current directory: none found says so and keeps
   the stored verdicts, a sha256 mismatch says changed, and a `--fixture` given with `--state` that is not the run's
@@ -145,8 +147,12 @@ gitignored `--names` file. The user decides what session content may be publishe
 ### Grading (`bench/cases/grading.py`, `fixtures/conv-3.checks.json`)
 - FAIL only for clearly broken answers: cut at the token cap (`metrics["cut_in"]` set to `"thinking"`, `"text"`, or
   `"a tool call"`, and `"thinking"` on empty responses with only reasoning), empty, invalid tool-call JSON, unknown
-  tool, tool call written as text, repeated calls or text, a broken compaction (including fact retention below
-  `COMPACTION_FACT_FAIL_RATIO = 0.30`).
+  tool, tool call written as text, repeated calls or text, looped thinking before a token-cap cutoff or empty answer
+  (`repeat_thinking`), or a broken compaction (including fact retention below `COMPACTION_FACT_FAIL_RATIO = 0.30`).
+- Transport (`bench/transport.py` `_StreamAcc.finish()`) computes `reasoning_repeat` via `bench/utils.py`
+  `measure_repetition` on `self.reasoning` plus inline `<think>...</think>` blocks and stores only the numbers when
+  length >= `REPEAT_MIN_CHARS` (never reasoning text unless `--save-reasoning`). `grade()` flags `repeat_thinking` on
+  `thinking` cutoffs/empties and `thinking_repeat` (`WARN`) when thinking looped before recovering.
 - Each replay result carries `recorded_output_tokens` (backfilled on load from the fixture in `state.regrade` for older
   states). `compare.stats` summarizes `output_vs_recorded` (requiring at least 5 requests with both counts),
   `reasoning_share_pct` / `reasoning_tok_p50` / `reasoning_tok_p90` (reported `reasoning_tokens`, falling back to
@@ -161,11 +167,12 @@ gitignored `--names` file. The user decides what session content may be publishe
   `CodeSpec(verdict, compares_with_recording, description, label)` per code; the `label` is the human kind name the
   "Anomalies by kind" table shows, which `README.md` documents (a test checks its table against `CODES`):
   - FAIL: `error`, `length`, `empty`, `bad_json`, `unknown_tool`, `markup_text`, `repeat_calls`, `repeat_text`,
-    `compaction_calls`, `compaction_short`, `compaction_headings`, `compaction_facts_low`, `judge_verdict`.
+    `repeat_thinking`, `compaction_calls`, `compaction_short`, `compaction_headings`, `compaction_facts_low`,
+    `judge_verdict`.
   - WARN: `intent_long`, `markup_args`, `path_dir`, `path_glob`, `write_syntax`, `schema`, `call_twice`,
-    `reported_early`*, `stopped`*, `text_for_call`*, `report_parts`, `off_pattern`*, `compaction_heading`,
-    `compaction_preamble`, `compaction_long`, `compaction_facts`, `edit_no_match`, `edit_unseen_file`,
-    `path_unknown` (count only, no note), `edit_noop`, `ref_diff` (`--reference`).
+    `thinking_repeat`, `reported_early`*, `stopped`*, `text_for_call`*, `report_parts`, `off_pattern`*,
+    `compaction_heading`, `compaction_preamble`, `compaction_long`, `compaction_facts`, `edit_no_match`,
+    `edit_unseen_file`, `path_unknown` (count only, no note), `edit_noop`, `ref_diff` (`--reference`).
   - FAIL/WARN: `validator` (smoke/sanity).
   - Codes marked `*` have `compares_with_recording=True`; `reference._kept_notes` filters by this flag while
     `build_checks.broken()` keeps only `off_pattern` WARNs usable (`code != "off_pattern"`). Legacy state files

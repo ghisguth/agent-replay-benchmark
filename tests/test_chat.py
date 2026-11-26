@@ -199,6 +199,26 @@ class Stream(Plain):
         self.assertIn("Δ 24.6s", c)  # 2nd main request: three 8.2s requests since the stream began
         self.assertIn("2026-11-07", c)
 
+    def test_saved_reasoning_shows_dimmed_and_collapsed(self):
+        # Short reasoning (<= 6 lines) shows all lines without collapsing
+        colors.configure(True)
+        short = "step 1\nstep 2\nstep 3"
+        out_short = self.tr.case(result(self.fx, 4, [], content="Final answer.", reasoning=short))
+        self.assertIn(colors.Clr.DIM + "step 1", out_short)
+        self.assertIn("step 3", out_short)
+        self.assertNotIn("more lines", out_short)
+        self.assertLess(out_short.index("step 3"), out_short.index("Final answer."))
+
+        # Long reasoning (> 6 lines) collapses middle lines to first 3 + ... (N more lines) + last 3
+        long_r = "\n".join("think line %d" % i for i in range(1, 11))
+        out_long = self.tr.case(result(self.fx, 4, [], content="Final answer.", reasoning=long_r))
+        for kept in ("think line 1", "think line 2", "think line 3", "think line 8", "think line 9", "think line 10"):
+            self.assertIn(kept, out_long)
+        for hidden in ("think line 4", "think line 5", "think line 6", "think line 7"):
+            self.assertNotIn(hidden, out_long)
+        self.assertIn(colors.Clr.DIM + "… (4 more lines)" + colors.Clr.RST, out_long)
+        self.assertLess(out_long.index("think line 10"), out_long.index("Final answer."))
+
     def test_skip_and_error_results(self):
         out = self.tr.case(result(self.fx, 0, [], eval_result="SKIP", fail_reason="prompt too big", tokens=0, total_ms=0))
         self.assertIn("SKIP", out)

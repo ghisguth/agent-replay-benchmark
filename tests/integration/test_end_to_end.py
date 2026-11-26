@@ -569,6 +569,27 @@ class EndToEnd(unittest.TestCase):
         self.assertIsNotNone(recs[0]["gaps"])
         self.assertGreater(recs[0]["gaps"]["max_ms"], 5000)
 
+    def test_loop_reasoning_mock_server_fails_with_repeat_thinking_and_saves_reasoning(self):
+        srv = self.server(extra=("--loop-reasoning",))
+        state_path = self.path("loop-reasoning.jsonl")
+        r = self.run_ok(srv, "--suite", "coding", "--turns", "1-1", "--save-reasoning",
+                        "--state-file", state_path, "--no-mdcat")
+        self.assertIn("FAIL", r.stdout)
+        self.assertIn("looped in thinking (line repeated 200 times)", r.stdout)
+        recs = read_state(state_path)
+        self.assertTrue(recs[0]["request"]["save_reasoning"])
+        res = of_type(recs, "result")[0]
+        self.assertEqual(res["eval_result"], "FAIL")
+        self.assertEqual(res["cut_in"], "thinking")
+        self.assertEqual([n["code"] for n in res["notes"]], ["repeat_thinking"])
+        self.assertEqual(res["reasoning_repeat"]["top_line_count"], 200)
+        self.assertIn("reasoning", res)
+
+        chat_view = cli("--state", state_path, "--report-format", "chat", "--no-mdcat")
+        self.assertEqual(chat_view.returncode, 0, chat_view.stderr)
+        self.assertIn("… (194 more lines)", chat_view.stdout)
+        self.assertIn("looped in thinking (line repeated 200 times)", chat_view.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,9 +8,16 @@ import json
 import os
 import re
 import shlex
-import zlib
 
-from ..utils import CHARS_PER_TOKEN, message_text, normalize_path, normalize_target_path
+from ..utils import (
+    CHARS_PER_TOKEN,
+    measure_repetition,
+    message_text,
+    normalize_path,
+    normalize_target_path,
+    repetition_kind,
+    repetition_reason,
+)
 from . import compaction, context_checks
 from .judge import judge_verdict_check
 from .tools import HEREDOC, QUOTED, REDIRECT, SEGMENTS, unquote
@@ -20,12 +27,8 @@ COMPACTION_MIN_TOKENS = 300
 COMPACTION_MAX_RATIO = 3.0
 COMPACTION_FACT_WARN_RATIO = 0.70
 COMPACTION_FACT_FAIL_RATIO = 0.30
-# Degenerate repetition in the answer text (checked on content; thinking is stored as counts only).
+# Degenerate repetition in the answer text or reasoning (constants live in bench/utils.py).
 REPEAT_CALL_FAIL = 3
-REPEAT_MIN_CHARS = 2000      # shorter texts are not checked with zlib
-REPEAT_ZLIB_RATIO = 0.15     # compressed / raw size below this: mostly a repeated chunk (good answers: 0.41+)
-REPEAT_LINE_COUNT = 8        # one line (>= 12 chars) occurring this often (good answers: 2 at most)
-REPEAT_LINE_SHARE = 0.3      # ... and making up this share of the text
 MAX_SCHEMA_NOTES = 3
 
 _MARKUP_RE = re.compile(r'<tool_call>|<function=|<\|im_start\|>|\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:')
@@ -48,6 +51,8 @@ CODES = {
                                     "tool call as text"),
     "repeat_calls":        CodeSpec("FAIL", False, "Same tool call repeated 3 or more times", "same call 3+ times"),
     "repeat_text":         CodeSpec("FAIL", False, "Answer text is mostly a repeated chunk or line", "repeated text"),
+    "repeat_thinking":     CodeSpec("FAIL", False, "Reasoning looped before token cap or empty answer",
+                                    "looped in thinking"),
     "compaction_calls":    CodeSpec("FAIL", False, "Compaction response emitted tool calls", "calls in a compaction"),
     "compaction_short":    CodeSpec("FAIL", False, "Compaction summary shorter than the minimum token estimate",
                                     "compaction too short"),
@@ -71,6 +76,7 @@ CODES = {
     "schema":              CodeSpec("WARN", False, "Tool-call arguments fail JSON schema validation",
                                     "schema problem in arguments"),
     "call_twice":          CodeSpec("WARN", False, "Same tool call repeated twice", "same call twice"),
+    "thinking_repeat":     CodeSpec("WARN", False, "Reasoning looped before recovering an answer", "thinking looped"),
     "reported_early":      CodeSpec("WARN", True, "Subagent emitted final report where recording called a tool",
                                     "subagent reported early"),
     "stopped":             CodeSpec("WARN", True,  "Main agent answered in text where recording called a tool",
@@ -147,6 +153,7 @@ _FAIL_PREFIXES = (
     (re.compile(r"^tool .* is not in the request's tool schemas$"), "unknown_tool"),
     (re.compile(r"^same call .* repeated "), "repeat_calls"),
     (re.compile(r"^(?:text is mostly repeated|text repeats one line)"), "repeat_text"),
+    (re.compile(r"^looped in thinking \("), "repeat_thinking"),
     (re.compile(r"^compaction summary too short"), "compaction_short"),
     (re.compile(r"^compaction lacks \d+ of \d+ headings:"), "compaction_headings"),
     (re.compile(r"^compaction: \d+/\d+ facts "), "compaction_facts_low"),
@@ -162,6 +169,7 @@ _WARN_PREFIXES = (
     (re.compile(r"^write .*(?:: not (?:JSON|Python|XML)$|: SyntaxError line )"), "write_syntax"),
     (re.compile(r"^schema: "), "schema"),
     (re.compile(r"^same call twice:"), "call_twice"),
+    (re.compile(r"^thinking (?:repeated one line \d+ times|is mostly repeated )"), "thinking_repeat"),
     (re.compile(r"^reported early"), "reported_early"),
     (re.compile(r"^stopped:"), "stopped"),
     (re.compile(r"^text where the recording"), "text_for_call"),
@@ -319,18 +327,28 @@ def schema_problems(schema, value, path=""):
 
 def _repetition(content):
     """A reason when a long text is mostly one repeated chunk, else None."""
-    if len(content) < REPEAT_MIN_CHARS:
+    return repetition_reason(measure_repetition(content))
+
+
+def _format_thinking_repeat(rep, line_fmt, zlib_fmt):
+    """Format a thinking repetition threshold breach with `line_fmt` or `zlib_fmt`, or None."""
+    hit = repetition_kind(rep, prefer_line=True)
+    if hit is None:
         return None
-    raw = content.encode("utf-8")
-    ratio = len(zlib.compress(raw, 6)) / len(raw)
-    lines = [ln.strip() for ln in content.splitlines() if len(ln.strip()) >= 12]
-    top, n = collections.Counter(lines).most_common(1)[0] if lines else ("", 0)
-    share = n * len(top) / len(content)
-    if ratio < REPEAT_ZLIB_RATIO:
-        return "text is mostly repeated (compresses to %.1f%%)" % (100 * ratio)
-    if n >= REPEAT_LINE_COUNT and share >= REPEAT_LINE_SHARE:
-        return "text repeats one line %d times" % n
-    return None
+    kind, val = hit
+    return (line_fmt if kind == "line" else zlib_fmt) % val
+
+
+def _thinking_loop_detail(rep):
+    """Short phrase describing a thinking repetition threshold breach, or None."""
+    return _format_thinking_repeat(rep, "line repeated %d times", "compresses to %.1f%%")
+
+
+def _thinking_warn_note(rep):
+    """WARN note when thinking crossed repetition thresholds before recovering, else None."""
+    msg = _format_thinking_repeat(rep, "thinking repeated one line %d times",
+                                  "thinking is mostly repeated (compresses to %.1f%%)")
+    return make_note("thinking_repeat", msg) if msg is not None else None
 
 
 def _heading_present(content, name):
@@ -819,10 +837,19 @@ def grade(case, metrics):
             or entry["params"].get("max_completion_tokens")
         what = "a tool call" if calls else "text" if content.strip() else "thinking"
         metrics["cut_in"] = what
+        if what == "thinking":
+            detail = _thinking_loop_detail(metrics.get("reasoning_repeat"))
+            if detail:
+                return finish("FAIL", [make_note("repeat_thinking",
+                                                 "looped in thinking (%s), cut at %s tokens" % (detail, cap))])
         return finish("FAIL", [make_note("length", "cut at %s tokens (%s)" % (cap, what))])
     if not content.strip() and not calls:
-        if (metrics.get("reasoning_chars") or 0) > 0:
+        if (metrics.get("reasoning_chars") or 0) > 0 or metrics.get("reasoning_repeat") is not None:
             metrics["cut_in"] = "thinking"
+            detail = _thinking_loop_detail(metrics.get("reasoning_repeat"))
+            if detail:
+                return finish("FAIL", [make_note("repeat_thinking",
+                                                 "looped in thinking (%s), empty answer" % detail)])
             extra = ", only reasoning"
         else:
             extra = ""
@@ -845,16 +872,24 @@ def grade(case, metrics):
     rep = _repetition(content)
     if rep:
         return finish("FAIL", [make_note("repeat_text", rep)])
+    thinking_warn = _thinking_warn_note(metrics.get("reasoning_repeat"))
     if case["kind"] == "compaction":
         if calls:
             return finish("FAIL", [make_note("compaction_calls", "tool calls in a compaction: %s" % ",".join(names))])
         comp = _grade_compaction(case, content, checks, metrics)
-        return finish(*comp) if comp else finish("PASS", [], "")
+        if comp and comp[0] == "FAIL":
+            return finish(*comp)
+        comp_notes = list(comp[1]) if comp else []
+        if thinking_warn:
+            comp_notes.append(thinking_warn)
+        return finish("WARN", comp_notes) if comp_notes else finish("PASS", [], "")
     expect = (case["fixture"].get("judge") or {}).get("expect")
     if entry.get("judge_final") and expect and not calls:
         # the judge's final request: the verdict is graded, not just the (empty) tool list
         ok, why = judge_verdict_check(expect, content)
-        return finish("PASS", [], "") if ok else finish("FAIL", [make_note("judge_verdict", why)])
+        if not ok:
+            return finish("FAIL", [make_note("judge_verdict", why)])
+        return finish("WARN", [thinking_warn]) if thinking_warn else finish("PASS", [], "")
 
     notes = []
     tools = {(t.get("function") or {}).get("name"): (t.get("function") or {}).get("parameters")
@@ -903,6 +938,8 @@ def grade(case, metrics):
     if metrics["in_line"] is False and not (recorded and not calls):
         notes.append(make_note(
             "off_pattern", "off pattern: %s (reference models: %s)" % (category, "/".join(accepted))))
+    if thinking_warn:
+        notes.append(thinking_warn)
     if notes:
         return finish("WARN", notes)
     if metrics["matches_recorded"]:
