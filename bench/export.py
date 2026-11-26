@@ -66,6 +66,8 @@ def case_record(r):
         "prompt_tokens": r.get("prompt_tokens"),
         "cached_tokens": r.get("cached_tokens"),
         "tokens": r.get("tokens"),
+        "reasoning_tokens": r.get("reasoning_tokens"),
+        "recorded_output_tokens": r.get("recorded_output_tokens"),
         "gaps": dict(gaps) if isinstance(gaps, dict) else None,
         "decode_tps": dec,
         "decode_estimated": dec_est,

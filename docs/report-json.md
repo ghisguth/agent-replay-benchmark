@@ -85,6 +85,7 @@ All non-SKIP requests (`wall_s`, `ttft_*`, `e2e_*`, `client_tps`, `e2e_tps` excl
 | `skip` | integer | requests | `SKIP` count |
 | `paused_note` | string \| null | — | Summary of requests excluded due to server pauses |
 | `stalled_note` | string \| null | — | Informational list of requests that stalled mid-stream |
+| `long_answers_note` | string \| null | — | Up to 5 requests over 5× recorded output and 2,000 tokens |
 | `wall_s` | float | s | Sum of request wall durations |
 | `ttft_p50` | float \| null | s | Median time to first token |
 | `ttft_p90` | float \| null | s | 90th-percentile time to first token |
@@ -103,6 +104,12 @@ All non-SKIP requests (`wall_s`, `ttft_*`, `e2e_*`, `client_tps`, `e2e_tps` excl
 | `cache` | float \| null | percent (0–100) | Cached share (`cached / reported_in * 100`) |
 | `cache_efficiency_pct` | float \| null | percent (0–100) | Cache efficiency (`sum(min(cached, expected)) / sum(expected) * 100`) |
 | `out_per_req` | float \| null | tokens | Mean output tokens per non-SKIP request |
+| `output_vs_recorded` | float \| null | ratio | `sum(tokens) / sum(recorded_output_tokens)` across 5+ paired requests |
+| `reasoning_share_pct` | float \| null | percent (0–100) | Reasoning share (`0.0` if none, `null` if no output) |
+| `reasoning_share_est` | boolean | — | `true` when reasoning share and token percentiles used `reasoning_chars / 3.5` |
+| `reasoning_tok_p50` | float \| null | tokens | Median reasoning tokens (`0.0` if none, `null` if no requests) |
+| `reasoning_tok_p90` | float \| null | tokens | p90 reasoning tokens (`0.0` if none, `null` if no requests) |
+| `cut_by_thinking` | integer | requests | `FAIL` requests cut in thinking (`cut_in == "thinking"`) |
 | `client_tps` | float \| null | tok/s | Client decode rate (`out / generation_s`) |
 | `e2e_tps` | float \| null | tok/s | End-to-end client rate (`out / wall_s`) |
 | `drops` | integer | requests | Non-FAIL requests missing native decode speed |
@@ -146,6 +153,8 @@ and `ref.*`) has `{"k", "n", "pct", "ci"}` where `ci` is a two-element 95% Wilso
 | `in_line` | object | Share object for reference-model action agreement |
 | `edit_no_match` | object | Share object for turns with `edit_no_match` context failures |
 | `context_ok` | object | Share object for `edit_ok + path_ok` over `edits + paths` |
+| `reasoning_share_pct` | float \| null | Share (0–100) of reasoning in output (`0.0` if none, `null` if no output) |
+| `reasoning_share_est` | boolean | `true` when `reasoning_share_pct` used the `reasoning_chars / 3.5` estimate |
 | `decode_tps_p50` | float \| null | Median `native_decode_tps` (tok/s) across non-SKIP cases |
 | `prefill_tps_p50` | float \| null | Median `native_prefill_tps` (tok/s) across non-SKIP cases |
 | `tok_per_cycle` | float \| null | Speculation tokens per cycle (`1 + accepted / cycles`) |
@@ -183,6 +192,8 @@ One object per request in run order.
 | `prompt_tokens` | integer \| null | Prompt token count |
 | `cached_tokens` | integer \| null | Cached prompt token count (`null` when unreported) |
 | `tokens` | integer \| null | Output token count |
+| `reasoning_tokens` | integer \| null | Server-reported reasoning token count (`null` when unreported) |
+| `recorded_output_tokens` | integer \| null | Recorded output token count from the fixture (`null` if unavailable) |
 | `gaps` | object \| null | Inter-chunk gap summary `{"n", "p50_ms", "p99_ms", "max_ms", "over_1s"}`, else `null` |
 | `decode_tps` | float \| null | Decode speed in tok/s (`results.request_decode_speed`) |
 | `decode_estimated` | boolean | `true` when `decode_tps` uses the client clock |
@@ -223,6 +234,10 @@ Relative entries have `{"pct", ...}`; speed rows add `ci_pct` (`[lo, hi]` in per
 | `cache_efficiency_pct` | object | percentage points | Change in cache efficiency (`pt`) |
 | `out` | object | percent | Relative change in total output tokens |
 | `out_per_req` | object | percent | Relative change in mean output tokens per request |
+| `output_vs_recorded` | object | percent | Relative change in `output_vs_recorded` (omitted when absent) |
+| `reasoning_share_pct` | object | percentage points | Change in reasoning share (`pt`, omitted when absent) |
+| `reasoning_tok_p50` | object | percent | Relative change in median reasoning tokens (omitted when absent) |
+| `cut_by_thinking` | object | percent | Relative change in `cut_by_thinking` (omitted when no reasoning/cuts) |
 | `client_tps` | object | percent | Relative change in client decode tok/s (with CI) |
 | `e2e_tps` | object | percent | Relative change in end-to-end client tok/s (with CI) |
 | `gap_p50_ms` | object | percent | Relative change in median chunk gap p50 |

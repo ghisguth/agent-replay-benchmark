@@ -590,6 +590,7 @@ def grade(case, metrics):
     names = [(c.get("function") or {}).get("name", "") for c in calls]
     recorded = case["recorded_tools"]
     metrics.pop("context", None)
+    metrics.pop("cut_in", None)
     metrics["tool_names"] = names
     metrics["matches_recorded"] = sorted(names) == sorted(recorded)
     content = _content(metrics)
@@ -603,9 +604,14 @@ def grade(case, metrics):
         cap = (metrics.get("usage") or {}).get("completion_tokens") or metrics.get("tokens") \
             or entry["params"].get("max_completion_tokens")
         what = "a tool call" if calls else "text" if content.strip() else "thinking"
+        metrics["cut_in"] = what
         return finish("FAIL", [make_note("length", "cut at %s tokens (%s)" % (cap, what))])
     if not content.strip() and not calls:
-        extra = ", only reasoning" if (metrics.get("reasoning_chars") or 0) > 0 else ""
+        if (metrics.get("reasoning_chars") or 0) > 0:
+            metrics["cut_in"] = "thinking"
+            extra = ", only reasoning"
+        else:
+            extra = ""
         return finish("FAIL", [make_note("empty", "Empty response (no content and no tool calls%s)" % extra)])
     allowed = set(schema_tool_names(entry))
     parsed = []

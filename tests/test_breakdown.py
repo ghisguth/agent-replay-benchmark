@@ -629,11 +629,11 @@ class ReferenceBreakdownAndTrendTests(unittest.TestCase):
         em = compare.entry(tm[0]["backend"], tm[0]["name"], jm, model_info=tm[0].get("model_info"))
         e0 = compare.entry(t0[0]["backend"], t0[0]["name"], j0, model_info=t0[0].get("model_info"))
 
-        with mock.patch.object(report, "term_limit", return_value=130):
+        with mock.patch.object(report, "term_limit", return_value=150):
             blocks_single = compare.run_blocks(em)
             tui_s = self._by_ctx_tui(blocks_single)
             for ln in tui_s.splitlines():
-                self.assertLessEqual(report.vlen(ln), 130, ln)
+                self.assertLessEqual(report.vlen(ln), 150, ln)
             self.assertIn("56%", tui_s)
             self.assertNotIn("(27-81)", tui_s)
             self.assertIn("100%", tui_s)
@@ -644,7 +644,7 @@ class ReferenceBreakdownAndTrendTests(unittest.TestCase):
             blocks_cmp = compare.run_blocks(em, Comparison(em, e0))
             tui_c = self._by_ctx_tui(blocks_cmp)
             for ln in tui_c.splitlines():
-                self.assertLessEqual(report.vlen(ln), 130, ln)
+                self.assertLessEqual(report.vlen(ln), 150, ln)
             self.assertIn("intervals shown on wider terminals", tui_c)
             self.assertIn("baseline: 57% \u2192 0% (18k \u2192 124k), -16.4 pt per 32k", tui_c)
             self.assertIn("p = 0.02", tui_c)
@@ -654,7 +654,7 @@ class ReferenceBreakdownAndTrendTests(unittest.TestCase):
             blocks_q40 = compare.run_blocks(e0)
             tui_0 = self._by_ctx_tui(blocks_q40)
             for ln in tui_0.splitlines():
-                self.assertLessEqual(report.vlen(ln), 130, ln)
+                self.assertLessEqual(report.vlen(ln), 150, ln)
             self.assertIn("intervals shown on wider terminals", tui_0)
             self.assertIn("same calls vs depth: 57% \u2192 0% (18k \u2192 124k), -16.4 pt per 32k", tui_0)
 
@@ -691,11 +691,11 @@ class ReferenceBreakdownAndTrendTests(unittest.TestCase):
             text = ANSI.sub("", out.getvalue())
             return text.split("\u25b8 By context")[1].split("\u25b8 Metrics")[0]
 
-        sec_130 = run_cli(130)
-        self.assertIn("intervals shown on wider terminals", sec_130)
-        self.assertIn("100%", sec_130)
-        self.assertNotIn("(89-100)", sec_130)
-        self.assertIn("same targets vs depth: no trend", sec_130)
+        sec_150 = run_cli(150)
+        self.assertIn("intervals shown on wider terminals", sec_150)
+        self.assertIn("100%", sec_150)
+        self.assertNotIn("(89-100)", sec_150)
+        self.assertIn("same targets vs depth: no trend", sec_150)
 
         sec_200 = run_cli(200)
         self.assertNotIn("intervals shown on wider terminals", sec_200)

@@ -266,7 +266,10 @@ names:
 ### Symbols in the tables
 
 - `–`: no value: the server does not report it, or the figure does not apply to the row (for example the cache share on LM Studio, or the prompt size of a generic case).
-- `~`: an estimate, not a figure the server reported: the client-side prefill progress of servers that report none (Ollama, LM Studio, vLLM, OMLX), and a change between an estimate and a server figure (shown dim, never as better or worse).
+- `~`: an estimate, not a figure the server reported: the client-side prefill progress of servers that report none
+  (Ollama, LM Studio, vLLM, OMLX), reasoning share and token counts estimated from `reasoning_chars / 3.5` when
+  `reasoning_tokens` is unreported, and a change between an estimate and a server figure (shown dim, never as better or
+  worse).
 
 ### Output tables
 
@@ -285,12 +288,17 @@ names:
    - Wall time, median (p50) and 90th percentile (p90) for TTFT, time to first answer (`Time to first answer p50 / p90`,
      shown when reasoning shifts the first visible text or tool call past TTFT) and total latency, total
      prompt/output/cached tokens, cache hit rate (`cached ÷ prompt`) and cache efficiency (`cached ÷ cacheable`, clamped
-     at 100% per request), end-to-end client tok/s, stream smoothness (`Chunk gap p50 / p99 (median over requests)`,
-     `Longest gap`, `Requests with a gap over 1 s`, plus an informational note under Metrics listing requests whose
-     longest gap exceeds `max(5 s, 50 × p50 gap)`), server native decode and prefill speeds, plus
-     `Edits that match seen text %` and `Paths known %` (`k/n`) with a footnote giving the recorded session's own rate
-     as the yardstick (for example `recorded: 97% (140/145)`). The paths row counts unverified paths (paths not seen in
-     history), and a correct guess can lower it without raising a `WARN`.
+     at 100% per request), `Output vs recorded` (`Σ output ÷ Σ recorded_output_tokens` across requests where both exist,
+     shown from 5+ requests; a relative yardstick between runs rather than a target, since the recording was made by one
+     model at temperature 0.6 with thinking on), `Reasoning share of output` (`Σ reasoning ÷ Σ output`, or estimated
+     from `reasoning_chars / 3.5` marked `~`), `Reasoning tokens per request p50 / p90`, and `Answers cut by thinking`
+     (omitted when no reasoning is present), end-to-end client tok/s, stream smoothness
+     (`Chunk gap p50 / p99 (median over requests)`, `Longest gap`, `Requests with a gap over 1 s`, plus an
+     informational note under Metrics listing requests whose longest gap exceeds `max(5 s, 50 × p50 gap)`), server
+     native decode and prefill speeds, plus `Edits that match seen text %` and `Paths known %` (`k/n`) with a footnote
+     giving the recorded session's own rate as the yardstick (for example `recorded: 97% (140/145)`). An informational
+     `long answers:` note under Metrics lists up to 5 requests over 5× recorded output and 2,000 tokens. The paths row
+     counts unverified paths (paths not seen in history), and a correct guess can lower it without raising a `WARN`.
    - *Chunk gaps*: measured per SSE token-bearing chunk (not per token, since servers batch tokens per chunk),
      client-observed (including network and JSON parsing), so they are comparable between runs from the same client
      machine; keepalives and unchanged progress heartbeats are excluded, and old states without gap data omit the gap
@@ -298,8 +306,9 @@ names:
 3. **By Context Breakdown Table**:
    - Aggregates cases in 32k token context bands (`0-32k`, `32-64k`, `64-96k`, etc.; k = 1024). Shows verdict counts,
      agreement rates (`Same tools %` and `In line N/M (%)`, or with `--reference`: `Same targets`, `Same calls`, and
-     `Same step` when `--match step`), `Edit no-match` when any edit missed seen text, `Ctx ok %`, decode and prefill
-     speeds, with `pct% (lo-hi) · k/n` share cells and main-agent AME depth trend tests below the table.
+     `Same step` when `--match step`), `Edit no-match` when any edit missed seen text, `Ctx ok %`, `Reasoning share`
+     (when reasoning is present), decode and prefill speeds, with `pct% (lo-hi) · k/n` share cells and main-agent AME
+     depth trend tests below the table.
 4. **Performance Tables**:
    - **Prefill by append size**: breaks down prefill performance by newly appended (uncached) tokens: `< 1k`, `1-5k`,
      `>= 5k`.

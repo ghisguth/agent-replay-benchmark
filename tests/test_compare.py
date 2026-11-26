@@ -588,5 +588,151 @@ class SmoothnessAndTtfaMetricsTests(unittest.TestCase):
                                                   "gap_over_1s_reqs", "pct-")), "–")
 
 
+class ReasoningAndVerbosityMetricsTests(unittest.TestCase):
+    def _mk(self, tid, ev="PASS", tokens=100, rec_out=None, rt=None, rc=0, cut_in=None, prompt=1000):
+        r = res(tid, ev, tokens=tokens, prompt=prompt)
+        r["stream"] = "main"
+        r["kind"] = "turn"
+        r["reasoning_chars"] = rc
+        if rt is not None:
+            r["reasoning_tokens"] = rt
+        if rec_out is not None:
+            r["recorded_output_tokens"] = rec_out
+        if cut_in is not None:
+            r["cut_in"] = cut_in
+        return r
+
+    def test_all_four_rows_with_reported_reasoning_and_recorded_output(self):
+        rs = [
+            self._mk("R001_main_e0_t000", "PASS", tokens=200, rec_out=100, rt=100),
+            self._mk("R002_main_e0_t001", "PASS", tokens=400, rec_out=200, rt=200),
+            self._mk("R003_main_e0_t002", "PASS", tokens=300, rec_out=150, rt=150),
+            self._mk("R004_main_e0_t003", "FAIL", tokens=500, rec_out=250, rt=400, cut_in="thinking"),
+            self._mk("R005_main_e0_t004", "FAIL", tokens=600, rec_out=300, rt=150, cut_in="text"),
+        ]
+        s = compare.stats(rs)
+        self.assertAlmostEqual(s["output_vs_recorded"], 2.0)
+        self.assertAlmostEqual(s["reasoning_share_pct"], 50.0)
+        self.assertFalse(s["reasoning_share_est"])
+        self.assertEqual(s["reasoning_tok_p50"], 150)
+        self.assertEqual(s["reasoning_tok_p90"], 320)
+        self.assertEqual(s["cut_by_thinking"], 1)
+
+        md = run_markdown(compare.entry("h:1", "m", {r["id"]: r for r in rs}))
+        self.assertRegex(md, r"Output vs recorded\s*\|\s*×2\.00\s*\|")
+        self.assertRegex(md, r"Reasoning share of output\s*\|\s*50\.0%\s*\|")
+        self.assertRegex(md, r"Reasoning tokens per request p50 / p90\s*\|\s*150 / 320\s*\|")
+        self.assertRegex(md, r"Answers cut by thinking\s*\|\s*1\s*\|")
+
+    def test_absent_reasoning_drops_rows(self):
+        rs = [self._mk("R00%d_main_e0_t00%d" % (i, i), "PASS", tokens=100, rec_out=100, rt=0, rc=0,
+                       prompt=1000 if i <= 3 else 40000)
+              for i in range(1, 6)]
+        s = compare.stats(rs)
+        self.assertEqual(s["reasoning_share_pct"], 0.0)
+        self.assertFalse(s["reasoning_share_est"])
+        self.assertEqual(s["reasoning_tok_p50"], 0.0)
+        self.assertEqual(s["reasoning_tok_p90"], 0.0)
+        self.assertEqual(s["cut_by_thinking"], 0)
+        md = run_markdown(compare.entry("h:1", "m", {r["id"]: r for r in rs}))
+        self.assertIn("Output vs recorded", md)
+        self.assertIn("### By context", md)
+        self.assertNotIn("Reasoning share of output", md)
+        self.assertNotIn("Reasoning tokens per request", md)
+        self.assertNotIn("Answers cut by thinking", md)
+        self.assertNotIn("Reasoning share", md)
+
+        self.assertEqual(R.reasoning_stats([]),
+                         {"share_pct": None, "est": False, "tok_p50": None, "tok_p90": None})
+        no_out = [self._mk("R001_main_e0_t000", "PASS", tokens=0, rt=0, rc=0)]
+        self.assertEqual(R.reasoning_stats(no_out),
+                         {"share_pct": None, "est": False, "tok_p50": 0.0, "tok_p90": 0.0})
+
+    def test_think_on_vs_think_off_shows_zero_and_point_delta(self):
+        think_on = [
+            self._mk("R001_main_e0_t000", "PASS", tokens=200, rec_out=100, rt=100, prompt=1000),
+            self._mk("R002_main_e0_t001", "PASS", tokens=200, rec_out=100, rt=100, prompt=40000),
+        ]
+        think_off = [
+            self._mk("R001_main_e0_t000", "PASS", tokens=100, rec_out=100, rt=None, rc=0, prompt=1000),
+            self._mk("R002_main_e0_t001", "PASS", tokens=100, rec_out=100, rt=None, rc=0, prompt=40000),
+        ]
+        md = run_markdown(
+            compare.entry("h:1", "on", {r["id"]: r for r in think_on}),
+            compare.entry("h:1", "off", {r["id"]: r for r in think_off}),
+        )
+        self.assertRegex(md, r"Reasoning share of output\s*\|\s*0\.0%\s*\|\s*50\.0%\s*\|\s*\*?\+50\.0 pt\*?\s*\|")
+        self.assertRegex(md, r"Reasoning tokens per request p50 / p90\s*\|\s*0 / 0\s*\|\s*100 / 100\s*\|")
+        self.assertIn("Answers cut by thinking", md)
+        self.assertIn("Reasoning share", md.split("### By context")[1].split("### Metrics")[0])
+
+        # Single think-off run hides the reasoning rows and drops the By context Reasoning share column
+        off_md = run_markdown(compare.entry("h:1", "off", {r["id"]: r for r in think_off}))
+        self.assertIn("### By context", off_md)
+        self.assertNotIn("Reasoning share of output", off_md)
+        self.assertNotIn("Reasoning tokens per request", off_md)
+        self.assertNotIn("Answers cut by thinking", off_md)
+        self.assertNotIn("Reasoning share", off_md)
+
+    def test_chars_fallback_marked_approx_and_clamped(self):
+        rs = [
+            self._mk("R001_main_e0_t000", "PASS", tokens=100, rec_out=100, rc=700, prompt=1000),
+            self._mk("R002_main_e0_t001", "PASS", tokens=200, rec_out=100, rc=350, prompt=40000),
+        ]
+        s = compare.stats(rs)
+        self.assertTrue(s["reasoning_share_est"])
+        self.assertEqual(s["reasoning_share_pct"], 100.0)  # (200 + 100) / 300 = 100%
+        self.assertAlmostEqual(s["reasoning_tok_p50"], 150.0)
+        self.assertAlmostEqual(s["reasoning_tok_p90"], 190.0)
+        self.assertEqual(compare.client_cell(s, "reasoning_share_pct", lambda v: F.pct(v, ".1f")), "~100.0%")
+        self.assertEqual(compare.client_cell(s, ("reasoning_tok_p50", "reasoning_tok_p90"), F.num), "~150 / ~190")
+
+        # Clamp to <= 100.0 even when chars/3.5 exceeds tokens
+        over = [self._mk("R001_main_e0_t000", "PASS", tokens=50, rc=700)]
+        self.assertEqual(compare.stats(over)["reasoning_share_pct"], 100.0)
+
+        # Comparing estimated against reported marks delta with ~ in dim style
+        base = [
+            self._mk("R001_main_e0_t000", "PASS", tokens=100, rec_out=100, rt=50, prompt=1000),
+            self._mk("R002_main_e0_t001", "PASS", tokens=200, rec_out=100, rt=100, prompt=40000),
+        ]
+        md = run_markdown(
+            compare.entry("h:1", "cand", {r["id"]: r for r in rs}),
+            compare.entry("h:1", "base", {r["id"]: r for r in base}),
+        )
+        self.assertIn("~100.0%", md)
+        self.assertIn("~+50.0 pt", md)
+        self.assertIn("Reasoning share", md)  # By context column present
+
+    def test_fewer_than_five_recorded_output_omits_output_vs_recorded(self):
+        rs = [self._mk("R00%d_main_e0_t00%d" % (i, i), "PASS", tokens=200, rec_out=100, rt=50)
+              for i in range(1, 5)]
+        s = compare.stats(rs)
+        self.assertIsNone(s["output_vs_recorded"])
+        md = run_markdown(compare.entry("h:1", "m", {r["id"]: r for r in rs}))
+        self.assertNotIn("Output vs recorded", md)
+
+    def test_long_answers_note_capped_at_five_and_sorted(self):
+        rs = [
+            self._mk("R001_main_e0_t000", tokens=3000, rec_out=500),   # 6x
+            self._mk("R002_main_e0_t001", tokens=8412, rec_out=760),   # 11.07x
+            self._mk("R003_main_e0_t002", tokens=6000, rec_out=600),   # 10x
+            self._mk("R004_main_e0_t003", tokens=4500, rec_out=500),   # 9x
+            self._mk("R005_main_e0_t004", tokens=4000, rec_out=500),   # 8x
+            self._mk("R006_main_e0_t005", tokens=3500, rec_out=500),   # 7x
+            self._mk("R007_main_e0_t006", tokens=10000, rec_out=500),  # 20x
+            self._mk("R008_main_e0_t007", tokens=1500, rec_out=100),   # 15x, <=2000: excluded
+            self._mk("R009_main_e0_t008", tokens=5000, rec_out=1000),  # 5x (not >5x): excluded
+        ]
+        s = compare.stats(rs)
+        self.assertEqual(
+            s["long_answers_note"],
+            "long answers: R007 ×20 (10,000 vs 500), R002 ×11 (8,412 vs 760), "
+            "R003 ×10 (6,000 vs 600), R004 ×9 (4,500 vs 500), R005 ×8 (4,000 vs 500) (+2 more)",
+        )
+        md = run_markdown(compare.entry("h:1", "m", {r["id"]: r for r in rs}))
+        self.assertIn("long answers: R007 ×20", md)
+
+
 if __name__ == "__main__":
     unittest.main()

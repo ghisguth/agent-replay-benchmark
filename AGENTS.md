@@ -143,8 +143,14 @@ token counts, so prompt tokens are re-counted afterwards. Real names are only ev
 gitignored `--names` file. The user decides what session content may be published, since transcripts quote code.
 
 ### Grading (`bench/cases/grading.py`, `fixtures/conv-3.checks.json`)
-- FAIL only for clearly broken answers: cut at the token cap, empty, invalid tool-call JSON, unknown tool, tool call
-  written as text, repeated calls or text, a broken compaction.
+- FAIL only for clearly broken answers: cut at the token cap (`metrics["cut_in"]` set to `"thinking"`, `"text"`, or
+  `"a tool call"`, and `"thinking"` on empty responses with only reasoning), empty, invalid tool-call JSON, unknown
+  tool, tool call written as text, repeated calls or text, a broken compaction.
+- Each replay result carries `recorded_output_tokens` (backfilled on load from the fixture in `state.regrade` for older
+  states). `compare.stats` summarizes `output_vs_recorded` (requiring at least 5 requests with both counts),
+  `reasoning_share_pct` / `reasoning_tok_p50` / `reasoning_tok_p90` (reported `reasoning_tokens`, falling back to
+  `reasoning_chars / 3.5` marked `~`), `cut_by_thinking`, and `long_answers_note` (>5× recorded output and >2,000
+  tokens, up to 5 requests); `results.breakdown_data` / `breakdown_table` adds per-band `Reasoning share`.
 - WARN for schema problems, early stops, off-pattern first steps and invalid syntax in written files.
 - PASS otherwise. "Same tools as recorded" is information, not a verdict.
 - Every result carries `notes` (`[{"code": ..., "text": ...}]`; `[]` on PASS/SKIP), and `fail_reason` is joined from

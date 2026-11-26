@@ -91,7 +91,8 @@ def _skip_metrics(tc, reason):
 def _replay_fields(tc):
     """Extra result fields of a replay case (empty for the other suites)."""
     if tc.get("fixture") is not None:
-        return {k: tc[k] for k in ("stream", "kind", "epoch", "turn", "recorded_prompt_tokens", "recorded_tools")}
+        return {k: tc.get(k) for k in ("stream", "kind", "epoch", "turn", "recorded_prompt_tokens",
+                                       "recorded_output_tokens", "recorded_tools")}
     return {}
 
 

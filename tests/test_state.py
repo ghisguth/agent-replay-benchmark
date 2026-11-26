@@ -767,5 +767,65 @@ class RouteChange(unittest.TestCase):
             self.assertEqual(block["header"]["endpoint"], "http://h:1/v1")
 
 
+class RecordedOutputAndCutInBackfillTests(unittest.TestCase):
+    def test_old_state_backfills_recorded_output_tokens_and_cut_in_on_load(self):
+        from bench.cases import replay as replay_cases
+        with tempfile.TemporaryDirectory() as tmp:
+            fx_path = os.path.join(tmp, "fx.json.gz")
+            fx = {
+                "messages": [{"role": "user", "content": "hi"}],
+                "turns": [
+                    {
+                        "stream": "main", "kind": "turn", "epoch": 0, "turn": 0,
+                        "label": "main/e0", "messages": [0], "tools": [],
+                        "params": {}, "recorded_prompt_tokens": 100,
+                        "recorded_output_tokens": 321, "recorded_tools": [],
+                    },
+                    {
+                        "stream": "main", "kind": "turn", "epoch": 0, "turn": 1,
+                        "label": "main/e0", "messages": [0], "tools": [],
+                        "params": {}, "recorded_prompt_tokens": 200,
+                        "recorded_output_tokens": 654, "recorded_tools": [],
+                    },
+                    {
+                        "stream": "main", "kind": "turn", "epoch": 0, "turn": 2,
+                        "label": "main/e0", "messages": [0], "tools": [],
+                        "params": {}, "recorded_prompt_tokens": 300,
+                        "recorded_output_tokens": 111, "recorded_tools": [],
+                    },
+                ],
+            }
+            import gzip
+            with gzip.open(fx_path, "wt", encoding="utf-8") as f:
+                json.dump(fx, f)
+            c0 = replay_cases.case_id(1, fx["turns"][0])
+            c1 = replay_cases.case_id(2, fx["turns"][1])
+            c2 = replay_cases.case_id(3, fx["turns"][2])
+
+            state_path = os.path.join(tmp, "old.jsonl")
+            w = state.StateWriter(state_path)
+            w.write(state.make_header("coding", TARGET, fixture_path=fx_path))
+            # Old records have neither recorded_output_tokens nor cut_in
+            w.write({"type": "result", "id": c0, "eval_result": "FAIL", "fail_reason": "old",
+                     "content": "", "tool_calls": [], "finish_reason": "length",
+                     "tokens": 32768, "prompt_tokens": 100, "reasoning_chars": 500})
+            w.write({"type": "result", "id": c1, "eval_result": "FAIL", "fail_reason": "old",
+                     "content": "", "tool_calls": [], "finish_reason": "stop",
+                     "tokens": 200, "prompt_tokens": 200, "reasoning_chars": 300})
+            w.write({"type": "result", "id": c2, "eval_result": "PASS", "fail_reason": "",
+                     "content": "ok", "tool_calls": [], "finish_reason": "stop",
+                     "tokens": 50, "prompt_tokens": 300, "reasoning_chars": 0})
+            w.close()
+
+            raw, targets = state.load_state(state_path)
+            res = raw[targets[0]["key"]]
+            self.assertEqual(res[c0]["recorded_output_tokens"], 321)
+            self.assertEqual(res[c1]["recorded_output_tokens"], 654)
+            self.assertEqual(res[c2]["recorded_output_tokens"], 111)
+            self.assertEqual(res[c0]["cut_in"], "thinking")
+            self.assertEqual(res[c1]["cut_in"], "thinking")
+            self.assertNotIn("cut_in", res[c2])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -348,10 +348,10 @@ def delta_cell(value, baseline, higher_is_better=None, unit="%", approx=False):
         diff = pt_diff(value, baseline)
         if diff is None:
             return Cell(F.DASH, "dim")
-        text = "%+.1f pt" % diff
-        if abs(diff) < 0.05:
-            return Cell("+0.0 pt", "dim")
-        if higher_is_better is None:
+        text = "+0.0 pt" if abs(diff) < 0.05 else "%+.1f pt" % diff
+        if approx:
+            return Cell("~" + text, "dim")
+        if abs(diff) < 0.05 or higher_is_better is None:
             return Cell(text, "dim")
         good = (diff > 0) == (higher_is_better is True or higher_is_better == "up")
         return Cell(text, "good" if good else "bad")
@@ -710,6 +710,7 @@ def _breakdown_columns(has_ref, show_step, show_edit_nm, has_base, has_spec):
     if show_edit_nm:
         header.append("Edit no-match")
     header.append("Ctx ok %")
+    header.append("Reasoning share")
     header += ["Decode tok/s p50", "Δ", "Prefill tok/s p50", "Δ"] if has_base else [
         "Decode tok/s p50", "Prefill tok/s p50"
     ]
@@ -724,6 +725,44 @@ def _median_native_speed(rs, key):
     return F.p50(sorted(r[key] for r in rs if r.get(key) is not None))
 
 
+def reasoning_stats(ran):
+    """Return ``{"share_pct", "est", "tok_p50", "tok_p90"}`` over non-SKIP results ``ran``.
+
+    Uses reported ``reasoning_tokens`` when any request reports a positive count, else falls back to
+    ``reasoning_chars / 3.5`` (clamped to <= 100.0% share) with ``est=True``. Returns ``0.0`` metrics
+    (``share_pct`` ``None`` when no output tokens) and ``est=False`` when ``ran`` is non-empty without reasoning,
+    or all ``None`` when ``ran`` is empty.
+    """
+    if not ran:
+        return {"share_pct": None, "est": False, "tok_p50": None, "tok_p90": None}
+    has_reasoning = any((r.get("reasoning_tokens") or 0) > 0 or (r.get("reasoning_chars") or 0) > 0 for r in ran)
+    if not has_reasoning:
+        sum_tok = sum(r.get("tokens") or 0 for r in ran)
+        return {"share_pct": 0.0 if sum_tok > 0 else None, "est": False, "tok_p50": 0.0, "tok_p90": 0.0}
+    if any((r.get("reasoning_tokens") or 0) > 0 for r in ran):
+        reqs = [r for r in ran if r.get("reasoning_tokens") is not None]
+        vals = [r["reasoning_tokens"] for r in reqs]
+        tok_reqs = [r for r in reqs if (r.get("tokens") or 0) > 0]
+        sum_rt = sum(r["reasoning_tokens"] for r in tok_reqs)
+        sum_tok = sum(r["tokens"] for r in tok_reqs)
+        share = (100.0 * sum_rt / sum_tok) if sum_tok > 0 else None
+        est = False
+    else:
+        reqs = [r for r in ran if r.get("reasoning_chars") is not None]
+        vals = [r["reasoning_chars"] / 3.5 for r in reqs]
+        tok_reqs = [r for r in reqs if (r.get("tokens") or 0) > 0]
+        sum_rt = sum(r["reasoning_chars"] / 3.5 for r in tok_reqs)
+        sum_tok = sum(r["tokens"] for r in tok_reqs)
+        share = min(100.0, 100.0 * sum_rt / sum_tok) if sum_tok > 0 else None
+        est = True
+    return {
+        "share_pct": share,
+        "est": est,
+        "tok_p50": F.pct(vals, 0.5),
+        "tok_p90": F.pct(vals, 0.9),
+    }
+
+
 def breakdown_data(results, base_results=None):
     """Compute per-(stream group, context band) metric dicts for ``results`` (and optional ``base_results``)."""
     res_list = list(results.values()) if isinstance(results, dict) else list(results or ())
@@ -736,6 +775,7 @@ def breakdown_data(results, base_results=None):
         ran = [r for r in part if r.get("eval_result") != "SKIP"]
         p50_dec = _median_native_speed(ran, "native_decode_tps")
         p50_pre = _median_native_speed(ran, "native_prefill_tps")
+        rs = reasoning_stats(ran)
         ctx_ok = sum((r["context"].get("edit_ok") or 0) + (r["context"].get("path_ok") or 0)
                      for r in ran if isinstance(r.get("context"), dict) and not r.get("error"))
         ctx_tot = sum((r["context"].get("edits") or 0) + (r["context"].get("paths") or 0)
@@ -759,6 +799,8 @@ def breakdown_data(results, base_results=None):
             "in_line": share_dict(*bool_counts(part, pred_in_line)),
             "edit_no_match": share_dict(*bool_counts(part, pred_edit_no_match)),
             "context_ok": share_dict(ctx_ok, ctx_tot),
+            "reasoning_share_pct": rs["share_pct"],
+            "reasoning_share_est": rs["est"],
             "decode_tps_p50": p50_dec,
             "prefill_tps_p50": p50_pre,
             "tok_per_cycle": tok_per_cycle,
@@ -783,8 +825,10 @@ def breakdown_rows(results, base_results=None):
     """Rows of the (stream group, context band) breakdown table."""
     res_list = list(results.values()) if isinstance(results, dict) else results
     has_ref, show_step, show_edit_nm, has_base, has_spec = _breakdown_spec(res_list, base_results)
+    data = breakdown_data(res_list, base_results=base_results)
+    any_reasoning = any((d["reasoning_share_pct"] or 0) > 0 for d in data)
     rows = []
-    for d in breakdown_data(res_list, base_results=base_results):
+    for d in data:
         counts = d["verdicts"]
         p50_dec, p50_pre = d["decode_tps_p50"], d["prefill_tps_p50"]
         row = [
@@ -807,6 +851,11 @@ def breakdown_rows(results, base_results=None):
         if show_edit_nm:
             row.append(share_cell(d["edit_no_match"]["k"], d["edit_no_match"]["n"], show_count=True))
         row.append(share_cell(d["context_ok"]["k"], d["context_ok"]["n"], show_count=True))
+        r_pct = d["reasoning_share_pct"]
+        if not any_reasoning or r_pct is None:
+            row.append(Cell(F.DASH, "dim"))
+        else:
+            row.append(Cell(("~" if d["reasoning_share_est"] else "") + F.pct(r_pct, ".1f")))
         row.append(Cell(F.flt(p50_dec, ".1f") if p50_dec is not None else F.DASH, F.speed_style(p50_dec, F.DECODE_TPS)))
         if has_base:
             row.append(F.delta_cell(p50_dec, d["base_decode_tps_p50"], higher_is_better="up"))
@@ -846,9 +895,8 @@ def breakdown_table(results, base_results=None):
     drop_order = (
         [c for c in ("Δ", "ms/cycle", "Cycles/s", "Tok/cycle") if c in header]
         + [(c, report.col_no_tail(filtered_rows, header.index(c), c)) for c in tail_cols if c in header]
-        + [c for c in ("Edit no-match", "Ctx ok %", "Prefill tok/s p50", "Decode tok/s p50",
-                       "In line %", "Same calls %", "Same targets %", "Same step %", "SKIP",
-                       "Same tools %")
+        + [c for c in ("Edit no-match", "Ctx ok %", "Reasoning share", "Prefill tok/s p50", "Decode tok/s p50",
+                       "In line %", "Same calls %", "Same targets %", "Same step %", "SKIP", "Same tools %")
            if c in header]
     )
     dirs = {i: "up" for i, col in enumerate(header) if col == "Δ"}

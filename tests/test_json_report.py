@@ -398,6 +398,8 @@ class JsonAndCsvEdgeTests(unittest.TestCase):
         rec = export.case_record(r)
         self.assertEqual(rec["ttfa_ms"], 900)
         self.assertEqual(rec["gaps"], gaps)
+        self.assertIsNone(rec["reasoning_tokens"])
+        self.assertIsNone(rec["recorded_output_tokens"])
         summary = export.summary_data([r])
         self.assertEqual(summary["metrics"]["ttfa_p50"], 0.9)
         self.assertTrue(summary["metrics"]["ttfa_differs"])
@@ -410,6 +412,36 @@ class JsonAndCsvEdgeTests(unittest.TestCase):
         old_rec = export.case_record({"id": "R002", "eval_result": "PASS", "ttft_ms": 100, "total_ms": 200})
         self.assertIsNone(old_rec["ttfa_ms"])
         self.assertIsNone(old_rec["gaps"])
+
+    def test_case_record_and_summary_include_reasoning_and_recorded_output(self):
+        out, err = run_main("--state", T0_SAMPLE, "--report-format", "json")
+        self.assertEqual(err, "")
+        doc = json.loads(out)
+        run = doc["runs"][0]
+        first_case = run["cases"][0]
+        self.assertIn("reasoning_tokens", first_case)
+        self.assertIn("recorded_output_tokens", first_case)
+        self.assertIsNotNone(first_case["reasoning_tokens"])
+        self.assertIsNotNone(first_case["recorded_output_tokens"])
+
+        metrics = run["summary"]["metrics"]
+        for key in ("output_vs_recorded", "reasoning_share_pct", "reasoning_share_est",
+                    "reasoning_tok_p50", "reasoning_tok_p90", "cut_by_thinking", "long_answers_note"):
+            self.assertIn(key, metrics)
+        self.assertIsNotNone(metrics["output_vs_recorded"])
+        self.assertIsNotNone(metrics["reasoning_share_pct"])
+
+        no_think = export.summary_data([{"id": "R001", "eval_result": "PASS", "tokens": 50, "prompt_tokens": 100}])
+        self.assertEqual(no_think["metrics"]["reasoning_share_pct"], 0.0)
+        self.assertEqual(no_think["metrics"]["reasoning_tok_p50"], 0.0)
+        self.assertEqual(no_think["metrics"]["reasoning_tok_p90"], 0.0)
+        empty_sum = export.summary_data([])
+        self.assertIsNone(empty_sum["metrics"]["reasoning_share_pct"])
+        self.assertIsNone(empty_sum["metrics"]["reasoning_tok_p50"])
+        self.assertIsNone(empty_sum["metrics"]["reasoning_tok_p90"])
+        self.assertFalse(metrics["reasoning_share_est"])
+        self.assertIn("reasoning_share_pct", run["by_context"][0])
+        self.assertIn("reasoning_share_est", run["by_context"][0])
 
 
 if __name__ == "__main__":

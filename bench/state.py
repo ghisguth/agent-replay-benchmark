@@ -584,7 +584,11 @@ def regrade(block, state_path=None):
     failed_count = 0
     first_error = None
     for cid, m in results.items():
-        if cid not in cases or m.get("error") or m.get("eval_result") == "SKIP":
+        if cid not in cases:
+            continue
+        if "recorded_output_tokens" not in m:
+            m["recorded_output_tokens"] = cases[cid][1].get("recorded_output_tokens")
+        if m.get("error") or m.get("eval_result") == "SKIP":
             continue
         try:
             m["eval_result"], m["fail_reason"] = grading.grade(replay_cases.make_case(fixture, *cases[cid]), m)

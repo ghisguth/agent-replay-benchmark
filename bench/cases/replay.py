@@ -145,6 +145,7 @@ def make_case(fixture, pos, entry):
         "epoch": entry.get("epoch"),
         "turn": entry.get("turn"),
         "recorded_prompt_tokens": recorded_prompt_tokens(entry),
+        "recorded_output_tokens": entry.get("recorded_output_tokens"),
         "recorded_tools": recorded_tool_names(entry),
         "max_gen_tokens": MAX_GEN_TOKENS,
         "max_gen_seconds": MAX_GEN_SECONDS,

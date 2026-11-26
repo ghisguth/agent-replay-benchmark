@@ -95,6 +95,26 @@ def pct(values, q):
     return F.pct(values, q)
 
 
+MIN_RECORDED_OUTPUT_REQS = 5
+
+
+def _long_answers_note(ran):
+    """One-line Note listing up to 5 requests whose output is >5x recorded and >2,000 tokens, or None."""
+    outliers = []
+    for r in ran:
+        tok = r.get("tokens") or 0
+        rec = r.get("recorded_output_tokens") or 0
+        if rec > 0 and tok > 5 * rec and tok > 2000:
+            outliers.append((tok / rec, tok, rec, str(r.get("id") or "?").split("_", 1)[0]))
+    if not outliers:
+        return None
+    outliers.sort(key=lambda x: (-x[0], -x[1], x[3]))
+    parts = ["%s \u00d7%d (%s vs %s)" % (cid, round(ratio), F.num(tok), F.num(rec))
+             for ratio, tok, rec, cid in outliers[:5]]
+    tail = " (+%d more)" % (len(outliers) - 5) if len(outliers) > 5 else ""
+    return "long answers: " + ", ".join(parts) + tail
+
+
 def stats(results):
     """Client-side numbers from a list of per-request results."""
     ran = [r for r in results if r.get("eval_result") != "SKIP"]
@@ -137,6 +157,20 @@ def stats(results):
     s["native_pre_p50"] = pct([r.get("native_prefill_tps") for r in ran], 0.5)
     drafts = [d for d in map(R.draft_counts, ran) if d]
     s["draft_acc"] = 100 * sum(d[1] for d in drafts) / sum(d[0] for d in drafts) if drafts else None
+    rs = R.reasoning_stats(ran)
+    s["reasoning_share_pct"] = rs["share_pct"]
+    s["reasoning_share_est"] = rs["est"]
+    s["reasoning_tok_p50"] = rs["tok_p50"]
+    s["reasoning_tok_p90"] = rs["tok_p90"]
+    rec_out = [r for r in ran if r.get("tokens") is not None and (r.get("recorded_output_tokens") or 0) > 0]
+    s["output_vs_recorded"] = (
+        sum(r["tokens"] for r in rec_out) / sum(r["recorded_output_tokens"] for r in rec_out)
+        if len(rec_out) >= MIN_RECORDED_OUTPUT_REQS else None
+    )
+    s["cut_by_thinking"] = sum(
+        1 for r in ran if r.get("eval_result") == "FAIL" and r.get("cut_in") == "thinking"
+    )
+    s["long_answers_note"] = _long_answers_note(ran)
     return s
 
 
@@ -205,10 +239,20 @@ def _pwf(s):
     return "%d/%d/%d" % (s["pass"], s["warn"], s["fail"])
 
 
+_REASONING_EST_KEYS = frozenset({"reasoning_share_pct", "reasoning_tok_p50", "reasoning_tok_p90"})
+
+
 def client_cell(s, key, f):
+    est = bool(s.get("reasoning_share_est"))
+
+    def one(k):
+        val = s.get(k)
+        text = f(val)
+        return ("~" + text) if (est and k in _REASONING_EST_KEYS and val is not None) else text
+
     if isinstance(key, tuple):
-        return " / ".join(f(s.get(k)) for k in key)
-    return f(s.get(key))
+        return " / ".join(one(k) for k in key)
+    return one(key)
 
 
 def _primary_key(key):
@@ -226,10 +270,11 @@ def client_delta(s, b, key, kind):
     k = _primary_key(key)
     val = s.get(k)
     base_val = b.get(k)
+    approx = k in _REASONING_EST_KEYS and bool(s.get("reasoning_share_est")) != bool(b.get("reasoning_share_est"))
     if kind == "pt":
-        return F.delta_cell(val, base_val, higher_is_better=None, unit="pt")
+        return F.delta_cell(val, base_val, higher_is_better=None, unit="pt", approx=approx)
     better = "up" if kind == "pct+" else "down" if kind == "pct-" else None
-    return F.delta_cell(val, base_val, higher_is_better=better, unit="%")
+    return F.delta_cell(val, base_val, higher_is_better=better, unit="%", approx=approx)
 
 
 # Client metrics: (label, key, format, compare): compare shows the change against a baseline (see client_delta).
@@ -244,6 +289,10 @@ CLIENT_ROWS = [
     ("Cache efficiency (cached \u00f7 cacheable)", "cache_efficiency_pct", lambda v: F.pct(v, ".1f"), "pt"),
     ("Output tokens", "out", F.num, "pct"),
     ("Output per request", "out_per_req", F.num, "pct"),
+    ("Output vs recorded", "output_vs_recorded", lambda v: ("\u00d7%.2f" % v) if v is not None else F.DASH, "pct"),
+    ("Reasoning share of output", "reasoning_share_pct", lambda v: F.pct(v, ".1f"), "pt"),
+    ("Reasoning tokens per request p50 / p90", ("reasoning_tok_p50", "reasoning_tok_p90"), F.num, "pct"),
+    ("Answers cut by thinking", "cut_by_thinking", F.num, "pct-"),
     ("Decode tok/s (client)", "client_tps", lambda v: fmt(v, ".1f"), "pct+"),
     ("End-to-end tok/s", "e2e_tps", lambda v: fmt(v, ".1f"), "pct+"),
     ("Chunk gap p50 / p99 (median over requests)", ("gap_p50_ms", "gap_p99_ms"), F.ms, "pct-"),
@@ -269,12 +318,22 @@ NATIVE_ROWS = {
 
 def _client_rows(*runs):
     """CLIENT_ROWS without the native speed rows no run in `runs` has a value for (a server that reports none),
-    and without Time to first answer unless it differs from TTFT in at least one run."""
+    and without conditional rows (Time to first answer, Output vs recorded, reasoning rows) when absent."""
+    has_reasoning = any(r and (r.get("reasoning_share_pct") or 0) > 0 for r in runs)
     rows = []
     for row in CLIENT_ROWS:
-        if row[0] in NATIVE_ROWS and not any(r and r.get(NATIVE_ROWS[row[0]]) is not None for r in runs):
+        lbl = row[0]
+        if lbl in NATIVE_ROWS and not any(r and r.get(NATIVE_ROWS[lbl]) is not None for r in runs):
             continue
-        if row[0] == "Time to first answer p50 / p90" and not any(r and r.get("ttfa_differs") for r in runs):
+        if lbl == "Time to first answer p50 / p90" and not any(r and r.get("ttfa_differs") for r in runs):
+            continue
+        if lbl == "Output vs recorded" and not any(r and r.get("output_vs_recorded") is not None for r in runs):
+            continue
+        if lbl in ("Reasoning share of output", "Reasoning tokens per request p50 / p90") and not has_reasoning:
+            continue
+        if lbl == "Answers cut by thinking" and not (
+            has_reasoning or any(r and (r.get("cut_by_thinking") or 0) > 0 for r in runs)
+        ):
             continue
         rows.append(row)
     return rows
@@ -440,6 +499,8 @@ def client_table(s, b, name, base_name, shares=None, this_results=None, base_res
         out = [tbl, Note("Baseline: %s." % base_name), sig_note]
         if s.get("stalled_note"):
             out.append(Note(s["stalled_note"]))
+        if s.get("long_answers_note"):
+            out.append(Note(s["long_answers_note"]))
         return out
     rows = [[_label_cell(label), client_cell(s, key, f)] for label, key, f, _ in _client_rows(s)]
     rows[1:1] = [[_label_cell(label), v] for label, _, v, _ in shares or []]
@@ -448,6 +509,8 @@ def client_table(s, b, name, base_name, shares=None, this_results=None, base_res
                  shrink=(("Value", report.col_no_tail(rows, 1, "Value")), ("Metric", 10)))]
     if s.get("stalled_note"):
         out.append(Note(s["stalled_note"]))
+    if s.get("long_answers_note"):
+        out.append(Note(s["long_answers_note"]))
     return out
 
 
