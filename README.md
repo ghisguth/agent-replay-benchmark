@@ -406,6 +406,53 @@ of the reference configuration produced the same calls. A share of the floor abo
 
 ---
 
+## Using it in CI
+
+`--gate RULE` (repeatable, comma-separated) evaluates a run against its rules and prints a gate block, then exits with
+code 3 when any rule is violated. A live run can be gated against a saved baseline of a good run:
+
+```bash
+# One live run against the server under test, gated against the saved baseline
+python3 replay_bench.py --endpoint http://localhost:8080/v1 --preset quickstart --compare-state baseline.jsonl \
+    --gate decode_tps>=-5% --gate fail<=0
+
+# A saved run, gated against a baseline of a good run
+python3 replay_bench.py --state states/cand.jsonl --compare-state states/base.jsonl --gate decode_tps>=-5%
+```
+
+The GitHub Actions snippet that starts a server, runs the quickstart preset against it, and fails the job on exit 3:
+
+```yaml
+- uses: actions/checkout@v4
+# Start the inference server under test, e.g. an LM Studio or Ollama action or a service container
+- run: |
+    python3 replay_bench.py --endpoint http://localhost:8080/v1 --preset quickstart --compare-state baseline.jsonl \
+        --gate decode_tps>=-5% --gate fail<=0
+  # exit 3 when a --gate rule fails
+```
+
+Rules are `metric OP value`. Counts (`fail<=0`, `warn<=5`, `skip<=0`) compare the run's verdicts, shares
+(`pass_pct>=95`, `same_tools_pct>=40`, `in_line_pct>=95`, ...) the run's summary, and speed figures
+(`decode_tps>=30`, `prefill_tps>=100`, `ttft_p50<=15`, `cache_pct>=90`) the run's absolute figures. Against a
+baseline a rule reads a change instead: `fail<=+0` counts FAILs, `pass_pct>=-2pt` percentage points, and
+`decode_tps>=-5%`, `prefill_tps>=-5%`, `ttft_p50<=+10%`, `wall<=+10%` percent, so a rule and the Metrics table's Δ
+column read the same numbers. A relative change needs `--compare-state`; an agreement share
+(`same_targets_pct>=80`, `same_calls_pct>=60`) needs `--reference`. A rule ending in `?` skips when the metric has no
+value, and the `!` suffix on a relative speed rule fails only when the change is significant. The block prints at the
+end of the run, after the tables and the run's final output (stdout in `tui`, stderr in `markdown`, `json` and
+`chat`), one block per model with several models, and names the violated rules:
+
+```
+gate: 4 rules, 1 failed
+    ok    fail<=0            0
+    ok    ttft_p50<=+10%     +3.1%
+    FAIL  decode_tps>=-5%    -12.4% (34.5 → 30.2)
+    ok    prefill_tps>=-5%!  -8.0% (not significant)
+```
+
+Exit codes: 0 done, 2 usage or input error, 1 unexpected error, 3 when a `--gate` rule fails, or `--list` found no
+model.
+
 ## Report formats
 
 The output format is controlled with `--report-format`:

@@ -346,7 +346,8 @@ class MdcatTests(unittest.TestCase):
         for argv, want in (([], True), (["--no-mdcat"], False)):
             with mock.patch.object(replay_bench, "run_benchmark") as rb, \
                     mock.patch.object(replay_bench, "resolve_endpoints", return_value=[]), \
-                    contextlib.redirect_stderr(io.StringIO()):  # the "preset large: ..." line
+                    contextlib.redirect_stderr(io.StringIO()):
+                rb.return_value = False  # the "preset large: ..." line
                 replay_bench.main(argv)
             self.assertIs(rb.call_args.kwargs["mdcat"], want)
 

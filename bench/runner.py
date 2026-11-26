@@ -20,7 +20,7 @@ from .cases import context_checks, get_warmup_case, grading, select_cases, smoke
 from .cases import replay as replay_cases
 from .colors import Clr
 from .discovery import discover_and_report
-from .display import display_state, finish_target, print_final, resume_hint
+from .display import display_state, finish_target, print_final, print_gate_blocks, resume_hint
 from .endpoints import resolve_endpoints
 from .outputs import _chatter, output
 from .progress import ProgressAnimation
@@ -336,25 +336,11 @@ def _send_case(ctx, target, tc, label, live, prog, hist, seed=None):
         spinner.stop()
 
 
-def _run_target(ctx, tr):
-    """Run every case on one model: state file, the live table row by row, then its tables and end record."""
-    target, out = tr.target, ctx.out
+def _warn_about_baseline_and_reference(ctx, tr):
+    """Judge the baseline against the reference, and warn about mismatched runs and noise floors; returns the
+    reference's run for this model (or None)."""
+    target = tr.target
     key = target["key"]
-    results = ctx.raw_results[key] = {}
-    ctx.targets.append(target)
-    warm = tr.warm
-    loaded = ctx.resume["loaded"] if ctx.resume else {}
-    if warm is None and loaded:  # a resumed run: its loaded results say
-        warm = any(m.get("prompt_tokens") for m in loaded.values())
-    tr.has_stats = bool(warm)
-    deferred = warm is None and out.layout_needs_stats  # the columns wait for the first real result
-    tr.writer, tr.path = _open_state(ctx, tr)
-    tr.target["state_writer"] = tr.writer
-    tr.target["state_path"] = tr.path
-    tr.target["noise_floor"] = ctx.noise_floor
-    if tr.path and tr.path not in ctx.state_paths:
-        ctx.state_paths.append(tr.path)
-    tr.base_run = ctx.baseline.run_for(target, ctx.infos[key]) if ctx.baseline else None
     warned_floor = set()
     if tr.base_run:
         if ctx.reference:  # the baseline is judged against the reference too
@@ -379,15 +365,94 @@ def _run_target(ctx, tr):
         if fw and fw not in warned_floor:
             warned_floor.add(fw)
             report.warn(fw)
+    return ref_run
+
+
+def _start_target(ctx, tr):
+    """Open the model's state file and, unless its columns wait for a first result, its live table; returns
+    `(results, deferred, ref_run)`."""
+    target, out = tr.target, ctx.out
+    key = target["key"]
+    results = ctx.raw_results[key] = {}
+    ctx.targets.append(target)
+    warm = tr.warm
+    loaded = ctx.resume["loaded"] if ctx.resume else {}
+    if warm is None and loaded:  # a resumed run: its loaded results say
+        warm = any(m.get("prompt_tokens") for m in loaded.values())
+    tr.has_stats = bool(warm)
+    deferred = warm is None and out.layout_needs_stats  # the columns wait for the first real result
+    tr.writer, tr.path = _open_state(ctx, tr)
+    tr.target["state_writer"] = tr.writer
+    tr.target["state_path"] = tr.path
+    tr.target["noise_floor"] = ctx.noise_floor
+    if tr.path and tr.path not in ctx.state_paths:
+        ctx.state_paths.append(tr.path)
+    tr.base_run = ctx.baseline.run_for(target, ctx.infos[key]) if ctx.baseline else None
+    ref_run = _warn_about_baseline_and_reference(ctx, tr)
     if not deferred:
         out.target_start(target, tr.has_stats, ctx.test_cases, tr.base_run)
         tr.started = True
+    return results, deferred, ref_run
 
+
+def _case_metrics(ctx, tr, tc, idx, hist, prog, results):
+    """Send one case (or skip it) and grade the answer."""
+    target = tr.target
+    skip = replay_cases.skip_reason(tc, target) if tc.get("fixture") is not None else None
+    if skip:
+        return _skip_metrics(tc, skip)
+    live = live_state(tc, hist, ctx.progress_policy, target)
+    prog["done"] = len(results)
     total = len(ctx.test_cases)
-    prog = {"done": len(ctx.resume["loaded"]) if ctx.resume else 0, "total": total, "t0": time.time(),
+    metrics = _send_case(ctx, target, tc, f"[{idx:02d}/{total:02d}] {tc['id']}...", live, prog, hist,
+                         seed=tr.seed)
+    metrics["id"] = tc["id"]
+    metrics.update(_replay_fields(tc))
+    _grade(tc, metrics)
+    prev = None if tc.get("kind") == "compaction" else hist.get("last", {}).get((tc.get("stream"), tc.get("epoch")))
+    if prev:  # new tokens are estimated from it when the server reports no cache (results.new_tokens)
+        metrics["prev_prompt_tokens"] = prev
+    return metrics
+
+
+def _record_case(ctx, tr, tc, metrics, results, hist, prog, ref_run, deferred):
+    """Keep one case's result in order, write it to the state file, judge it against the reference, and show it."""
+    target, out = tr.target, ctx.out
+    results[tc["id"]] = metrics
+    if ctx.resume:  # fixture order, whatever was loaded and what is new
+        order = {c["id"]: i for i, c in enumerate(ctx.test_cases)}
+        done = sorted(results.items(), key=lambda kv: order[kv[0]])
+        results.clear()
+        results.update(done)
+    if tr.writer:
+        tr.writer.write(state_mod.result_record(metrics))  # the normal verdict is stored: a reference is a view
+    if ref_run:
+        metrics.update(
+            reference_mod.judge(metrics, ref_run.results.get(tc["id"]), ctx.reference.match, ref_run.label))
+    prog["done"], prog["t_last"] = len(results), time.time()
+    note_finished(tc, metrics, hist)
+    if metrics.get("prompt_tokens"):
+        cached = metrics.get("cached_tokens")
+        prog["cache"] = (100.0 * cached / metrics["prompt_tokens"]) if cached is not None else None
+    if deferred and not tr.started and (metrics.get("eval_result") != "SKIP" and not metrics.get("error")):
+        tr.has_stats = (metrics.get("prompt_tokens") or 0) > 0
+        out.target_start(target, tr.has_stats, ctx.test_cases, tr.base_run)
+        tr.started = True
+        for shown in list(results.values())[:-1]:  # skipped or failed cases before it
+            out.case_done(target, shown, tr.has_stats)
+    if not deferred or tr.started:
+        out.case_done(target, metrics, tr.has_stats)
+
+
+def _run_target(ctx, tr, rules=None):
+    """Run every case on one model: state file, the live table row by row, then its tables and end record. With
+    `rules`, returns its gate block for `print_gate_blocks`, so the run shows it after the final output."""
+    target, out = tr.target, ctx.out
+    results, deferred, ref_run = _start_target(ctx, tr)
+
+    prog = {"done": len(ctx.resume["loaded"]) if ctx.resume else 0, "total": len(ctx.test_cases), "t0": time.time(),
             "t_last": time.time(), "cache": None, "n_ctx": target.get("n_ctx")}
     hist = {"tps": [], "prev": {}, "last": {}}  # for the prefill estimate of the live line
-    order = {tc["id"]: i for i, tc in enumerate(ctx.test_cases)}
     if ctx.resume:  # the loaded results are done: shown, and they feed the prefill estimate
         for tc in ctx.test_cases:
             m = ctx.resume["loaded"].get(tc["id"])
@@ -398,41 +463,8 @@ def _run_target(ctx, tr):
     for idx, tc in enumerate(ctx.test_cases, 1):
         if ctx.resume and tc["id"] not in ctx.resume["todo"]:
             continue
-        skip = replay_cases.skip_reason(tc, target) if tc.get("fixture") is not None else None
-        if skip:
-            metrics = _skip_metrics(tc, skip)
-        else:
-            live = live_state(tc, hist, ctx.progress_policy, target)
-            prog["done"] = len(results)
-            metrics = _send_case(ctx, target, tc, f"[{idx:02d}/{total:02d}] {tc['id']}...", live, prog, hist,
-                                 seed=tr.seed)
-            metrics["id"] = tc["id"]
-            metrics.update(_replay_fields(tc))
-            _grade(tc, metrics)
-            prev = None if tc.get("kind") == "compaction" else hist.get("last", {}).get((tc.get("stream"), tc.get("epoch")))
-            if prev:  # new tokens are estimated from it when the server reports no cache (results.new_tokens)
-                metrics["prev_prompt_tokens"] = prev
-        results[tc["id"]] = metrics
-        if ctx.resume:  # fixture order, whatever was loaded and what is new
-            done = sorted(results.items(), key=lambda kv: order[kv[0]])
-            results.clear()
-            results.update(done)
-        if tr.writer:
-            tr.writer.write(state_mod.result_record(metrics))  # the normal verdict is stored: a reference is a view
-        if ref_run:
-            metrics.update(reference_mod.judge(metrics, ref_run.results.get(tc["id"]), ctx.reference.match, ref_run.label))
-        prog["done"], prog["t_last"] = len(results), time.time()
-        note_finished(tc, metrics, hist)
-        if metrics.get("prompt_tokens"):
-            prog["cache"] = (100.0 * metrics["cached_tokens"] / metrics["prompt_tokens"]) if metrics.get("cached_tokens") is not None else None
-        if deferred and not tr.started and (metrics.get("eval_result") != "SKIP" and not metrics.get("error")):
-            tr.has_stats = (metrics.get("prompt_tokens") or 0) > 0
-            out.target_start(target, tr.has_stats, ctx.test_cases, tr.base_run)
-            tr.started = True
-            for shown in list(results.values())[:-1]:  # skipped or failed cases before it
-                out.case_done(target, shown, tr.has_stats)
-        if not deferred or tr.started:
-            out.case_done(target, metrics, tr.has_stats)
+        metrics = _case_metrics(ctx, tr, tc, idx, hist, prog, results)
+        _record_case(ctx, tr, tc, metrics, results, hist, prog, ref_run, deferred)
 
     if deferred and not tr.started:  # no case produced a result: plain columns
         out.target_start(target, False, ctx.test_cases, tr.base_run)
@@ -440,10 +472,12 @@ def _run_target(ctx, tr):
         for shown in results.values():
             out.case_done(target, shown, False)
     context_checks.attach_recorded(target, ctx.test_cases[0].get("fixture") if ctx.test_cases else None, results)
-    finish_target(out, target, ctx.targets, ctx.raw_results, tr.base_run, tr.has_stats, ctx.mdcat)
+    gate_block = finish_target(out, target, ctx.targets, ctx.raw_results, tr.base_run, tr.has_stats, ctx.mdcat,
+                               rules=rules)
     if tr.writer:  # a complete resumed file has no writer: it stays as it is
         tr.writer.write(state_mod.end_record(results))
         tr.writer.close()
+    return gate_block
 
 
 def _select_cases(mode, target_test_ids, replay, out):
@@ -478,7 +512,7 @@ def run_benchmark(mode, target_test_ids=None,
                   seed=None, repeat=1,
                   mdcat=True, replay=None, report_format="tui", prompt_progress=True, resume=None,
                   preset=None, run_note=None, server_version=None, reference_path=None, match="step",
-                  noise_floor_path=None, export_cases_path=None):
+                  noise_floor_path=None, export_cases_path=None, rules=None):
     """Run a suite. ``replay`` ({"fixture": path, "max_context", "no_subagents", "turns"}) selects the
     replay suite named by ``mode`` (e.g. "coding") instead of the smoke cases.
 
@@ -494,14 +528,16 @@ def run_benchmark(mode, target_test_ids=None,
 
     ``resume`` (a single-model state file, --resume) continues that run: the cases without a result, or whose last
     result is an error, are sent and appended to the same file after a `resume` record; the graded ones are not
-    sent again. The report covers the loaded and the new results."""
+    sent again. The report covers the loaded and the new results.
+
+    ``rules`` (--gate) checks every finished model against the gate; the gate block comes after the run's final
+    output, and the return says whether any rule failed (a `--state` run answers the same way)."""
 
     report.configure(report_format)
     if load_state_path:  # no discovery, no requests: show the saved run again
-        display_state(load_state_path, target_test_ids=target_test_ids, compare_state_path=compare_state_path, mdcat=mdcat,
-                      reference_path=reference_path, match=match, noise_floor_path=noise_floor_path,
-                      export_cases_path=export_cases_path)
-        return
+        return display_state(load_state_path, target_test_ids=target_test_ids, compare_state_path=compare_state_path,
+                             mdcat=mdcat, reference_path=reference_path, match=match,
+                             noise_floor_path=noise_floor_path, export_cases_path=export_cases_path, rules=rules)
 
     out = output()
     fixture_sha = state_mod.file_sha256(replay["fixture"]) if replay and os.path.exists(replay["fixture"]) else None
@@ -557,6 +593,7 @@ def run_benchmark(mode, target_test_ids=None,
 
     interrupted = None  # why the run stopped early: "Ctrl+C" or "error: ..."
     exit_code = 0
+    gate_blocks = []  # one (label, lines, failed) per model that finished, shown after the final output
     tr = None  # the model being run
     with _interrupt_guard():
         try:
@@ -583,7 +620,9 @@ def run_benchmark(mode, target_test_ids=None,
                         target=pass_target, writer=None, path=None, base_run=None, has_stats=False, started=False,
                         warm=warm, pass_index=pass_idx if repeat > 1 else None, seed=pass_seed,
                     )
-                    _run_target(ctx, tr)
+                    gate_block = _run_target(ctx, tr, rules)
+                    if gate_block:
+                        gate_blocks.append(gate_block)
                     target["url"] = pass_target["url"]
                     if warm is None and tr.has_stats:
                         warm = True
@@ -609,7 +648,7 @@ def run_benchmark(mode, target_test_ids=None,
                             tr.target, ctx.test_cases[0].get("fixture") if ctx.test_cases else None,
                             ctx.raw_results.get(key))
                         finish_target(out, tr.target, ctx.targets, ctx.raw_results, tr.base_run, tr.has_stats, mdcat,
-                                      interrupted=interrupted)
+                                      rules=rules, interrupted=interrupted)
                     else:  # nothing shown for it yet
                         ctx.targets.remove(tr.target)
                         del ctx.raw_results[key]
@@ -625,3 +664,4 @@ def run_benchmark(mode, target_test_ids=None,
                 print(hint, file=sys.stderr, flush=True)
     if exit_code:
         sys.exit(exit_code)
+    return print_gate_blocks(gate_blocks)

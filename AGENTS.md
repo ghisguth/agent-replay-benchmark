@@ -97,6 +97,20 @@ is realistic, so speed and cache behaviour at depth are measured too.
   states folder), groups comparable runs by `(suite, fixture_sha256, selection)`, ranks them (`--sort`), supports
   `--latest`, `--common`, `--reference FILE --match RULE`, `--by-band [--metric ...]`, and emits `tui`, `markdown`, or
   `json`.
+- `--gate RULE` (`bench/gate.py`, repeatable, comma-separated) checks a run's rules: `GATE_METRICS` is the one name
+  table (a verdict count, a paired share with its `compare.metric_deltas` row, or a `compare.stats` figure in points
+  or percent), `evaluate` takes the run's results and the baseline `Comparison` and returns `(lines, failed)`, with
+  the figures of a model computed once (`compare.stats` and `metric_deltas` over the requests both runs share, which
+  are the Metrics table's columns and Δ). A count change shows as `+1`, a share change as points, a speed change as
+  percent; `!` fails only when the paired test says the change is significant, and says so otherwise; `?` skips a
+  metric with no value. `display.print_gate_blocks` shows the blocks after the run's final output (stdout in tui,
+  stderr in the document formats), one per model headed by its label, and `run_benchmark` returns whether any failed
+  so `replay_bench` exits 3; an interrupted run keeps its own code and is not gated. Usage errors (exit 2): a
+  relative rule without `--compare-state`, `same_targets_pct` or `same_calls_pct` without `--reference`, and `!` on
+  anything but a relative speed rule. Rules: `fail<=0`, `warn<=5`, `skip<=0`, `pass_pct>=95`, `same_tools_pct>=40`,
+  `in_line_pct>=95`, `same_targets_pct>=80`, `same_calls_pct>=60`, `decode_tps>=30`, `prefill_tps>=100`,
+  `ttft_p50<=15`, `cache_pct>=90`, `fail<=+0`, `pass_pct>=-2pt`, `decode_tps>=-5%!`, `prefill_tps>=-5%`,
+  `ttft_p50<=+10%`, `wall<=+10%`.
 - Errors are one `error:` line with exit 2; `REPLAY_BENCH_DEBUG=1` gives tracebacks.
 
 ### Fixture format

@@ -212,6 +212,21 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(shown.returncode, 0, shown.stdout[-1500:] + shown.stderr[-1500:])
         self.assertIn("same calls 100%", shown.stdout)
 
+    def test_gate_passes_and_fails_on_a_mock_run(self):
+        srv = self.server()
+        state = self.path("gate.jsonl")
+        r = self.run_ok(srv, *REPLAY, "--temperature", "0", "--state-file", state, "--gate", "fail<=0")
+        self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1500:])
+        self.assertIn("gate: 1 rules, 0 failed", r.stdout)
+        self.assertLess(r.stdout.index("done"), r.stdout.index("gate: 1 rules"))  # after the final output
+        r = cli("--endpoint", srv.url, *REPLAY, "--temperature", "0", "--state-file", state, "--gate", "wall<=0")
+        self.assertEqual(r.returncode, 3, r.stdout[-1500:] + r.stderr[-1500:])
+        self.assertIn("FAIL", r.stdout)
+        r = self.run_ok(srv, *REPLAY, "--temperature", "0", "--state-file", state, "--compare-state", state,
+                        "--gate", "decode_tps>=-5%,fail<=+0")
+        self.assertIn("gate: 2 rules, 0 failed", r.stdout)
+        self.assertIn("ok    fail<=+0", r.stdout)
+
     def test_noise_floor_from_two_mock_runs_feeds_reference_report(self):
         srv = self.server()
         r1 = self.path("r1.jsonl")

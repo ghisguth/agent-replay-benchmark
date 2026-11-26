@@ -4,6 +4,7 @@ import os
 import shlex
 
 from . import compare, export, noise, perf, report
+from . import gate as gate_mod
 from . import reference as reference_mod
 from . import results as R
 from . import state as state_mod
@@ -13,9 +14,13 @@ from .state import load_state
 from .utils import UserError
 
 
-def finish_target(out, target, ordered_targets, raw_results, base_run, has_stats, mdcat, interrupted=None):
-    """A model's tables once its cases are done. Its baseline is the --compare-state run (`base_run`, a BaselineRun) if
-    there is one, else, in a run of several models, the first model (unless this is it)."""
+def finish_target(out, target, ordered_targets, raw_results, base_run, has_stats, mdcat, interrupted=None,
+                   rules=None):
+    """A model's tables once its cases are done. Its baseline is the `--compare-state` run (`base_run`, a
+    BaselineRun) if there is one, else, in a run of several models, the first model (unless this is it).
+
+    With `rules` and a run that finished, the gate rules are evaluated for this model and the block returned for
+    `print_gate_blocks` to show at the end: `(label, lines, failed)`, or None when nothing was evaluated."""
     entries = compare.entries_from_run(ordered_targets, raw_results)
     i = ordered_targets.index(target)
     if base_run is not None:
@@ -25,7 +30,23 @@ def finish_target(out, target, ordered_targets, raw_results, base_run, has_stats
     else:
         base_e = entries[0] if i and entries[0]["results"] else None
     comparison = Comparison(entries[i], base_e) if base_e else None
+    gate = None
+    if rules and not interrupted:
+        lines, failed = gate_mod.evaluate(rules, entries[i]["results"], comparison)
+        gate = (entries[i]["label"], lines, failed)
     out.target_done(target, entries[i], comparison, has_stats, mdcat, interrupted)
+    return gate
+
+
+def print_gate_blocks(blocks):
+    """The gate blocks at the end of a run, after the model's tables and the run's final output (stdout in tui,
+    stderr in the document formats): one per model, headed by its label when the run had several. `blocks`: the
+    `(label, lines, failed)` of `finish_target`. Returns whether any rule failed."""
+    failed = False
+    for label, lines, f in blocks:
+        failed = failed or f
+        report.info("\n" + "\n".join([label] + lines if len(blocks) > 1 else lines))
+    return failed
 
 
 def resume_hint(state_paths, argv0, total=None):
@@ -145,7 +166,7 @@ def _judge_baseline(base_run, reference, floor, match, warned_floor):
 
 
 def display_state(load_state_path, target_test_ids=None, compare_state_path=None, mdcat=True, reference_path=None,
-                  match="step", noise_floor_path=None, export_cases_path=None):
+                  match="step", noise_floor_path=None, export_cases_path=None, rules=None):
     """Show a saved run again (no server): each model block of the file as a finished run, compared case by case with
     the --compare-state file when given. `target_test_ids` narrows a smoke state to those cases. With `reference_path`
     (--reference) the run and its baseline are both judged against that run by `match`."""
@@ -162,6 +183,7 @@ def display_state(load_state_path, target_test_ids=None, compare_state_path=None
                                                warned_floor)
     out = output()
     ids = sorted({i for results in raw_results.values() for i in results})
+    gate_blocks = []
     infos = [R.run_info("smoke", t) for t in targets]
     out.begin(infos, targets, len(ids), mdcat)
     base_runs = {}
@@ -179,6 +201,10 @@ def display_state(load_state_path, target_test_ids=None, compare_state_path=None
         for metrics in shown:
             out.case_done(target, metrics, has_stats)
         end = target.get("end") or {}
-        finish_target(out, target, targets, raw_results, base_run, has_stats, mdcat,
-                      interrupted=(end.get("reason") or "interrupted") if end.get("interrupted") else None)
+        block = finish_target(out, target, targets, raw_results, base_run, has_stats, mdcat, rules=rules,
+                              interrupted=(end.get("reason") or "interrupted") if end.get("interrupted") else None)
+        if block:
+            gate_blocks.append(block)
     print_final(out, targets, raw_results, base_runs, mdcat, [], None, export_cases_path=export_cases_path)
+    interrupted = any((t.get("end") or {}).get("interrupted") for t in targets)
+    return print_gate_blocks([] if interrupted else gate_blocks)

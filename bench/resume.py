@@ -27,6 +27,7 @@ RESUME_INCOMPATIBLE = {
     "load_state", "state_file", "no_save_state", "compare_state", "reference", "match", "noise_floor",
     "repeat", "dry_run", "list",
     "leaderboard", "sort", "latest", "common", "by_band", "metric",
+    "gate",
 }
 RESUME_OWN = {"resume", "version"}  # plus -h/--help, which exits before any of this
 # Flags taking a value that are dropped from the recorded command on --resume

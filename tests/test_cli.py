@@ -37,6 +37,7 @@ def run_main(*argv):
     err = io.StringIO()
     code = None
     with mock.patch.object(replay_bench, "run_benchmark") as rb, contextlib.redirect_stderr(err):
+        rb.return_value = False
         try:
             replay_bench.main(list(argv))
         except SystemExit as e:
@@ -421,9 +422,93 @@ class HelpFormatting(unittest.TestCase):
         )
 
 
+class GateTests(unittest.TestCase):
+    QUICKSTART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "samples",
+                              "mtplx-2.12.3_MBP-M2Max-64GB_Youssofal-Qwen3.8-27B-MTPLX-Optimized-Speed-FP16"
+                              "_coding-quickstart_t0.6_20261109-181350.jsonl")
+
+    def show(self, *argv):
+        """main() on a saved run, for real (nothing mocked): (exit code or None, stdout, stderr)."""
+        out, err = io.StringIO(), io.StringIO()
+        code = None
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                replay_bench.main(["--state", self.QUICKSTART, "--no-mdcat"] + list(argv))
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_failing_gate_on_a_saved_run_exits_three(self):
+        code, out, err = self.show("--gate", "decode_tps>=100000")
+        self.assertEqual(code, 3, err)
+        self.assertIn("gate: 1 rules, 1 failed", out)
+        self.assertIn("FAIL  decode_tps>=100000", out)
+        self.assertEqual(err, "")
+
+    def test_a_passing_gate_on_a_saved_run_exits_zero(self):
+        code, out, err = self.show("--gate", "fail<=0,decode_tps>=10")
+        self.assertIsNone(code, err)
+        self.assertIn("gate: 2 rules, 0 failed", out)
+
+    def test_the_block_follows_the_metrics_table(self):
+        code, out, _ = self.show("--gate", "decode_tps>=100000")
+        self.assertEqual(code, 3)
+        self.assertLess(out.index("Metrics"), out.index("gate: 1 rules"))
+
+    def test_in_line_does_not_need_reference(self):
+        code, out, err = self.show("--gate", "in_line_pct>=70")
+        self.assertIsNone(code, err)
+        self.assertIn("ok    in_line_pct>=70", out)
+
+    def test_an_agreement_rule_needs_reference(self):
+        code, err, rb = run_main("--state", self.QUICKSTART, "--gate", "same_calls_pct>=60")
+        self.assertEqual(code, 2)
+        self.assertIn("needs --reference", err)
+        rb.assert_not_called()
+
+    def test_an_exclamation_needs_a_relative_speed_rule(self):
+        code, err, rb = run_main("--state", self.QUICKSTART, "--gate", "fail<=0!")
+        self.assertEqual(code, 2)
+        self.assertIn("`!` is only allowed on a relative rule", err)
+        rb.assert_not_called()
+
+    def test_gate_pass_exits_zero(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "run", "schema": 1, "suite": "smoke", "model": "m"}) + "\n")
+            f.flush()
+            with mock.patch.object(replay_bench, "run_benchmark") as rb:
+                rb.return_value = False
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertIsNone(replay_bench.main(["--state", f.name, "--gate", "fail<=0"]))
+            rb.assert_called_once()
+            rules = rb.call_args[1]["rules"]
+            self.assertEqual(len(rules), 1)
+            self.assertEqual((rules[0].metric, rules[0].op, rules[0].value), ("fail", "<=", "0"))
+
+    def test_gate_fail_exits_three(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "run", "schema": 1, "suite": "smoke", "model": "m"}) + "\n")
+            f.flush()
+            with mock.patch.object(replay_bench, "run_benchmark") as rb:
+                rb.return_value = True
+                with self.assertRaises(SystemExit) as cm:
+                    replay_bench.main(["--state", f.name, "--gate", "decode_tps>=100000"])
+            self.assertEqual(cm.exception.code, 3)
+            rb.assert_called_once()
+
+    def test_gate_relative_needs_compare_state(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "run", "schema": 1, "suite": "smoke", "model": "m"}) + "\n")
+            f.flush()
+            code, err, rb = run_main("--state", f.name, "--gate", "decode_tps>=-5%")
+            self.assertEqual(code, 2)
+            rb.assert_not_called()
+            self.assertIn("gate rule", err)
+
+
 class StateSelectionTests(unittest.TestCase):
     def test_selection_options_rejected_with_state(self):
-        with tempfile.NamedTemporaryFile("w", suffix=".jsonl") as f:
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", encoding="utf-8") as f:
             f.write(json.dumps({"type": "run", "schema": 1, "suite": "smoke", "model": "m"}) + "\n")
             f.flush()
             for opt in (["--preset", "large"], ["--turns", "1-5"], ["--max-context", "64k"], ["--no-subagents"], ["--suite", "coding"]):
@@ -433,7 +518,7 @@ class StateSelectionTests(unittest.TestCase):
                 self.assertIn("selection options don't apply to --state; the saved run is shown as recorded", err)
 
     def test_smoke_state_with_test_allowed(self):
-        with tempfile.NamedTemporaryFile("w", suffix=".jsonl") as f:
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", encoding="utf-8") as f:
             f.write(json.dumps({"type": "run", "schema": 1, "suite": "smoke", "model": "m"}) + "\n")
             f.flush()
             code, err, rb = run_main("--state", f.name, "--test", "TC01_GIT_COMMIT")

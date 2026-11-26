@@ -33,6 +33,7 @@ def run_main(*argv):
     """(exit code or None, stderr, run_benchmark mock) of main(argv) with run_benchmark mocked."""
     err, code = io.StringIO(), None
     with mock.patch.object(replay_bench, "run_benchmark") as rb, contextlib.redirect_stderr(err):
+        rb.return_value = False
         try:
             replay_bench.main(list(argv))
         except SystemExit as e:

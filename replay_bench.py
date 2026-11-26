@@ -11,7 +11,7 @@ import os
 import sys
 import textwrap
 
-from bench import auth, device, leaderboard, paths, reference, report, state
+from bench import auth, device, gate, leaderboard, paths, reference, report, state
 from bench.cases import replay as replay_cases
 from bench.cli_args import parse_max_context, parse_repeat, parse_run_note, parse_server_version, parse_turns_range
 from bench.colors import Clr
@@ -206,6 +206,7 @@ def build_epilog():
         "                            ~/.local/share/replay-bench/states; LOCALAPPDATA on Windows)\n"
         "  Saved runs: states: " + paths.tilde(paths.user_states_dir()) + "\n"
         "  Exit codes: 0 done, 2 usage or input error, 1 unexpected error, or --list found no model.\n"
+        "  Exit codes: 3 when a --gate rule fails.\n"
         "  Docs: README.md, docs/capture-traces.md and docs/servers/."
     )
     return "\n\n".join([presets_section, notes_section, EXAMPLES])
@@ -318,6 +319,10 @@ def build_parser():
                    help="Noise-floor JSON from tools/noise_floor.py --write: shows agreement as a share of the "
                         "reference's self-agreement and adds a Same calls on stable turns %% row\n"
                         "with: --reference; same suite and fixture as the run\nnot with: --resume")
+    g.add_argument("--gate", action="append", type=gate.parse_rule, metavar="RULE", dest="gate",
+                   help="Evaluate gate rules (repeatable, comma-separated) against this run or its --compare-state "
+                        "baseline; a relative rule needs --compare-state, an agreement rule needs --reference\n"
+                        "exit 3 when a rule fails, 0 when none does (see README, Regression gate)")
 
     g = parser.add_argument_group("Leaderboard")
     g.add_argument("--leaderboard", nargs="*", default=None, metavar="NAME",
@@ -466,6 +471,18 @@ def _main(argv=None):
     if args.repeat and args.dry_run:
         parser.error("--repeat cannot be combined with --dry-run")
 
+    gate_rules = []
+    for group in args.gate or []:
+        gate_rules += group
+    for rule in gate_rules:
+        if rule.relative and not args.compare_state:
+            parser.error("gate rule %r is relative, so it needs --compare-state" % rule.text)
+        if rule.metric in gate.GATE_REFERENCE_METRICS and not args.reference:
+            parser.error("gate metric %s needs --reference" % rule.metric)
+        if rule.significant and not (rule.relative and rule.metric in gate.GATE_RELATIVE_METRICS):
+            parser.error("gate rule %r: `!` is only allowed on a relative rule "
+                         "(wall, ttft_p50, decode_tps, prefill_tps)" % rule.text)
+
     # No suite, preset or fixture: the default preset (the smoke suite for --test, --state, --list, which need no replay).
     preset, suite_key, max_context, no_subagents, turns = resolve_selection(
         args, default=not (args.load_state or args.list))
@@ -522,7 +539,7 @@ def _main(argv=None):
     else:
         temperature = None if replay else 0.0
 
-    run_benchmark(
+    gate_failed = run_benchmark(
         mode,
         target_test_ids=args.test,
         endpoints=endpoints,
@@ -551,7 +568,10 @@ def _main(argv=None):
         prompt_progress=not args.no_prompt_progress,
         run_note=args.run_note,
         server_version=args.server_version,
+        rules=gate_rules,
     )
+    if gate_failed:
+        sys.exit(gate.GATE_EXIT)
 
 
 if __name__ == "__main__":
