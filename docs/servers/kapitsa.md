@@ -6,6 +6,8 @@
 
 ## Telemetry read
 - `usage.kapitsa`: `prefill_ms`, `decode_ms`; the decode speed is derived from them.
+- `usage.prompt_tokens_details.cached_tokens` reports cached prompt tokens, feeding `Cache efficiency` and cache-miss
+  detection.
 - `kapitsa_progress` events while the prompt is prefilled.
 - Empty keep-alive deltas are ignored for the time to first token.
 

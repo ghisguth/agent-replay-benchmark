@@ -131,7 +131,7 @@ class Labels(unittest.TestCase):
             out, err, code = run_code("--state", a, "--compare-state", b, "--report-format", "markdown", "--no-mdcat")
         self.assertEqual(code, 0, err)
         self.assertIn("compared with: MTP", out)  # same server and model: the baseline's note
-        self.assertIn("| Metric                              |                MTP |", out)
+        self.assertRegex(out, r"\| Metric\s+\|\s+MTP \|")
         self.assertIn("| Note ", out)
         self.assertIn("DFlash2", out)
 

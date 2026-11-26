@@ -3,6 +3,7 @@
     python3 -m unittest discover -s tests
 """
 
+import json
 import os
 import sys
 import unittest
@@ -11,8 +12,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolation  # noqa: E402,F401
 
-from bench import compare, perf, report  # noqa: E402
+from bench import compare, export, gate, perf, report, state
 from bench import results as R  # noqa: E402
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 K = 1024
 
@@ -115,6 +118,199 @@ class Tables(unittest.TestCase):
 
     def test_print_perf_returns_false_without_data(self):
         self.assertFalse(compare.print_perf([ent("m", [])]))
+
+
+class CacheEfficiencyTests(unittest.TestCase):
+    def _replay(self, tid, stream, epoch, prompt, cached, kind="turn", ttft=1000, total=3000):
+        return r(0, prompt, cached=cached, ttft=ttft, total=total,
+                 id=tid, stream=stream, epoch=epoch, kind=kind)
+
+    def test_synthetic_switch_miss_efficiency_and_by_hand_numbers(self):
+        rs = [
+            self._replay("R001_main_e0_t000", "main", 0, 10000, 0),
+            self._replay("R002_main_e0_t001", "main", 0, 12000, 10000),
+            self._replay("R003_S1_t000", "S1", 0, 5000, 0),
+            self._replay("R004_S1_t001", "S1", 0, 6000, 5000),
+            self._replay("R005_main_e0_t002", "main", 0, 14000, 0, ttft=12000, total=15000),
+        ]
+        R.fill_prev_prompts(rs)
+        rows = perf.cache_expectation(rs)
+        self.assertEqual([x["expected"] for x in rows], [0, 10000, 0, 5000, 12000])
+        self.assertEqual([x["is_miss"] for x in rows], [False, False, False, False, True])
+        self.assertEqual([x["after"] for x in rows],
+                         [None, "after main", "after main", "after subagent S1", "after subagent S1"])
+        self.assertEqual([x["same_stream"] for x in rows], [None, True, False, True, False])
+        self.assertNotIn("efficiency", rows[0])
+        self.assertIsNone(perf.cache_efficiency(rs[:1]))
+        self.assertAlmostEqual(perf.cache_efficiency(rs[:2]), 100.0)
+        self.assertAlmostEqual(perf.cache_efficiency(rs[4:5]), 0.0)
+
+        self.assertAlmostEqual(perf.cache_efficiency(rs), 100.0 * 15000 / 27000)
+
+        md = report.blocks_markdown(perf.cache_blocks([ent("m", rs)]))
+        self.assertIn("### Cache efficiency", md)
+        self.assertIn("Cache misses: 1 of 3 (re-prefilled 12k tokens, 12.0s of TTFT)", md)
+        self.assertIn("R005_main_e0_t002", md)
+        self.assertIn("after subagent S1", md)
+        self.assertIn("By switch kind:", md)
+        self.assertRegex(md, r"\|\s*same stream\s*\|\s*2\s*\|\s*100\.0%\s*\|")
+        self.assertRegex(md, r"\|\s*another stream\s*\|\s*1\s*\|\s*0\.0%\s*\|")
+
+    def test_efficiency_clamped_and_miss_thresholds(self):
+        rs = [
+            self._replay("R001_main_e0_t000", "main", 0, 3000, 0),
+            self._replay("R002_main_e0_t001", "main", 0, 10000, 0),      # expected 3000 < 4096: not a miss
+            # expected 10000, cached 5000 >= 0.5 * expected: not a miss
+            self._replay("R003_main_e0_t002", "main", 0, 11000, 5000),
+            self._replay("R004_main_e0_t003", "main", 0, 12000, 11500),  # cached 11500 > expected 11000: clamped to 1.0
+        ]
+        R.fill_prev_prompts(rs)
+        self.assertEqual([R.expected_cached(x) for x in rs], [0, 3000, 10000, 11000])
+        self.assertFalse(any(R.is_cache_miss(x) for x in rs))
+        rows = perf.cache_expectation(rs)
+        self.assertFalse(any(x["is_miss"] for x in rows))
+        self.assertAlmostEqual(perf.cache_efficiency([rs[3]]), 100.0)
+        self.assertAlmostEqual(perf.cache_efficiency(rs), 100.0 * (0 + 5000 + 11000) / (3000 + 10000 + 11000))
+
+    def test_compaction_and_epoch_start_expect_zero_never_miss(self):
+        rs = [
+            self._replay("R001_main_e0_t000", "main", 0, 10000, 0),
+            self._replay("R002_main_e0_t001", "main", 0, 12000, 10000),
+            self._replay("R003_main_c0", "main", 0, 15000, 0, kind="compaction"),
+            self._replay("R004_main_e1_t002", "main", 1, 8000, 0),
+            self._replay("R005_main_e1_t003", "main", 1, 9000, 8000),
+        ]
+        R.fill_prev_prompts(rs)
+        rows = perf.cache_expectation(rs)
+        self.assertEqual([x["expected"] for x in rows], [0, 10000, 0, 0, 8000])
+        self.assertEqual([x["is_miss"] for x in rows], [False] * 5)
+        self.assertEqual(rows[3]["after"], "after compaction")
+        md = report.blocks_markdown(perf.cache_blocks([ent("m", rs)]))
+        self.assertIn("Cache misses: 0 of 2", md)
+        self.assertNotIn("By switch kind:", md)  # no switches with expected > 0
+
+    def test_server_without_cache_counts_renders_dash_without_crash(self):
+        rs = [
+            self._replay("R001_main_e0_t000", "main", 0, 10000, None),
+            self._replay("R002_main_e0_t001", "main", 0, 12000, None),
+        ]
+        R.fill_prev_prompts(rs)
+        self.assertIsNone(perf.cache_efficiency(rs))
+        self.assertIsNone(perf.cache_misses_data(rs))
+        self.assertEqual(compare.stats(rs)["cache_efficiency_pct"], None)
+        md = report.blocks_markdown(perf.perf_blocks([ent("lmstudio", rs)]))
+        self.assertIn("### Cache efficiency", md)
+        self.assertIn("Cache efficiency: – · Cache misses: –", md)
+        metrics_md = report.blocks_markdown(compare.run_blocks(ent("lmstudio", rs)))
+        self.assertRegex(metrics_md, r"Cache efficiency \*\(cached ÷ cacheable\)\*\s*\|\s*–\s*\|")
+
+    def test_case_layout_marks_miss_in_c_pct_and_keeps_width(self):
+        hit = self._replay("R002_main_e0_t001", "main", 0, 12000, 10000)
+        hit["prev_prompt_tokens"] = 10000
+        miss = self._replay("R003_main_e0_t002", "main", 0, 20000, 0)
+        miss["prev_prompt_tokens"] = 12000
+        no_cache = self._replay("R004_main_e0_t003", "main", 0, 20000, None)
+        no_cache["prev_prompt_tokens"] = 12000
+
+        layout = R.CaseLayout(has_stats=True, stream=True)
+        widths = layout.widths(["R002_main_e0_t001", "R003_main_e0_t002", "R004_main_e0_t003"], ["m"], ["main/e0"])
+        c_idx = layout.header.index("C%")
+        self.assertEqual(widths[c_idx], 4)
+
+        hit_cell = layout.cells(hit)[c_idx]
+        self.assertEqual(str(hit_cell), "83%")
+        self.assertEqual(hit_cell.style, "cache_hi")
+
+        miss_cell = layout.cells(miss)[c_idx]
+        self.assertEqual(str(miss_cell), "0%!")
+        self.assertEqual(miss_cell.style, "bad")
+
+        dash_cell = layout.cells(no_cache)[c_idx]
+        self.assertEqual(str(dash_cell), "–")
+        self.assertEqual(dash_cell.style, "dim")
+
+    def test_shipped_full_and_quickstart_samples(self):
+        full_q8 = os.path.join(
+            ROOT, "fixtures/refs/"
+            "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_conv-3_t0.6_20261107-125422.jsonl",
+        )
+        full_4bit = os.path.join(
+            ROOT, "fixtures/refs/"
+            "splash-1.6.0-m1_MBP-M2Max-64GB_mlx-community-Qwen3.8-27B-4bit_coding-full_t0.6_20261107-212525.jsonl",
+        )
+        qs_llama = os.path.join(
+            ROOT, "fixtures/samples/"
+            "llamacpp-b12117_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q4_K_M_"
+            "coding-quickstart_t0.6_20261109-171700.jsonl",
+        )
+        qs_lms = os.path.join(
+            ROOT, "fixtures/samples/"
+            "lmstudio_MBP-M2Max-64GB_qwen3.8-27b-Q4_K_M_coding-quickstart_t0.6_20261109-174808.jsonl",
+        )
+
+        b_q8 = state.read_blocks(full_q8)[0]
+        md_q8 = report.blocks_markdown(perf.cache_blocks([compare.entry("h:1", "q8", b_q8["results"])]))
+        self.assertIn("Cache misses: 4 of 465", md_q8)
+        self.assertIn("By switch kind:", md_q8)
+        self.assertRegex(md_q8, r"\|\s*another stream\s*\|\s*4\s*\|\s*0\.0%\s*\|")
+
+        b_4bit = state.read_blocks(full_4bit)[0]
+        res_4bit = list(b_4bit["results"].values())
+        self.assertAlmostEqual(perf.cache_efficiency(res_4bit), 99.6225353, places=4)
+        md_4bit = report.blocks_markdown(perf.cache_blocks([compare.entry("h:1", "4bit", b_4bit["results"])]))
+        self.assertIn("Cache misses: 1 of 465", md_4bit)
+        self.assertRegex(md_4bit, r"\|\s*another stream\s*\|\s*4\s*\|\s*66\.4%\s*\|")
+
+        b_llama = state.read_blocks(qs_llama)[0]
+        b_lms = state.read_blocks(qs_lms)[0]
+        self.assertAlmostEqual(perf.cache_efficiency(list(b_llama["results"].values())), 99.980312, places=4)
+        self.assertIsNone(perf.cache_efficiency(list(b_lms["results"].values())))
+        md_pair = report.blocks_markdown(perf.cache_blocks([
+            compare.entry("h:1", "llama.cpp", b_llama["results"]),
+            compare.entry("h:2", "LM Studio", b_lms["results"]),
+        ]))
+        self.assertIn("llama.cpp: Cache misses: 0 of 4", md_pair)
+        self.assertIn("LM Studio: Cache efficiency: – · Cache misses: –", md_pair)
+
+    def test_json_export_deltas_and_gate(self):
+        base_rs = [
+            self._replay("R001_main_e0_t000", "main", 0, 10000, 0),
+            self._replay("R002_main_e0_t001", "main", 0, 12000, 10000),
+        ]
+        this_rs = [
+            self._replay("R001_main_e0_t000", "main", 0, 10000, 0),
+            self._replay("R002_main_e0_t001", "main", 0, 12000, 0, ttft=5000),
+        ]
+        R.fill_prev_prompts(base_rs)
+        R.fill_prev_prompts(this_rs)
+
+        summary = export.summary_data(this_rs)
+        self.assertEqual(summary["metrics"]["cache_efficiency_pct"], 0.0)
+        self.assertEqual(summary["cache_misses"]["count"], 1)
+        self.assertEqual(summary["cache_misses"]["checked"], 1)
+        self.assertEqual(summary["cache_misses"]["re_prefilled_tokens"], 10000)
+        self.assertAlmostEqual(summary["cache_misses"]["ttft_s"], 5.0)
+        self.assertEqual(summary["cache_misses"]["cases"][0]["id"], "R002_main_e0_t001")
+        json.dumps(summary)
+
+        deltas = compare.metric_deltas(this_rs, base_rs)
+        self.assertAlmostEqual(deltas["cache_efficiency_pct"]["pt"], -100.0)
+
+        rules = gate.parse_rule("cache_efficiency_pct>=95")
+        lines, failed = gate.evaluate(rules, this_rs)
+        self.assertEqual(failed, 1)
+        self.assertIn("FAIL", lines[1])
+        self.assertIn("0.0%", lines[1])
+
+        rel_rules = gate.parse_rule("cache_efficiency_pct>=-2pt")
+        from bench.baseline import Comparison
+        comp = Comparison(
+            {"label": "this", "results": {x["id"]: x for x in this_rs}},
+            {"label": "base", "results": {x["id"]: x for x in base_rs}},
+        )
+        rel_lines, rel_failed = gate.evaluate(rel_rules, this_rs, comp)
+        self.assertEqual(rel_failed, 1)
+        self.assertIn("-100.0 pt (100.0% → 0.0%)", rel_lines[1])
 
 
 if __name__ == "__main__":

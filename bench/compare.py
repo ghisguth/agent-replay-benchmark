@@ -115,6 +115,7 @@ def stats(results):
     reported_in = sum(ms(r, "prompt_tokens") for r in reported)  # the share counts only requests with a cache count
     s["out"] = sum(ms(r, "tokens") for r in ran)
     s["cache"] = (100 * s["cached"] / reported_in) if (reported_in and s["cached"] is not None) else None
+    s["cache_efficiency_pct"] = perf.cache_efficiency(ran)
     s["out_per_req"] = s["out"] / n if n else None
     gen_s = sum(max(ms(r, "total_ms") - ms(r, "ttft_ms"), 0) for r in cl) / 1000
     out_cl = sum(ms(r, "tokens") for r in cl)
@@ -229,6 +230,7 @@ CLIENT_ROWS = [
     ("Request time p50 / p90", ("e2e_p50", "e2e_p90"), secs, "pct-"),
     ("Prompt tokens", "in", F.num, "pct"),
     ("Cache hit (cached \u00f7 prompt)", "cache", lambda v: F.pct(v, ".1f"), "pt"),
+    ("Cache efficiency (cached \u00f7 cacheable)", "cache_efficiency_pct", lambda v: F.pct(v, ".1f"), "pt"),
     ("Output tokens", "out", F.num, "pct"),
     ("Output per request", "out_per_req", F.num, "pct"),
     ("Decode tok/s (client)", "client_tps", lambda v: fmt(v, ".1f"), "pct+"),

@@ -14,7 +14,7 @@ as its last component, so a local path (it contains a user name) never reaches a
 
 ## Telemetry read
 No native telemetry: speeds are measured on the client clock (`~`). The server does report cached prompt tokens in
-`usage`, so C% and the new-token counts are real, not estimated.
+`usage`, so `C%`, the new-token counts, `Cache efficiency` and cache-miss detection are real, not estimated.
 
 ## Prefill progress
 No: the live line shows an estimate (`~`).

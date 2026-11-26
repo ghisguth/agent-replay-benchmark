@@ -7,7 +7,8 @@
 ## Telemetry read
 - `mtplx_stats` in the stream: prefill and decode tokens per second, token counts.
 - `mtplx_progress`: running completion tokens and heartbeats.
-- Cached prompt tokens are counted so the prefill speed is not inflated by them.
+- Cached prompt tokens are counted so prefill speed is not inflated by them, feeding `Cache efficiency` and cache-miss
+  detection.
 
 ## Prefill progress
 Yes, by polling: the benchmark sends `x-mtplx-request-id` and reads `GET /v1/mtplx/snapshot` while the request

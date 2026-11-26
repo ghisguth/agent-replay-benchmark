@@ -25,8 +25,9 @@ notes: layout, rules and the design decisions below. User documentation is `READ
   `discovery.py`, `compare.py` (comparison against a baseline), `reference.py` (`--reference`: one answer against
   another run's answer, the agreement numbers), `noise.py` (noise floor measurement and `--noise-floor` support),
   `stats.py` (Wilson intervals, paired significance tests, logistic depth trends), `report.py` (markdown & TUI
-  tables), `perf.py` (context and append breakdown tables), `export.py` (`--report-format json` document and
-  `--export-cases` CSV writer), `leaderboard.py` (`--leaderboard` multi-run grouped rankings and `--by-band` tables);
+  tables), `perf.py` (context, append breakdown, cache efficiency / miss tables), `export.py` (`--report-format json`
+  document and `--export-cases` CSV writer), `leaderboard.py` (`--leaderboard` multi-run grouped rankings and
+  `--by-band` tables);
   `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `replay.py`, `grading.py`,
   `context_checks.py`, `tools.py`, `judge.py`).
 - `tools/`: maintainer tools.
@@ -112,8 +113,8 @@ is realistic, so speed and cache behaviour at depth are measured too.
   relative rule without `--compare-state`, `same_targets_pct` or `same_calls_pct` without `--reference`, and `!` on
   anything but a relative speed rule. Rules: `fail<=0`, `warn<=5`, `skip<=0`, `pass_pct>=95`, `same_tools_pct>=40`,
   `in_line_pct>=95`, `same_targets_pct>=80`, `same_calls_pct>=60`, `decode_tps>=30`, `prefill_tps>=100`,
-  `ttft_p50<=15`, `cache_pct>=90`, `fail<=+0`, `pass_pct>=-2pt`, `decode_tps>=-5%!`, `prefill_tps>=-5%`,
-  `ttft_p50<=+10%`, `wall<=+10%`.
+  `ttft_p50<=15`, `cache_pct>=90`, `cache_efficiency_pct>=95`, `fail<=+0`, `pass_pct>=-2pt`,
+  `cache_efficiency_pct>=-2pt`, `decode_tps>=-5%!`, `prefill_tps>=-5%`, `ttft_p50<=+10%`, `wall<=+10%`.
 - Errors are one `error:` line with exit 2; `REPLAY_BENCH_DEBUG=1` gives tracebacks.
 
 ### Fixture format

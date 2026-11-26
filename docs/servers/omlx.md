@@ -9,7 +9,8 @@ mlx-lm version when OMLX does not report its own.
 The final chunk's `usage` carries OMLX's own measurements next to the OpenAI token counts:
 - `time_to_first_token` (seconds, the native TTFT), `prompt_eval_duration` and `generation_duration`.
 - `prompt_tokens_per_second` (prefill) and `generation_tokens_per_second` (decode).
-- `prompt_tokens_details.cached_tokens`, the cached share of the prompt, and `completion_tokens_details.reasoning_tokens`.
+- `prompt_tokens_details.cached_tokens`, the cached share of the prompt (feeding `Cache efficiency` and cache-miss
+  detection), and `completion_tokens_details.reasoning_tokens`.
 
 Decode and prefill speeds are therefore native (the quickstart sample shows about 196 tok/s prefill and 43 tok/s decode);
 only the live prefill progress is an estimate.

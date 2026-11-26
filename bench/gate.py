@@ -25,6 +25,7 @@ GATE_METRICS = {
     "same_calls_pct": {"kind": "share", "pred": R.pred_ref("calls"), "deltas": ("reference", "calls"),
                        "unit": "pt", "needs": "reference"},
     "cache_pct": {"kind": "stat", "key": "cache", "unit": "pt"},
+    "cache_efficiency_pct": {"kind": "stat", "key": "cache_efficiency_pct", "unit": "pt"},
     "decode_tps": {"kind": "stat", "key": "native_dec_p50", "unit": "%"},
     "prefill_tps": {"kind": "stat", "key": "native_pre_p50", "unit": "%"},
     "ttft_p50": {"kind": "stat", "key": "ttft_p50", "unit": "%"},

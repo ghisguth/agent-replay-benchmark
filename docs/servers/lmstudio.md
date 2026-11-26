@@ -8,7 +8,8 @@ The quantization, format (`gguf` or `mlx`), architecture and the loaded context 
 Chat requests go to `/api/v0/chat/completions` because `/v1` leaves out the `stats` object. In a stream the last
 chunk (`choices: []`) carries `usage` and, with speculative decoding on, `stats.total_draft_tokens_count` and
 `accepted_draft_tokens_count`: they give the Metrics row "Draft acceptance" (accepted ÷ drafted). A stream has no
-speeds, no TTFT and no cached tokens, so decode, prefill and TTFT are measured on the client clock (`~`) and C% is `–`.
+speeds, no TTFT and no cached tokens, so decode, prefill and TTFT are measured on the client clock (`~`), and `C%`,
+`Cache efficiency` and cache-miss detection show `–`.
 (A non-streaming response has `tokens_per_second` and `time_to_first_token` too, which the benchmark does not use.)
 Because the cache is unknown, new prompt tokens are estimated as the prompt minus the previous prompt of the same
 stream (the whole prompt for a first request); this feeds the `~` prefill figures and "Prefill by append size", and

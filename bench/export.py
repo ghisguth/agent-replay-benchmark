@@ -88,6 +88,7 @@ def summary_data(results, floor=None):
         "context": ctx if (ctx["edits"] or ctx["paths"]) else None,
         "totals": {k: v for k, v in R.run_totals(res_list).items() if k != "pwf"},
         "metrics": compare.stats(res_list),
+        "cache_misses": perf.cache_misses_data(res_list),
         "reference": ref.stats(res_list, floor=floor),
         "anomaly_kinds": R.anomaly_kinds(res_list)["rows"],
     }

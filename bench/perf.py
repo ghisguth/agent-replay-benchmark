@@ -17,7 +17,7 @@ Definitions (k = 1024):
 
 from . import fmt as F
 from . import results as R
-from .report import Cell, Table
+from .report import Cell, Line, Table
 from .state import with_note
 
 K = 1024
@@ -175,10 +175,176 @@ def has_spec(entries):
     return False
 
 
+def _completed_list(results):
+    """Completed results in run order from a list or {id: result} mapping."""
+    rs = list(results.values()) if isinstance(results, dict) else list(results or ())
+    return completed(rs)
+
+
+def _short_stream(stream):
+    """Short subagent stream name, keeping both ends when wider than 10 columns."""
+    s = str(stream)
+    return F.fit(s, 10, mid=True).strip() if F.vlen(s) > 10 else s
+
+
+def _after_label(prev):
+    """Human label of the request that ran immediately before this one, or None."""
+    if prev is None or not prev.get("stream"):
+        return None
+    if prev.get("kind") == "compaction":
+        return "after compaction"
+    if prev.get("stream") == "main":
+        return "after main"
+    return "after subagent %s" % _short_stream(prev["stream"])
+
+
+def cache_expectation(results):
+    """Per-request cache expectation rows for completed requests in run order."""
+    rs = _completed_list(results)
+    rows = []
+    prev = None
+    for r in rs:
+        expected = R.expected_cached(r)
+        cached = r.get("cached_tokens")
+        if prev is None or not r.get("stream") or not prev.get("stream"):
+            same_stream = None
+        else:
+            same_stream = (
+                r.get("stream") == prev.get("stream")
+                and r.get("epoch") == prev.get("epoch")
+                and prev.get("kind") != "compaction"
+                and r.get("kind") != "compaction"
+            )
+        rows.append({
+            "id": r.get("id"),
+            "stream": R.stream_label(r),
+            "expected": expected,
+            "cached": cached,
+            "is_miss": R.is_cache_miss(r),
+            "after": _after_label(prev),
+            "same_stream": same_stream,
+            "ttft_ms": r.get("ttft_ms"),
+        })
+        prev = r
+    return rows
+
+
+def _checked_rows(rows):
+    """Expectation rows where a cached prefix was expected and the server reported a cache count."""
+    return [row for row in rows if row["expected"] > 0 and row["cached"] is not None]
+
+
+def _eff_from_rows(rows):
+    """Aggregate cache efficiency (0-100) over expectation rows with expected > 0 and cached reported, else None."""
+    checked = _checked_rows(rows)
+    sum_exp = sum(row["expected"] for row in checked)
+    if not sum_exp:
+        return None
+    return 100.0 * sum(min(row["cached"], row["expected"]) for row in checked) / sum_exp
+
+
+def cache_efficiency(results):
+    """Aggregate cache efficiency (0-100) over completed requests with expected > 0 and cached_tokens, else None."""
+    return _eff_from_rows(cache_expectation(results))
+
+
+def _cache_misses_from_rows(rows):
+    """Summary dict of cache misses over cache-checked expectation rows, or None when none are checked."""
+    checked = _checked_rows(rows)
+    if not checked:
+        return None
+    misses = [row for row in checked if row["is_miss"]]
+    return {
+        "count": len(misses),
+        "checked": len(checked),
+        "re_prefilled_tokens": sum(max(0, row["expected"] - row["cached"]) for row in misses),
+        "ttft_s": sum((row["ttft_ms"] or 0) for row in misses) / 1000.0,
+        "cases": [
+            {
+                "id": row["id"],
+                "stream": row["stream"],
+                "expected": row["expected"],
+                "cached": row["cached"],
+                "after": row["after"],
+            }
+            for row in misses
+        ],
+    }
+
+
+def cache_misses_data(results):
+    """Summary dict of cache misses over cache-checked requests, or None when none are checked."""
+    return _cache_misses_from_rows(cache_expectation(results))
+
+
+def cache_blocks(entries):
+    """Report blocks for cache misses and same-stream vs another-stream efficiency, or [] when nothing applies."""
+    names = run_names(entries)
+    multi = len(entries) > 1
+    entry_data = []
+    for name, e in zip(names, entries):
+        rows = cache_expectation(list(e["results"].values()))
+        if any(row["expected"] > 0 for row in rows):
+            entry_data.append((name, rows))
+    if not entry_data:
+        return []
+
+    out = ["### Cache efficiency"]
+    miss_rows = []
+    switch_rows = []
+    for name, rows in entry_data:
+        miss_data = _cache_misses_from_rows(rows)
+        if miss_data is None:
+            text = "Cache efficiency: %s · Cache misses: %s" % (F.DASH, F.DASH)
+            out.append(Line("%s: %s" % (name, text) if multi else text))
+            continue
+        if miss_data["count"]:
+            text = "Cache misses: %d of %d (re-prefilled %s tokens, %s of TTFT)" % (
+                miss_data["count"], miss_data["checked"],
+                F.fmt_number(miss_data["re_prefilled_tokens"]).lower(), F.secs(miss_data["ttft_s"]),
+            )
+            for case in miss_data["cases"]:
+                miss_rows.append((name, case))
+        else:
+            text = "Cache misses: 0 of %d" % miss_data["checked"]
+        out.append(Line("%s: %s" % (name, text) if multi else text))
+
+        checked = _checked_rows(rows)
+        other = [row for row in checked if row["same_stream"] is False]
+        if other:
+            same = [row for row in checked if row["same_stream"] is True]
+            for label, part in (("same stream", same), ("another stream", other)):
+                eff = _eff_from_rows(part)
+                eff_cell = Cell(F.pct(eff, ".1f"), F.cache_style(eff))
+                switch_rows.append(([Cell(name, "id")] if multi else []) + [label, F.num(len(part)), eff_cell])
+
+    if miss_rows:
+        head = ["Case"] + (["Run"] if multi else []) + ["Stream", "Expected", "Cached", "After"]
+        body = [
+            [Cell(row["id"], "id")] + ([Cell(name, "id")] if multi else []) + [
+                Cell(row["stream"], "code"),
+                F.num(row["expected"]),
+                F.num(row["cached"]),
+                row["after"] or F.DASH,
+            ]
+            for name, row in miss_rows
+        ]
+        aligns = ["l"] + (["l"] if multi else []) + ["l", "r", "r", "l"]
+        out.append(Table(head, body, aligns=aligns))
+
+    if switch_rows:
+        head = (["Run"] if multi else []) + ["Follows", "Requests", "Efficiency"]
+        aligns = (["l"] if multi else []) + ["l", "r", "r"]
+        out += [Line("By switch kind:"), Table(head, switch_rows, aligns=aligns)]
+
+    return out
+
+
 def perf_blocks(entries, baseline_index=0):
-    """Report blocks of the prefill-by-append table, or [] when there is nothing to show."""
+    """Report blocks of the prefill-by-append and cache efficiency tables, or [] when there is nothing to show."""
     out = []
     at = append_table(entries)
     if at:
-        out += ["## Performance", "### Prefill by append size", at]
-    return out
+        out += ["### Prefill by append size", at]
+    out += cache_blocks(entries)
+    return (["## Performance"] + out) if out else []

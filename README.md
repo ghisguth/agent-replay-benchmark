@@ -282,18 +282,24 @@ names:
    - `Verdict`: `PASS`, `WARN`, `FAIL`, or `SKIP`.
    - `Reason / Preview`: Failure/warning details or a preview snippet of the generation.
 2. **Metrics Table**:
-   - Wall time, median (p50) and 90th percentile (p90) for TTFT and total latency, total prompt/output/cached tokens,
-     cache hit rate, end-to-end client tok/s, server native decode and prefill speeds, plus
-     `Edits that match seen text %` and `Paths known %` (`k/n`) with a footnote giving the recorded session's own rate
-     as the yardstick (for example `recorded: 97% (140/145)`). The paths row counts unverified paths (paths not seen
-     in history), and a correct guess can lower it without raising a `WARN`.
+   - Wall time, median (p50) and 90th percentile (p90) for TTFT and total latency, total prompt/output/cached
+     tokens, cache hit rate (`cached ÷ prompt`) and cache efficiency (`cached ÷ cacheable`, clamped at 100% per
+     request), end-to-end client tok/s, server native decode and prefill speeds, plus `Edits that match seen text %`
+     and `Paths known %` (`k/n`) with a footnote giving the recorded session's own rate as the yardstick (for
+     example `recorded: 97% (140/145)`). The paths row counts unverified paths (paths not seen in history), and a
+     correct guess can lower it without raising a `WARN`.
 3. **By Context Breakdown Table**:
    - Aggregates cases in 32k token context bands (`0-32k`, `32-64k`, `64-96k`, etc.; k = 1024). Shows verdict counts,
      agreement rates (`Same tools %` and `In line N/M (%)`, or with `--reference`: `Same targets`, `Same calls`, and
      `Same step` when `--match step`), `Edit no-match` when any edit missed seen text, `Ctx ok %`, decode and prefill
      speeds, with `pct% (lo-hi) · k/n` share cells and main-agent AME depth trend tests below the table.
-4. **Performance by Append Size Table**:
-   - Breaks down prefill performance by the size of the newly appended (uncached) tokens: `< 1k`, `1-5k`, `>= 5k`.
+4. **Performance Tables**:
+   - **Prefill by append size**: breaks down prefill performance by newly appended (uncached) tokens: `< 1k`, `1-5k`,
+     `>= 5k`.
+   - **Cache efficiency**: counts cache misses (`expected >= 4096` and `cached < 0.5 * expected`, also marked `!` in
+     the `C%` column), lists missed cases with what ran just before (`after main`, `after subagent ...`,
+     `after compaction`), and splits same-stream vs cross-stream efficiency when subagents are interleaved (shows
+     `–` when a server reports no cache counts).
 5. **Anomalies by kind Table** (runs with more than five `WARN` or `FAIL` requests):
    - One row per reason code (`Anomaly kinds` above): label, verdict, request count, share of the requests that ran
      (`<1%` under one percent), the context band and stream group columns an anomaly falls in, the first case that
@@ -483,11 +489,12 @@ The GitHub Actions snippet that starts a server, runs the quickstart preset agai
 ```
 
 Rules are `metric OP value`. Counts (`fail<=0`, `warn<=5`, `skip<=0`) compare the run's verdicts, shares
-(`pass_pct>=95`, `same_tools_pct>=40`, `in_line_pct>=95`, ...) the run's summary, and speed figures
-(`decode_tps>=30`, `prefill_tps>=100`, `ttft_p50<=15`, `cache_pct>=90`) the run's absolute figures. Against a
-baseline a rule reads a change instead: `fail<=+0` counts FAILs, `pass_pct>=-2pt` percentage points, and
-`decode_tps>=-5%`, `prefill_tps>=-5%`, `ttft_p50<=+10%`, `wall<=+10%` percent, so a rule and the Metrics table's Δ
-column read the same numbers. A relative change needs `--compare-state`; an agreement share
+(`pass_pct>=95`, `same_tools_pct>=40`, `in_line_pct>=95`, ...) the run's summary, and speed/cache figures
+(`decode_tps>=30`, `prefill_tps>=100`, `ttft_p50<=15`, `cache_pct>=90`, `cache_efficiency_pct>=95`) the run's absolute
+figures. Against a baseline a rule reads a change instead: `fail<=+0` counts FAILs, `pass_pct>=-2pt` and
+`cache_efficiency_pct>=-2pt` percentage points, and `decode_tps>=-5%`, `prefill_tps>=-5%`, `ttft_p50<=+10%`,
+`wall<=+10%` percent, so a rule and the Metrics table's Δ column read the same numbers. A relative change needs
+`--compare-state`; an agreement share
 (`same_targets_pct>=80`, `same_calls_pct>=60`) needs `--reference`. A rule ending in `?` skips when the metric has no
 value, and the `!` suffix on a relative speed rule fails only when the change is significant. The block prints at the
 end of the run, after the tables and the run's final output (stdout in `tui`, stderr in `markdown`, `json` and

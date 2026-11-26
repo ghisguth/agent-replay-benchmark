@@ -150,6 +150,27 @@ def fill_prev_prompts(results):
     return results
 
 
+CACHE_MISS_MIN_EXPECTED = 4096
+CACHE_MISS_RATIO = 0.5
+
+
+def expected_cached(r):
+    """Expected cached tokens of a completed request (previous prompt of its stream and epoch), or 0."""
+    if r.get("eval_result") == "SKIP" or r.get("error") or (r.get("prompt_tokens") or 0) <= 0:
+        return 0
+    if r.get("kind") == "compaction":
+        return 0
+    prev = r.get("prev_prompt_tokens")
+    return prev if isinstance(prev, int) and prev > 0 else 0
+
+
+def is_cache_miss(r):
+    """True when a completed request cached less than CACHE_MISS_RATIO of a >= CACHE_MISS_MIN_EXPECTED prefix."""
+    expected = expected_cached(r)
+    cached = r.get("cached_tokens")
+    return expected >= CACHE_MISS_MIN_EXPECTED and cached is not None and cached < CACHE_MISS_RATIO * expected
+
+
 def request_prefill_speed(r):
     """(speed, is_estimate) for a result: native_prefill_tps if present, else client-clock prefill tok/s.
     Returns (None, False) if neither is available, or when the new tokens are under MIN_NEW_TOKENS.
@@ -200,7 +221,10 @@ class CaseLayout:
                 c_cell = Cell(F.DASH, "dim")
             else:
                 pc = c / p * 100 if p else 0
-                c_cell = Cell(F.pct(pc), F.cache_style(pc))
+                if is_cache_miss(m):
+                    c_cell = Cell(F.pct(pc) + "!", "bad")
+                else:
+                    c_cell = Cell(F.pct(pc), F.cache_style(pc))
             out += [F.num(p), F.num(m.get("tokens")), c_cell]
         else:
             out.append(F.num(m.get("tokens")))

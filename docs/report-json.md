@@ -52,6 +52,7 @@ types). New keys may be added without incrementing `format`.
 | `context` | object \| null | Summed reference-free context check counts, or `null` if none checked |
 | `totals` | object | Totals row numbers from `results.run_totals` (table below) |
 | `metrics` | object | Summary statistics from `compare.stats` (table below) |
+| `cache_misses` | object \| null | Cache miss summary (`count`, `checked`, `re_prefilled_tokens`, `ttft_s`, `cases`), or `null` |
 | `reference` | object \| null | Output of `reference.stats` when `--reference` is set, else `null` |
 | `anomaly_kinds` | array | `Anomalies by kind` rows (table below) |
 
@@ -92,6 +93,7 @@ All non-SKIP requests (`wall_s`, `ttft_*`, `e2e_*`, `client_tps`, `e2e_tps` excl
 | `cached` | integer \| null | tokens | Sum of cached prompt tokens (`null` when unreported) |
 | `out` | integer | tokens | Sum of output tokens |
 | `cache` | float \| null | percent (0–100) | Cached share (`cached / reported_in * 100`) |
+| `cache_efficiency_pct` | float \| null | percent (0–100) | Cache efficiency (`sum(min(cached, expected)) / sum(expected) * 100`) |
 | `out_per_req` | float \| null | tokens | Mean output tokens per non-SKIP request |
 | `client_tps` | float \| null | tok/s | Client decode rate (`out / generation_s`) |
 | `e2e_tps` | float \| null | tok/s | End-to-end client rate (`out / wall_s`) |
@@ -207,6 +209,7 @@ Relative entries have `{"pct", ...}`; speed rows add `ci_pct` (`[lo, hi]` in per
 | `e2e_p50` | object | percent | Relative change in median request duration (with CI) |
 | `in` | object | percent | Relative change in total prompt tokens |
 | `cache` | object | percentage points | Change in cache hit share (`pt`) |
+| `cache_efficiency_pct` | object | percentage points | Change in cache efficiency (`pt`) |
 | `out` | object | percent | Relative change in total output tokens |
 | `out_per_req` | object | percent | Relative change in mean output tokens per request |
 | `client_tps` | object | percent | Relative change in client decode tok/s (with CI) |

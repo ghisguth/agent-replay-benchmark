@@ -19,7 +19,8 @@ local path (it contains a user name) never reaches a label, a file name or a sta
   When the whole prompt comes from the cache, `prefill_tokens_per_sec` is left out and the report uses the client clock.
 - `accept_len` (tokens kept per draft-verify cycle) and `target_forwards` (cycles) fill the speculation figures
   (Tok/cycle, Cycles/s, ms/cycle in the context breakdown).
-- `prompt_tokens`, `cached_tokens` and `completion_tokens` back up the OpenAI `usage` block.
+- `prompt_tokens`, `cached_tokens` and `completion_tokens` back up the OpenAI `usage` block, feeding `Cache efficiency`
+  and cache-miss detection.
 
 ## Prefill progress
 No: the live line shows an estimate (`~`). During prefill the server sends a chunk with an empty `delta` every 15 s

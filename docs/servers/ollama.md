@@ -6,7 +6,8 @@ quantization, family, parameter size, context length, runner, digest), with `POS
 
 ## Telemetry read
 Ollama 0.40 answers chat completions with a llama.cpp-style `timings` object next to the OpenAI `usage`:
-- `usage.prompt_tokens_details.cached_tokens` for the cached share of the prompt (the cache column).
+- `usage.prompt_tokens_details.cached_tokens` for the cached share of the prompt (the cache column, `Cache efficiency`
+  and cache-miss detection).
 - `timings` (`prompt_n`, `prompt_ms`, `predicted_n`, `predicted_ms`, `*_per_second`) for the native TTFT, prefill and
   decode speeds. Its `prompt_per_second` can count the whole prompt rather than the new tokens; the runner corrects for
   that (`timings_prefill_tps` in `bench/telemetry.py`).
