@@ -112,6 +112,10 @@ All non-SKIP requests (`wall_s`, `ttft_*`, `e2e_*`, `client_tps`, `e2e_tps` excl
 | `reasoning_tok_p50` | float \| null | tokens | Median reasoning tokens (`0.0` if none, `null` if no requests) |
 | `reasoning_tok_p90` | float \| null | tokens | p90 reasoning tokens (`0.0` if none, `null` if no requests) |
 | `cut_by_thinking` | integer | requests | `FAIL` requests cut in thinking (`cut_in == "thinking"`) |
+| `compaction_facts_found` | integer \| null | facts | Sum of retained compaction facts across non-SKIP compactions (`null` if none) |
+| `compaction_facts_required` | integer \| null | facts | Sum of required compaction facts across non-SKIP compactions (`null` if none) |
+| `compaction_facts_pct` | float \| null | percent (0–100) | Compaction fact retention share (`found / required * 100`, `null` if none) |
+| `compaction_invented` | integer \| null | identifiers | Sum of invented identifiers across non-SKIP compactions (`null` if none) |
 | `client_tps` | float \| null | tok/s | Client decode rate (`out / generation_s`) |
 | `e2e_tps` | float \| null | tok/s | End-to-end client rate (`out / wall_s`) |
 | `drops` | integer | requests | Non-FAIL requests missing native decode speed |
@@ -209,6 +213,7 @@ One object per request in run order.
 | `accepted_tool` | boolean \| null | Whether first tool name matched `accepted_targets` |
 | `on_target` | boolean \| null | Whether first call matched an accepted target in `accepted_targets` |
 | `ref` | object \| null | Per-turn `--reference` comparison dict, else `null` |
+| `compaction` | object \| null | Compaction fact retention `{"required", "found", "missing", "invented"}`, else `null` |
 
 ## `runs[].comparison`
 
@@ -244,6 +249,7 @@ Relative entries have `{"pct", ...}`; speed rows add `ci_pct` (`[lo, hi]` in per
 | `reasoning_share_pct` | object | percentage points | Change in reasoning share (`pt`, omitted when absent) |
 | `reasoning_tok_p50` | object | percent | Relative change in median reasoning tokens (omitted when absent) |
 | `cut_by_thinking` | object | percent | Relative change in `cut_by_thinking` (omitted when no reasoning/cuts) |
+| `compaction_facts_pct` | object | percentage points | Change in `Compaction facts kept` (`pt`, omitted when absent) |
 | `client_tps` | object | percent | Relative change in client decode tok/s (with CI) |
 | `e2e_tps` | object | percent | Relative change in end-to-end client tok/s (with CI) |
 | `gap_p50_ms` | object | percent | Relative change in median chunk gap p50 |

@@ -10,7 +10,309 @@
       "Critical Context",
       "Next Steps"
     ],
-    "min_headings": 4
+    "min_headings": 4,
+    "facts": [
+      {
+        "kind": "cmd",
+        "value": "dotnet build",
+        "weight": 1
+      },
+      {
+        "kind": "cmd",
+        "value": "dotnet format",
+        "weight": 1
+      },
+      {
+        "kind": "cmd",
+        "value": "dotnet run",
+        "weight": 1
+      },
+      {
+        "kind": "cmd",
+        "value": "dotnet test",
+        "weight": 1
+      },
+      {
+        "kind": "cmd",
+        "value": "make f428-tier1",
+        "weight": 1
+      },
+      {
+        "kind": "cmd",
+        "value": "tools/f428-base-traces.sh",
+        "weight": 1
+      },
+      {
+        "kind": "cmd",
+        "value": "tools/f428-blocker-census.py",
+        "weight": 1
+      },
+      {
+        "kind": "cmd",
+        "value": "tools/f428.py",
+        "weight": 1
+      },
+      {
+        "kind": "commit",
+        "value": "66018df0b",
+        "weight": 1
+      },
+      {
+        "kind": "commit",
+        "value": "e8a3b6714",
+        "weight": 1
+      },
+      {
+        "kind": "count",
+        "value": "0/37",
+        "weight": 1
+      },
+      {
+        "kind": "count",
+        "value": "0/42",
+        "weight": 1
+      },
+      {
+        "kind": "count",
+        "value": "0/57",
+        "weight": 1
+      },
+      {
+        "kind": "count",
+        "value": "0/74",
+        "weight": 1
+      },
+      {
+        "kind": "count",
+        "value": "2 water-chestnut",
+        "weight": 1
+      },
+      {
+        "kind": "count",
+        "value": "25/25",
+        "weight": 1
+      },
+      {
+        "kind": "count",
+        "value": "4 site",
+        "weight": 1
+      },
+      {
+        "kind": "count",
+        "value": "44 pair",
+        "weight": 1
+      },
+      {
+        "kind": "count",
+        "value": "57 auto-wrong",
+        "weight": 1
+      },
+      {
+        "kind": "count",
+        "value": "74 auto-wrong",
+        "weight": 1
+      },
+      {
+        "kind": "count",
+        "value": "8 relation",
+        "weight": 1
+      },
+      {
+        "kind": "count",
+        "value": "linecorrectrate=88.8%",
+        "weight": 1
+      },
+      {
+        "kind": "id",
+        "value": "D-014",
+        "weight": 1
+      },
+      {
+        "kind": "id",
+        "value": "D-029",
+        "weight": 1
+      },
+      {
+        "kind": "id",
+        "value": "F-425",
+        "weight": 1
+      },
+      {
+        "kind": "id",
+        "value": "F-428",
+        "weight": 1
+      },
+      {
+        "kind": "id",
+        "value": "P12.13",
+        "weight": 1
+      },
+      {
+        "kind": "id",
+        "value": "P12.14",
+        "weight": 1
+      },
+      {
+        "kind": "id",
+        "value": "P12.16",
+        "weight": 1
+      },
+      {
+        "kind": "id",
+        "value": "P12.7",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "/tmp/f428-tier1.pass",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "/tmp/fmt-verify.log",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "autowrong-batch.tsv",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "autowrong-debug.tsv",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "autowrongcensuscli.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "autowrongcensusclitests.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "autowrongcensushostbuilderfactory.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "autowrongcensushostedservice.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "autowrongcensusoptions.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "autowrongcensususage.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "base-batch.jsonl",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "base-debug.jsonl",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "classificationresult.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "exact-overrides.json",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "fdcmatcher.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "letuscook.slnx",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "models/traceline.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "program.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "resources/defect-register.yaml",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "resources/features/f-428/briefs/p12.13.md",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "resources/features/f-428/reports/p12.13.md",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "resources/features/f-428/templates/report.md",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "services/autowrongcensusrunner.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "services/autowrongclassifiertests.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "services/exactoverridekeyindex.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "src/letuscook.fdc/letuscook.fdc.csproj",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "tools/letuscook.autowrongcensus.tests/letuscook.autowrongcensus.tests.csproj",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "tools/letuscook.autowrongcensus/services/autowrongclassifier.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "traceatom.cs",
+        "weight": 1
+      },
+      {
+        "kind": "path",
+        "value": "window-pairs.tsv",
+        "weight": 1
+      }
+    ]
   },
   "reports": [
     {

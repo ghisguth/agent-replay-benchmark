@@ -2,6 +2,7 @@
 
 import bisect
 import re
+import textwrap
 from datetime import datetime, timedelta
 
 from . import chat, glyphs
@@ -165,6 +166,38 @@ class Transcript:
         """Text still pending at the end of a model's run."""
         return ""
 
+    def _compaction_detail_lines(self, m):
+        """Wrapped dim lines showing retained/missing facts and invented identifiers for a compaction turn."""
+        if m.get("kind") != "compaction":
+            return []
+        comp = m.get("compaction")
+        if not isinstance(comp, dict):
+            return []
+        req, found = comp.get("required") or 0, comp.get("found") or 0
+        missing = comp.get("missing") or []
+        invented = comp.get("invented") or []
+        if not req and not invented:
+            return []
+        lines = []
+        w = max(20, self.width - 6)
+        reason = m.get("fail_reason") or ""
+        if req and "compaction:" not in reason:
+            lines.append(f"   {Clr.DIM}↳ compaction: {found}/{req} facts, {len(invented)} invented{Clr.RST}")
+        if missing:
+            text = "missing facts (%d): %s" % (len(missing), ", ".join(missing))
+            wrapped = textwrap.wrap(text, width=w, subsequent_indent="     ")
+            lines += [f"   {Clr.DIM}↳ {p}{Clr.RST}" if i == 0 else f"   {Clr.DIM}  {p}{Clr.RST}"
+                      for i, p in enumerate(wrapped)]
+        if invented and "invented (" not in reason:
+            shown = ", ".join(invented[:5])
+            if len(invented) > 5:
+                shown += " (+%d more)" % (len(invented) - 5)
+            text = "invented (%d): %s" % (len(invented), shown)
+            wrapped = textwrap.wrap(text, width=w, subsequent_indent="     ")
+            lines += [f"   {Clr.DIM}↳ {p}{Clr.RST}" if i == 0 else f"   {Clr.DIM}  {p}{Clr.RST}"
+                      for i, p in enumerate(wrapped)]
+        return lines
+
 
 class ChatTranscript(Transcript):
     """`chat`: omp's layout, one block per request."""
@@ -226,6 +259,7 @@ class ChatTranscript(Transcript):
         out.append(row)
         if reason:
             out.append(f"   {Clr.DIM}↳ {reason}{Clr.RST}")
+        out += self._compaction_detail_lines(m)
         return tidy(out)
 
 
@@ -346,4 +380,7 @@ class CompactTranscript(Transcript):
             out += self.flush()
             col = Clr.BYEL if v == "WARN" else Clr.BRED
             out += [f"  {Clr.DIM}{col}{glyphs.g(v, '⚠' if v == 'WARN' else '✗')} {m.get('id')} {v}{Clr.RST}{Clr.DIM}: {clip(reason, self.width - 30)}{Clr.RST}", ""]
+        details = self._compaction_detail_lines(m)
+        if details:
+            out += details + [""]
         return tidy(out)

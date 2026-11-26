@@ -64,11 +64,32 @@ def preview(m, limit=REASON_MAX):
     return "call " + ", ".join(names) if names else ""
 
 
+def _compaction_reason(m):
+    """Return ``'compaction: K/N facts, M invented'`` when ``m['compaction']`` has required facts or invented ids."""
+    comp = m.get("compaction")
+    if not isinstance(comp, dict):
+        return ""
+    req = comp.get("required") or 0
+    inv = comp.get("invented") or ()
+    if not req and not inv:
+        return ""
+    if req:
+        return "compaction: %d/%d facts, %d invented" % (comp.get("found") or 0, req, len(inv))
+    return "compaction: %d invented" % len(inv)
+
+
 def reason_cell(m, limit=REASON_MAX):
-    """WARN, FAIL and SKIP: the reason; PASS: the reason when it has one, else a one-line preview of the answer."""
+    """WARN, FAIL and SKIP: the reason; PASS: compaction summary stats or a one-line preview of the answer."""
     v, reason = m.get("eval_result"), m.get("fail_reason") or ""
+    comp_str = _compaction_reason(m)
     if v in ("WARN", "FAIL", "SKIP"):
-        return Cell(clip(reason, limit), "dim" if v == "SKIP" else "")
+        if comp_str and "compaction:" not in reason:
+            text = (comp_str + "; " + reason) if reason else comp_str
+        else:
+            text = reason
+        return Cell(clip(text, limit), "dim" if v == "SKIP" else "")
+    if comp_str:
+        return Cell(clip(comp_str, limit), "dim")
     text = preview(m, limit)
     if text.startswith("call "):
         return Cell(clip(text, limit), md="call " + code_names(text[5:]))

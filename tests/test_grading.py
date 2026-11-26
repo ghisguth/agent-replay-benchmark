@@ -624,6 +624,21 @@ class NoteCodes(unittest.TestCase):
 
     def test_every_grade_code_is_produced_and_matches_fail_reason(self):
         comp_case = make_case("main/c0", "compaction", (), content=BODY)
+        comp_facts_fx = {
+            "turns": [entry("main/c0", "compaction", (), content=BODY)],
+            "messages": [{"role": "user", "content": "See src/app.py for P12.13."}],
+            "checks": {"compaction": {
+                "headings": HEADINGS, "min_headings": 4,
+                "facts": [
+                    {"kind": "path", "value": "src/app.py", "weight": 1},
+                    {"kind": "id", "value": "P12.13", "weight": 1},
+                    {"kind": "id", "value": "F-428", "weight": 1},
+                    {"kind": "commit", "value": "abc1234", "weight": 1},
+                ],
+            }},
+        }
+        comp_facts_case = replay.make_case(comp_facts_fx, 1, comp_facts_fx["turns"][0])
+        comp_facts_case["entry"]["messages"] = [0]
         judge_e = entry("main/e0", "turn", [])
         judge_e["judge_final"] = True
         judge_case = replay.make_case(
@@ -657,6 +672,7 @@ class NoteCodes(unittest.TestCase):
             ("compaction_calls", comp_case, BODY, [bash()], {}),
             ("compaction_short", comp_case, "short", None, {}),
             ("compaction_headings", comp_case, summary(HEADINGS[:3]), None, {}),
+            ("compaction_facts_low", comp_facts_case, BODY, None, {}),
             ("judge_verdict", judge_case, "STATUS: ACCEPT\nID: 99\nDESCRIPTION: x", None, {}),
             # the WARN codes: fifteen
             ("intent_long", intent_case, "", [call("bash", {"command": "ls", "i": "x" * 201})], {}),
@@ -674,6 +690,7 @@ class NoteCodes(unittest.TestCase):
             ("compaction_heading", comp_case, summary(HEADINGS[:4] + HEADINGS[5:]), None, {}),
             ("compaction_preamble", comp_case, "Preamble:\n" + BODY, None, {}),
             ("compaction_long", comp_case, summary(HEADINGS * 4), None, {}),
+            ("compaction_facts", comp_facts_case, BODY + "\nUpdated src/app.py and P12.13.", None, {}),
             ("edit_no_match", ctx_case, "",
              [call("edit", {"path": "a.cs", "old_string": "missing", "new_string": "y"})], {}),
             ("edit_unseen_file", ctx_case, "",

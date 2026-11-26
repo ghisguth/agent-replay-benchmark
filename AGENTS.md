@@ -28,7 +28,7 @@ notes: layout, rules and the design decisions below. User documentation is `READ
   tables), `perf.py` (context, append breakdown, cache efficiency / miss tables), `export.py` (`--report-format json`
   document and `--export-cases` CSV writer), `leaderboard.py` (`--leaderboard` multi-run grouped rankings and
   `--by-band` tables);
-  `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `replay.py`, `grading.py`,
+  `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `replay.py`, `grading.py`, `compaction.py`,
   `context_checks.py`, `tools.py`, `judge.py`).
 - `tools/`: maintainer tools.
   - Results: `triage_states.py` (incremental triage of states/), `add_ref.py` (scrubs and adds a reference run, or a
@@ -145,7 +145,8 @@ gitignored `--names` file. The user decides what session content may be publishe
 ### Grading (`bench/cases/grading.py`, `fixtures/conv-3.checks.json`)
 - FAIL only for clearly broken answers: cut at the token cap (`metrics["cut_in"]` set to `"thinking"`, `"text"`, or
   `"a tool call"`, and `"thinking"` on empty responses with only reasoning), empty, invalid tool-call JSON, unknown
-  tool, tool call written as text, repeated calls or text, a broken compaction.
+  tool, tool call written as text, repeated calls or text, a broken compaction (including fact retention below
+  `COMPACTION_FACT_FAIL_RATIO = 0.30`).
 - Each replay result carries `recorded_output_tokens` (backfilled on load from the fixture in `state.regrade` for older
   states). `compare.stats` summarizes `output_vs_recorded` (requiring at least 5 requests with both counts),
   `reasoning_share_pct` / `reasoning_tok_p50` / `reasoning_tok_p90` (reported `reasoning_tokens`, falling back to
@@ -160,16 +161,22 @@ gitignored `--names` file. The user decides what session content may be publishe
   `CodeSpec(verdict, compares_with_recording, description, label)` per code; the `label` is the human kind name the
   "Anomalies by kind" table shows, which `README.md` documents (a test checks its table against `CODES`):
   - FAIL: `error`, `length`, `empty`, `bad_json`, `unknown_tool`, `markup_text`, `repeat_calls`, `repeat_text`,
-    `compaction_calls`, `compaction_short`, `compaction_headings`, `judge_verdict`.
+    `compaction_calls`, `compaction_short`, `compaction_headings`, `compaction_facts_low`, `judge_verdict`.
   - WARN: `intent_long`, `markup_args`, `path_dir`, `path_glob`, `write_syntax`, `schema`, `call_twice`,
     `reported_early`*, `stopped`*, `text_for_call`*, `report_parts`, `off_pattern`*, `compaction_heading`,
-    `compaction_preamble`, `compaction_long`, `edit_no_match`, `edit_unseen_file`,
+    `compaction_preamble`, `compaction_long`, `compaction_facts`, `edit_no_match`, `edit_unseen_file`,
     `path_unknown` (count only, no note), `edit_noop`, `ref_diff` (`--reference`).
   - FAIL/WARN: `validator` (smoke/sanity).
   - Codes marked `*` have `compares_with_recording=True`; `reference._kept_notes` filters by this flag while
     `build_checks.broken()` keeps only `off_pattern` WARNs usable (`code != "off_pattern"`). Legacy state files
     without `notes` fall back via `grading.notes_from_reason()`; it derives `items` from the joined text, so a problem
     the text folded into "(+N more)" cannot be read back (shipped replay states re-grade on load and get real `items`).
+- Compaction fact retention (`bench/cases/compaction.py`): `tools/build_checks.py` populates `compaction.facts` in
+  `fixtures/conv-3.checks.json` with conservative identifiers (`path`, `id`, `commit`, `cmd`, `branch`, `count`)
+  present in the recorded compaction summary and either a reference summary or the next 20 epoch-1 follow-up tool
+  calls. `grade()` scores retention (`COMPACTION_FACT_WARN_RATIO = 0.70`, `COMPACTION_FACT_FAIL_RATIO = 0.30`) and
+  invented `path`/`id` identifiers against a lazily-cached prompt haystack (`fixture["_compaction_haystack"]`),
+  storing `metrics["compaction"] = {"required", "found", "missing", "invented"}`.
 - The first action category (`look`, `wait`, `change`, `delegate`, `plan`, `<text>`) is accepted at a turn when the
   recording took it or at least two distinct reference models did. Several quants or runs of one model count once.
 - Target-level agreement in default grading (`accepted_targets` in the sidecar, built from the recording plus any

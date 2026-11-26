@@ -164,7 +164,8 @@ Custom selection options apply to replay suites (`coding` and `judge`); `smoke` 
   - Tool arguments that fail JSON parsing.
   - Leaked markup written as raw text (e.g., `<tool_call>`, `<|im_start|>`) instead of native tool calls.
   - Infinite loops or runaway repetition (identical call repeated 3+ times, or repetitive text).
-  - Broken compaction (compaction call emitting tool calls, or missing mandatory summary sections).
+  - Broken compaction (compaction call emitting tool calls, missing mandatory summary sections, or retaining under 30%
+    of required facts).
 - **`SKIP`**: Request prompt plus the 4096-token output reserve exceeded the model's configured context window.
 
 ### Anomaly kinds
@@ -189,6 +190,7 @@ names:
 | `compaction_calls` | calls in a compaction |
 | `compaction_short` | compaction too short |
 | `compaction_headings` | compaction headings missing |
+| `compaction_facts_low` | compaction facts very low |
 | `judge_verdict` | judge verdict wrong |
 | `intent_long` | intent argument too long |
 | `markup_args` | markup in arguments |
@@ -205,6 +207,7 @@ names:
 | `compaction_heading` | compaction heading missing |
 | `compaction_preamble` | compaction preamble |
 | `compaction_long` | compaction 3x too long |
+| `compaction_facts` | compaction facts or invented |
 | `edit_no_match` | edit misses seen text |
 | `edit_unseen_file` | edit on an unseen file |
 | `path_unknown` | path not seen in history |
@@ -281,6 +284,12 @@ names:
   `reasoning_tokens` is unreported, and a change between an estimate and a server figure (shown dim, never as better or
   worse).
 
+### Limits
+
+Compaction fact retention (`Compaction facts kept`) is an identifier-overlap floor check, not a test of understanding:
+a summary can list every path and ticket id and still misstate the plan. It catches truncated, generic, or hallucinated
+summaries.
+
 ### Output tables
 
 1. **Case Table**:
@@ -301,8 +310,9 @@ names:
      at 100% per request), `Output vs recorded` (`Σ output ÷ Σ recorded_output_tokens` across requests where both exist,
      shown from 5+ requests; a relative yardstick between runs rather than a target, since the recording was made by one
      model at temperature 0.6 with thinking on), `Reasoning share of output` (`Σ reasoning ÷ Σ output`, or estimated
-     from `reasoning_chars / 3.5` marked `~`), `Reasoning tokens per request p50 / p90`, and `Answers cut by thinking`
-     (omitted when no reasoning is present), end-to-end client tok/s, stream smoothness
+     from `reasoning_chars / 3.5` marked `~`), `Reasoning tokens per request p50 / p90`, `Answers cut by thinking`
+     (omitted when no reasoning is present), `Compaction facts kept` (`K/N (pct%)`, shown when a run includes a
+     compaction), end-to-end client tok/s, stream smoothness
      (`Chunk gap p50 / p99 (median over requests)`, `Longest gap`, `Requests with a gap over 1 s`, plus an
      informational note under Metrics listing requests whose longest gap exceeds `max(5 s, 50 × p50 gap)`), server
      native decode and prefill speeds, plus `Edits that match seen text %` and `Paths known %` (`k/n`) with a footnote

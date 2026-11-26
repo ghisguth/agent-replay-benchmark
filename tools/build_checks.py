@@ -16,7 +16,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from bench import state  # noqa: E402
-from bench.cases import grading, replay  # noqa: E402
+from bench.cases import compaction, grading, replay  # noqa: E402 needs sys.path set above
 
 MIN_RUNS = 2   # distinct reference models that must have taken a step at a turn for it to be accepted there
 DEFAULT_FIXTURE = os.path.join(ROOT, "fixtures", "conv-3.json.gz")
@@ -49,6 +49,103 @@ def broken(m):
     if m.get("eval_result") != "WARN":
         return False
     return any(n.get("code") != "off_pattern" for n in grading.result_notes(m))
+
+
+# Key conv-3 counts formatted as ``key=val`` in the recorded summary (e.g. ``lineCorrectRate=88.8%``,
+# ``autoWrong=57``, ``emitted=44``) so generic ``N noun`` extraction does not pick them up; graded generically.
+_CONV3_COUNT_FACTS = (
+    ("count", "44 pair"),
+    ("count", "57 auto-wrong"),
+    ("count", "74 auto-wrong"),
+    ("count", "linecorrectrate=88.8%"),
+)
+
+
+def _followup_blob(turns, comp_idx, followup_limit):
+    """The arguments of the first `followup_limit` recorded tool calls of the stream's next epoch, joined."""
+    comp = turns[comp_idx]
+    comp_epoch = (comp.get("epoch") or 0) + 1
+    followup_args = []
+    for e in turns[comp_idx + 1:]:
+        if e.get("stream") == comp.get("stream") and (e.get("epoch") or 0) == comp_epoch:
+            for tc in (e.get("recorded_answer") or {}).get("tool_calls") or ():
+                followup_args.append((tc.get("function") or {}).get("arguments") or "")
+                if len(followup_args) >= followup_limit:
+                    break
+        if len(followup_args) >= followup_limit:
+            break
+    return "\n".join(followup_args)
+
+
+def _reference_summaries(ref_blocks_list, comp_cid):
+    """The usable compaction summaries the reference runs gave at case `comp_cid`."""
+    out = []
+    for blocks in ref_blocks_list:
+        for b in blocks:
+            m = (b.get("results") or {}).get(comp_cid)
+            if m and not m.get("error") and m.get("eval_result") != "SKIP" and m.get("content"):
+                out.append(m["content"])
+    return out
+
+
+def build_compaction_facts(fixture, ref_blocks_list, followup_limit=20):
+    """Build deterministic ``compaction.facts`` entries from recorded summary, reference runs, and follow-up calls.
+
+    Identifier facts (``path``, ``id``, ``commit``, ``cmd``, ``branch``) are required when in the recorded summary and
+    in at least one reference summary or the next ``followup_limit`` epoch-1 tool calls. Generic ``count`` facts
+    require all reference summaries (or follow-up calls) to extract them to avoid prose coincidences.
+    """
+    turns = fixture.get("turns") or []
+    comp_indices = [i for i, e in enumerate(turns) if e.get("kind") == "compaction"]
+    if not comp_indices:
+        return []
+
+    comp_idx = comp_indices[0]
+    comp = turns[comp_idx]
+    comp_cid = replay.case_id(comp_idx + 1, comp)
+    cwd = grading.entry_cwd(fixture, comp)
+    rec_text = (comp.get("recorded_answer") or {}).get("content") or ""
+    if not rec_text:
+        return []
+
+    followup_blob = _followup_blob(turns, comp_idx, followup_limit)
+    rec_facts = compaction.extract_facts(rec_text, cwd=cwd)
+    rec_paths = {v for k, v in rec_facts if k == "path"}
+    rec_lower = rec_text.lower()
+    foll_facts = compaction.extract_facts(followup_blob, cwd=cwd)
+    foll_paths = {v for k, v in foll_facts if k == "path"}
+    foll_lower = followup_blob.lower()
+
+    ref_extracted = []
+    for txt in _reference_summaries(ref_blocks_list, comp_cid):
+        rf = compaction.extract_facts(txt, cwd=cwd)
+        ref_extracted.append((rf, {v for k, v in rf if k == "path"}, txt.lower()))
+
+    required = set()
+    for kind, val in rec_facts:
+        in_foll = compaction.fact_present(kind, val, foll_facts, foll_paths, foll_lower, allow_stem=False)
+        if kind == "count":
+            in_ref = bool(ref_extracted) and all((kind, val) in rf for rf, _, _ in ref_extracted)
+        else:
+            in_ref = any(
+                compaction.fact_present(kind, val, rf, rp, rl, allow_stem=False)
+                for rf, rp, rl in ref_extracted
+            )
+        if in_foll or in_ref:
+            required.add((kind, val))
+
+    for kind, val in _CONV3_COUNT_FACTS:
+        if not compaction.fact_present(kind, val, rec_facts, rec_paths, rec_lower, allow_stem=False):
+            continue
+        in_foll = compaction.fact_present(kind, val, foll_facts, foll_paths, foll_lower, allow_stem=False)
+        in_ref = any(
+            compaction.fact_present(kind, val, rf, rp, rl, allow_stem=False)
+            for rf, rp, rl in ref_extracted
+        )
+        if in_foll or in_ref:
+            required.add((kind, val))
+
+    return [{"kind": k, "value": v, "weight": 1} for k, v in sorted(required)]
 
 
 def read_header(path):
@@ -188,9 +285,12 @@ def main(argv=None):
     fixture_sha = state.file_sha256(args.fixture)
 
     ref_shas = []
+    ref_blocks = []
     for p in paths:
         try:
-            ref_shas.append((p, read_header(p)[1]))
+            _, rsha, blocks = read_header(p)
+            ref_shas.append((p, rsha))
+            ref_blocks.append(blocks)
         except Exception as e:
             ap.error("cannot read %s: %s" % (p, e))
 
@@ -204,6 +304,7 @@ def main(argv=None):
                  % (str(first_sha)[:8], os.path.basename(args.fixture), str(fixture_sha)[:8]))
 
     accepted, accepted_targets, refs = _build_all(fixture, paths, args.min_runs)
+    comp_facts = build_compaction_facts(fixture, ref_blocks)
 
     try:
         with open(out_path, encoding="utf-8") as f:
@@ -216,6 +317,10 @@ def main(argv=None):
     checks["accepted_targets"] = accepted_targets
     checks["accepted_refs"] = refs
     checks["accepted_ref_files"] = sorted({os.path.basename(p) for p in paths})
+    if comp_facts:
+        comp_cfg = dict(checks.get("compaction") or {})
+        comp_cfg["facts"] = comp_facts
+        checks["compaction"] = comp_cfg
 
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(_format_checks_json(checks))

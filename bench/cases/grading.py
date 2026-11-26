@@ -10,14 +10,16 @@ import re
 import shlex
 import zlib
 
-from ..utils import CHARS_PER_TOKEN, message_text
-from . import context_checks
+from ..utils import CHARS_PER_TOKEN, message_text, normalize_path, normalize_target_path
+from . import compaction, context_checks
 from .judge import judge_verdict_check
 from .tools import HEREDOC, QUOTED, REDIRECT, SEGMENTS, unquote
 
 # Compaction summaries: at least this many tokens (chars / CHARS_PER_TOKEN) and at most this multiple of the recorded one.
 COMPACTION_MIN_TOKENS = 300
 COMPACTION_MAX_RATIO = 3.0
+COMPACTION_FACT_WARN_RATIO = 0.70
+COMPACTION_FACT_FAIL_RATIO = 0.30
 # Degenerate repetition in the answer text (checked on content; thinking is stored as counts only).
 REPEAT_CALL_FAIL = 3
 REPEAT_MIN_CHARS = 2000      # shorter texts are not checked with zlib
@@ -51,6 +53,8 @@ CODES = {
                                     "compaction too short"),
     "compaction_headings": CodeSpec("FAIL", False, "Compaction summary missing too many required headings",
                                     "compaction headings missing"),
+    "compaction_facts_low": CodeSpec("FAIL", False, "Compaction summary retains too few required facts",
+                                     "compaction facts very low"),
     "judge_verdict":       CodeSpec("FAIL", False, "Judge final verdict does not match the expectation",
                                     "judge verdict wrong"),
     # WARN
@@ -83,6 +87,8 @@ CODES = {
                                     "compaction preamble"),
     "compaction_long":     CodeSpec("WARN", False, "Compaction summary exceeds 3x the recorded length",
                                     "compaction 3x too long"),
+    "compaction_facts":    CodeSpec("WARN", False, "Compaction summary misses required facts or invents identifiers",
+                                    "compaction facts or invented"),
     # Reference-free context checks
     "edit_no_match":       CodeSpec("WARN", False, "Edit old_string does not appear in any seen text of the file",
                                     "edit misses seen text"),
@@ -143,6 +149,7 @@ _FAIL_PREFIXES = (
     (re.compile(r"^(?:text is mostly repeated|text repeats one line)"), "repeat_text"),
     (re.compile(r"^compaction summary too short"), "compaction_short"),
     (re.compile(r"^compaction lacks \d+ of \d+ headings:"), "compaction_headings"),
+    (re.compile(r"^compaction: \d+/\d+ facts "), "compaction_facts_low"),
     (re.compile(r"^(?:final turn: no STATUS verdict$|got |description .* lacks )"), "judge_verdict"),
     (re.compile(r"^(?:Failed:|Failed on Strip:|Invalid JSON|Validator crash:|Logic Failed$)"), "validator"),
 )
@@ -163,6 +170,7 @@ _WARN_PREFIXES = (
     (re.compile(r"^compaction lacks heading "), "compaction_heading"),
     (re.compile(r"^text before '## "), "compaction_preamble"),
     (re.compile(r"^summary \d+(?:\.\d+)?x the recorded length$"), "compaction_long"),
+    (re.compile(r"^compaction: (?:\d+/\d+ facts|\d+ invented)"), "compaction_facts"),
     (re.compile(r"^edit old_string not found in seen text: "), "edit_no_match"),
     (re.compile(r"^edit target not read or written in history: "), "edit_unseen_file"),
     (re.compile(r"^path not seen in history: "), "path_unknown"),
@@ -330,8 +338,25 @@ def _heading_present(content, name):
                      re.M | re.I) is not None
 
 
-def _grade_compaction(case, content, checks):
-    """(verdict, notes) problems of a compaction summary, or None when it is fine."""
+def _invented_summary(inv):
+    """Format up to 5 invented identifiers for compaction note text."""
+    if not inv:
+        return ""
+    shown = ", ".join(inv[:5])
+    if len(inv) > 5:
+        shown += " (+%d more)" % (len(inv) - 5)
+    return " (%s)" % shown
+
+
+def _grade_compaction(case, content, checks, metrics=None):
+    """(verdict, notes) problems of a compaction summary, or None when it is fine. Stores ``metrics["compaction"]``."""
+    fixture = case.get("fixture")
+    entry = case["entry"]
+    score = compaction.score_compaction(
+        case, content, checks, cwd=entry_cwd(fixture, entry), entry_key=entry_key(entry),
+    )
+    if metrics is not None:
+        metrics["compaction"] = score
     est = len(content) / CHARS_PER_TOKEN
     if est < COMPACTION_MIN_TOKENS:
         return "FAIL", [make_note("compaction_short", "compaction summary too short (~%d tokens)" % est)]
@@ -351,7 +376,27 @@ def _grade_compaction(case, content, checks):
     rec = len((case["entry"].get("recorded_answer") or {}).get("content") or "")
     if rec and len(content) > COMPACTION_MAX_RATIO * rec:
         notes.append(make_note("compaction_long", "summary %.1fx the recorded length" % (len(content) / rec)))
-    return ("WARN", notes) if notes else None
+    req, found, inv = score["required"], score["found"], score["invented"]
+    inv_text = _invented_summary(inv)
+    if req > 0:
+        ratio = found / req
+        if ratio < COMPACTION_FACT_FAIL_RATIO:
+            notes.append(make_note(
+                "compaction_facts_low",
+                "compaction: %d/%d facts (<%d%%), %d invented%s" % (
+                    found, req, round(100 * COMPACTION_FACT_FAIL_RATIO), len(inv), inv_text),
+            ))
+        elif ratio < COMPACTION_FACT_WARN_RATIO or inv:
+            notes.append(make_note(
+                "compaction_facts",
+                "compaction: %d/%d facts, %d invented%s" % (found, req, len(inv), inv_text),
+            ))
+    elif inv:
+        notes.append(make_note("compaction_facts", "compaction: %d invented%s" % (len(inv), inv_text)))
+    if not notes:
+        return None
+    verdict = "FAIL" if any(CODES[n["code"]].verdict == "FAIL" for n in notes) else "WARN"
+    return verdict, notes
 
 
 def _report_spec(case, checks):
@@ -487,31 +532,6 @@ def _strip_intent(tool_schema, args, checks):
 _GLOB_RE = re.compile(r"[*?\[]")
 _LEAK_RE = re.compile(r"<parameter=|<function=|</parameter|</function|</?tool_call>")
 _XML_EXT = (".xml", ".csproj", ".slnx", ".props", ".targets")
-
-
-def normalize_path(path):
-    """Normalize a file path for comparison: strip :N-M line-range suffix and whitespace."""
-    if not path or not isinstance(path, str):
-        return ""
-    return re.sub(r":\d+(?:-\d+)?$", "", path.strip())
-
-
-def normalize_target_path(path, cwd=""):
-    """Normalize a target path: strip line ranges, leading cwd, leading './', and trailing '/'."""
-    p = normalize_path(path)
-    if not p:
-        return ""
-    if cwd:
-        c = cwd.rstrip("/")
-        if p == c:
-            return "."
-        if p.startswith(c + "/"):
-            p = p[len(c) + 1:]
-    while p.startswith("./"):
-        p = p[2:]
-    if p != "/":
-        p = p.rstrip("/")
-    return p or "."
 
 
 _TARGET_FILE_TOOLS = ("read", "write", "edit")
@@ -780,6 +800,7 @@ def grade(case, metrics):
     recorded = case["recorded_tools"]
     metrics.pop("context", None)
     metrics.pop("cut_in", None)
+    metrics.pop("compaction", None)
     metrics["tool_names"] = names
     metrics["matches_recorded"] = sorted(names) == sorted(recorded)
     content = _content(metrics)
@@ -827,7 +848,7 @@ def grade(case, metrics):
     if case["kind"] == "compaction":
         if calls:
             return finish("FAIL", [make_note("compaction_calls", "tool calls in a compaction: %s" % ",".join(names))])
-        comp = _grade_compaction(case, content, checks)
+        comp = _grade_compaction(case, content, checks, metrics)
         return finish(*comp) if comp else finish("PASS", [], "")
     expect = (case["fixture"].get("judge") or {}).get("expect")
     if entry.get("judge_final") and expect and not calls:

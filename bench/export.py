@@ -54,6 +54,7 @@ def case_record(r):
     names = r.get("tool_names")
     ref_d = r.get("ref")
     gaps = r.get("gaps")
+    comp = r.get("compaction")
     return {
         "id": r.get("id"),
         "stream": r.get("stream"),
@@ -79,6 +80,7 @@ def case_record(r):
         "accepted_tool": r.get("accepted_tool"),
         "on_target": r.get("on_target"),
         "ref": dict(ref_d) if isinstance(ref_d, dict) else None,
+        "compaction": dict(comp) if isinstance(comp, dict) else None,
     }
 
 

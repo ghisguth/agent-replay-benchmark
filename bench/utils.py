@@ -101,3 +101,28 @@ def message_text(msg):
     if isinstance(c, list):
         return "\n".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
     return ""
+
+
+def normalize_path(path):
+    """Normalize a file path for comparison: strip :N-M line-range suffix and whitespace."""
+    if not path or not isinstance(path, str):
+        return ""
+    return re.sub(r":\d+(?:-\d+)?$", "", path.strip())
+
+
+def normalize_target_path(path, cwd=""):
+    """Normalize a target path: strip line ranges, leading cwd, leading './', and trailing '/'."""
+    p = normalize_path(path)
+    if not p:
+        return ""
+    if cwd:
+        c = cwd.rstrip("/")
+        if p == c:
+            return "."
+        if p.startswith(c + "/"):
+            p = p[len(c) + 1:]
+    while p.startswith("./"):
+        p = p[2:]
+    if p != "/":
+        p = p.rstrip("/")
+    return p or "."

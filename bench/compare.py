@@ -172,6 +172,23 @@ def stats(results):
     s["cut_by_thinking"] = sum(
         1 for r in ran if r.get("eval_result") == "FAIL" and r.get("cut_in") == "thinking"
     )
+    comp_reqs = [
+        r["compaction"] for r in ran
+        if r.get("kind") == "compaction" and isinstance(r.get("compaction"), dict)
+        and (r["compaction"].get("required") or 0) > 0
+    ]
+    if comp_reqs:
+        cf_found = sum(c.get("found") or 0 for c in comp_reqs)
+        cf_req = sum(c.get("required") or 0 for c in comp_reqs)
+        s["compaction_facts_found"] = cf_found
+        s["compaction_facts_required"] = cf_req
+        s["compaction_facts_pct"] = (100.0 * cf_found / cf_req) if cf_req else None
+        s["compaction_invented"] = sum(len(c.get("invented") or ()) for c in comp_reqs)
+    else:
+        s["compaction_facts_found"] = None
+        s["compaction_facts_required"] = None
+        s["compaction_facts_pct"] = None
+        s["compaction_invented"] = None
     s["long_answers_note"] = _long_answers_note(ran)
     return s
 
@@ -245,6 +262,12 @@ _REASONING_EST_KEYS = frozenset({"reasoning_share_pct", "reasoning_tok_p50", "re
 
 
 def client_cell(s, key, f):
+    if key == "compaction_facts_pct":
+        req = s.get("compaction_facts_required")
+        if not req:
+            return F.DASH
+        found = s.get("compaction_facts_found") or 0
+        return "%d/%d (%s)" % (found, req, F.pct(s.get("compaction_facts_pct")))
     est = bool(s.get("reasoning_share_est"))
 
     def one(k):
@@ -295,6 +318,7 @@ CLIENT_ROWS = [
     ("Reasoning share of output", "reasoning_share_pct", lambda v: F.pct(v, ".1f"), "pt"),
     ("Reasoning tokens per request p50 / p90", ("reasoning_tok_p50", "reasoning_tok_p90"), F.num, "pct"),
     ("Answers cut by thinking", "cut_by_thinking", F.num, "pct-"),
+    ("Compaction facts kept", "compaction_facts_pct", lambda v: F.pct(v, ".0f"), "pt"),
     ("Decode tok/s (client)", "client_tps", lambda v: fmt(v, ".1f"), "pct+"),
     ("End-to-end tok/s", "e2e_tps", lambda v: fmt(v, ".1f"), "pct+"),
     ("Chunk gap p50 / p99 (median over requests)", ("gap_p50_ms", "gap_p99_ms"), F.ms, "pct-"),
@@ -336,6 +360,8 @@ def _client_rows(*runs):
         if lbl == "Answers cut by thinking" and not (
             has_reasoning or any(r and (r.get("cut_by_thinking") or 0) > 0 for r in runs)
         ):
+            continue
+        if lbl == "Compaction facts kept" and not any(r and r.get("compaction_facts_required") for r in runs):
             continue
         rows.append(row)
     return rows
