@@ -12,6 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 import add_ref  # noqa: E402
+import build_checks  # noqa: E402 needs sys.path set above
 import isolation  # noqa: E402,F401
 import triage_states  # noqa: E402
 from test_replay import synthetic_fixture, write_fixture  # noqa: E402
@@ -19,6 +20,7 @@ from test_state import SplashLike, behaviour, lines, run_main  # noqa: E402
 
 import replay_bench  # noqa: E402
 from bench import backend  # noqa: E402
+from bench.cases import replay  # noqa: E402 needs sys.path set above
 from bench.resume import RESUME_PRESENTATION, resolve_state  # noqa: E402
 from bench.utils import UserError  # noqa: E402
 
@@ -197,6 +199,75 @@ class TriageRefs(unittest.TestCase):
                 triage_states.main(["--states-dir", states, "--refs-dir", os.path.join(tmp, "refs"), "--samples-dir", samples])
             self.assertIn("sample  s-a.jsonl", out.getvalue())
             self.assertNotIn("smoke", out.getvalue())
+
+
+class ShippedSidecarTargetsTests(unittest.TestCase):
+    def test_shipped_sidecar_has_accepted_targets_and_rebuilds_byte_identically(self):
+        root = os.path.abspath(os.path.join(HERE, ".."))
+        fx_path = os.path.join(root, "fixtures", "conv-3.json.gz")
+        checks_path = os.path.join(root, "fixtures", "conv-3.checks.json")
+        refs_dir = os.path.join(root, "fixtures", "refs")
+        expected_ref_files = sorted(f for f in os.listdir(refs_dir) if f.endswith(".jsonl"))
+
+        checks = replay.load_checks(fx_path)
+        self.assertIn("accepted_targets", checks)
+        self.assertGreater(len(checks["accepted_targets"]), 400)
+        self.assertEqual(checks.get("accepted_ref_files"), expected_ref_files)
+        sample_entry = checks["accepted_targets"]["main/0/turn/0"]
+        self.assertIn("tools", sample_entry)
+        self.assertIn("bash", sample_entry["tools"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rebuilt = os.path.join(tmp, "conv-3.checks.json")
+            with open(checks_path, "rb") as src, open(rebuilt, "wb") as dst:
+                orig_bytes = src.read()
+                dst.write(orig_bytes)
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = build_checks.main([
+                    "--fixture", fx_path,
+                    "--checks", rebuilt,
+                    *[os.path.join(refs_dir, f) for f in expected_ref_files],
+                ])
+            self.assertEqual(rc, 0)
+            with open(rebuilt, "rb") as f:
+                self.assertEqual(f.read(), orig_bytes)
+
+    def test_add_ref_rebuilds_accepted_targets_and_ref_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fx = write_fixture(synthetic_fixture(), tmp)
+            fx_data = replay.load_fixture(fx)
+            from bench import state
+            fx_sha = state.file_sha256(fx)
+            refs = os.path.join(tmp, "refs")
+            hosts = os.path.join(tmp, "hosts.json")
+            checks = os.path.join(tmp, "fx.checks.json")
+            cids = [replay.case_id(i, e) for i, e in enumerate(fx_data["turns"], 1)]
+
+            def make_ref(name, model):
+                p = os.path.join(tmp, name)
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(json.dumps({
+                        "type": "run", "schema": 1, "suite": "coding", "model": model,
+                        "fixture": {"file": os.path.basename(fx), "sha256": fx_sha},
+                    }) + "\n")
+                    f.write(json.dumps({
+                        "type": "result", "id": cids[0], "content": "", "eval_result": "PASS",
+                        "tool_calls": [{"id": "c1", "type": "function",
+                                        "function": {"name": "read", "arguments": '{"path": "a.py"}'}}],
+                    }) + "\n")
+                return p
+
+            r1 = make_ref("r1.jsonl", "model-a")
+            r2 = make_ref("r2.jsonl", "model-b")
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc = add_ref.main(["--hosts", hosts, "--refs-dir", refs, "--fixture", fx,
+                                   "--checks", checks, r1, r2])
+            self.assertEqual(rc, 0)
+            with open(checks, encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertEqual(data["accepted_ref_files"], ["r1.jsonl", "r2.jsonl"])
+            self.assertIn("main/0/turn/0", data["accepted_targets"])
+            self.assertIn("a.py", data["accepted_targets"]["main/0/turn/0"]["file"])
 
 
 if __name__ == "__main__":

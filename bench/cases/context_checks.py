@@ -31,7 +31,7 @@ _URI_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 # and :raw / :N-M:raw (refs R080, R211).
 _SELECTOR_RE = re.compile(r"(?::\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)?(?::raw)?$")
 # Working directory in omp's <system-reminder> (turns 208, 331).
-_CWD_RE = re.compile(r"current working directory:\s*'([^']+)'")
+CWD_RE = re.compile(r"current working directory:\s*'([^']+)'")
 
 # read result markers (turns 10, 210).
 _READ_SKILL_HDR_RE = re.compile(r"^\[Skill file: [^\]]+\]\n?")
@@ -367,7 +367,7 @@ def _parse_message_facts(msg):
     """Pre-extract all context-index facts from a pool message once (shared across runs on the same fixture)."""
     role = msg.get("role")
     txt = message_text(msg)
-    cwd_m = _CWD_RE.search(txt) if txt else None
+    cwd_m = CWD_RE.search(txt) if txt else None
     cwd_found = cwd_m.group(1).rstrip("/") if cwd_m else ""
     has_content = bool(txt.strip() or (msg.get("tool_calls") or []))
     facts = {"role": role, "cwd": cwd_found, "has_content": has_content}

@@ -69,6 +69,8 @@ def load_fixture(path):
                     _warned_fixture_sha.add(cpath)
                     print(f"warning: {os.path.basename(cpath)}: fixture sha256 mismatch ({expected_sha[:8]} vs {actual_sha[:8]}); ignoring accepted steps", file=sys.stderr)
                 checks.pop("accepted", None)
+                checks.pop("accepted_targets", None)
+                checks.pop("accepted_ref_files", None)
         fixture["checks"] = checks
     return fixture
 

@@ -172,7 +172,14 @@ gitignored `--names` file. The user decides what session content may be publishe
     the text folded into "(+N more)" cannot be read back (shipped replay states re-grade on load and get real `items`).
 - The first action category (`look`, `wait`, `change`, `delegate`, `plan`, `<text>`) is accepted at a turn when the
   recording took it or at least two distinct reference models did. Several quants or runs of one model count once.
-  Argument-level agreement is not built.
+- Target-level agreement in default grading (`accepted_targets` in the sidecar, built from the recording plus any
+  usable reference answer, `min = 1` run) computes informational `metrics["accepted_tool"]` (first call's tool name in
+  `tools`) and `metrics["on_target"]` (first call's target via `grading.target()` matches an accepted target of the same
+  kind: equal normalized path via `grading.normalize_target_path()` for `file`, equal or subset/superset program set for
+  `programs`, equal or parent/child path for `path`; `None` for text answers or tools without targets, never raises
+  `WARN`). For leave-one-out honesty, `state.regrade` checks `accepted_ref_files` (falling back to `accepted_refs`) and
+  clears `on_target` and `accepted_tool` to `None` when loading a reference run in the sidecar, showing a `Note` in
+  `compare.run_blocks`.
 - `--reference STATE` (`bench/reference.py`) replaces the recording and the accepted steps with one run as the
   yardstick, `--match step|targets|calls|exact` says what is the same answer (first step category; same tools in
   order on the same targets: file without line range, set of bash programs, path; same calls in order, `i` ignored,

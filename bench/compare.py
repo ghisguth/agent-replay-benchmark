@@ -23,7 +23,7 @@ from .state import decoded_model, model_label, with_note
 
 def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=None, path=None, note=None, server=None,
           preset=None, model_info=None, recorded_context=None, noise_floor=None, repeat=None,
-          cache_warm_start=False):
+          cache_warm_start=False, accepted_ref_omitted=False):
     """One comparison row from a target's raw results dict ({case id: metrics}) or list of results; `note` is the run note,
     `server` the server's label (`Splash 1.6.0-m1`). The label is the model and its note; run_labels() makes labels of runs
     of one model differ by what differs."""
@@ -38,7 +38,8 @@ def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=N
             "results": res_dict,
             "suite": suite, "fixture_sha256": fixture_sha256, "path": path,
             "recorded_context": recorded_context, "noise_floor": noise_floor,
-            "repeat": repeat, "repeat_label": rep_lbl, "cache_warm_start": bool(cache_warm_start)}
+            "repeat": repeat, "repeat_label": rep_lbl, "cache_warm_start": bool(cache_warm_start),
+            "accepted_ref_omitted": bool(accepted_ref_omitted)}
 
 
 def run_labels(entries):
@@ -79,7 +80,8 @@ def entries_from_run(ordered_targets, raw_results):
     """The entries of the models of one run, labelled so that runs of one model differ by what differs (run_labels)."""
     return run_labels([_entry_of_header(t["backend"], t["name"], raw_results.get(t["key"], {}), t.get("header"),
                                         recorded_context=t.get("recorded_context"),
-                                        noise_floor=t.get("noise_floor"))
+                                        noise_floor=t.get("noise_floor"),
+                                        accepted_ref_omitted=bool(t.get("accepted_ref_omitted")))
                        for t in ordered_targets])
 
 
@@ -523,7 +525,10 @@ _SHARE_SPECS = (
     ("Not FAIL %", "not_fail_pct", _pred_not_fail, False),
     ("Same tools as recorded %", "same_tools_pct", R.pred_same_tools, True),
     ("In line %", "in_line_pct", R.pred_in_line, True),
+    ("Accepted tool %", "accepted_tool_pct", R.pred_accepted_tool, True),
+    ("On target %", "on_target_pct", R.pred_on_target, True),
 )
+_OPTIONAL_SHARES = frozenset({"accepted_tool_pct", "on_target_pct"})
 
 
 def _share_delta(this_results, base_results, pred):
@@ -555,8 +560,10 @@ def share_rows(this_results, base_results):
         c = R.verdict_counts(rs)
         return "%d/%d/%d" % (c["PASS"], c["WARN"], c["FAIL"])
     rows = [("P/W/F", pwf(base_results), pwf(this_results), "")]
-    for label, _, pred, _ in _SHARE_SPECS:
+    for label, out_key, pred, _ in _SHARE_SPECS:
         kb, nb, kt, nt, delta_d = _share_delta(this_results, base_results, pred)
+        if out_key in _OPTIONAL_SHARES and not nb and not nt:
+            continue
         rows.append((label, R.share_cell(kb, nb), R.share_cell(kt, nt), _share_delta_cell(delta_d)))
     return rows
 
@@ -806,7 +813,13 @@ def _result_head_blocks(e, all_res, ref_stats, titles, interrupted):
         if e.get("repeat_label"):
             title += " \u00b7 " + e["repeat_label"]
         out += ["## " + title, "### Results"]
-    out.append(R.counts_line(R.verdict_counts(all_res), R.tools_agreement(all_res), R.in_line_share(all_res)))
+    out.append(R.counts_line(R.verdict_counts(all_res), R.tools_agreement(all_res),
+                             R.in_line_share(all_res), R.on_target_share(all_res)))
+    if e.get("accepted_ref_omitted"):
+        out.append(Note(
+            "On-target and accepted-tool shares omitted: this file is one of the reference runs "
+            "in the checks sidecar."
+        ))
     floor = e.get("noise_floor")
     if ref_stats:
         out.append(report.Line(ref.line(ref_stats, floor=floor)))

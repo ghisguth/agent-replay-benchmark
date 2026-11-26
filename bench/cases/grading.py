@@ -7,9 +7,10 @@ import collections
 import json
 import os
 import re
+import shlex
 import zlib
 
-from ..utils import CHARS_PER_TOKEN
+from ..utils import CHARS_PER_TOKEN, message_text
 from . import context_checks
 from .judge import judge_verdict_check
 from .tools import HEREDOC, QUOTED, REDIRECT, SEGMENTS, unquote
@@ -495,6 +496,194 @@ def normalize_path(path):
     return re.sub(r":\d+(?:-\d+)?$", "", path.strip())
 
 
+def normalize_target_path(path, cwd=""):
+    """Normalize a target path: strip line ranges, leading cwd, leading './', and trailing '/'."""
+    p = normalize_path(path)
+    if not p:
+        return ""
+    if cwd:
+        c = cwd.rstrip("/")
+        if p == c:
+            return "."
+        if p.startswith(c + "/"):
+            p = p[len(c) + 1:]
+    while p.startswith("./"):
+        p = p[2:]
+    if p != "/":
+        p = p.rstrip("/")
+    return p or "."
+
+
+_TARGET_FILE_TOOLS = ("read", "write", "edit")
+_TARGET_PATH_TOOLS = ("grep", "find", "glob", "ls", "search", "lsp")
+_SH_HEREDOC = re.compile(r"<<-?\s*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
+_SH_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+_SH_WRAPPERS = ("sudo", "time", "env", "nohup", "command", "exec")
+_SH_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _strip_heredocs(command):
+    """The command without heredoc bodies (the lines after `<<WORD` up to the closing WORD line; all the rest when
+    the terminator is missing)."""
+    lines = command.split("\n")
+    out = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        tags = [m.group(1) or m.group(2) or m.group(3) for m in _SH_HEREDOC.finditer(line)]
+        for tag in tags:
+            while i < len(lines) and lines[i].strip() != tag:
+                i += 1
+            i += 1  # the closing line (or past the end)
+    return "\n".join(out)
+
+
+def _newlines_to_semicolons(command):
+    """Unquoted newlines become `;` (shlex would treat them as plain whitespace); a trailing backslash joins lines."""
+    out, quote, i = [], None, 0
+    while i < len(command):
+        c = command[i]
+        if quote:
+            if c == "\\" and quote == '"' and i + 1 < len(command):
+                out.append(c)
+                i += 1
+                c = command[i]
+            elif c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c == "\\" and i + 1 < len(command):
+            if command[i + 1] == "\n":
+                i += 2
+                continue
+            out.append(c)
+            i += 1
+            c = command[i]
+        elif c == "\n":
+            c = ";"
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _first_words(segments):
+    words = set()
+    for parts in segments:
+        i = 0
+        while i < len(parts):
+            w = parts[i]
+            if _SH_ASSIGN.match(w) or w in _SH_WRAPPERS or w in ("(", "{", ")", "}", "!"):
+                i += 1
+                continue
+            break
+        if i < len(parts):
+            w = parts[i].lstrip("({")
+            base = os.path.basename(w.rstrip("/")) if w else ""
+            if base and base not in (")", "}"):
+                words.add(base)
+    return words
+
+
+def programs(command):
+    """The sorted set of programs a shell command runs: the first word of each command, split on unquoted ; && || |
+    & and newlines, heredoc bodies dropped, leading VAR=value and sudo/time/env/... skipped, basename only."""
+    if not isinstance(command, str):
+        return ()
+    command = _strip_heredocs(command)
+    try:
+        command = _newlines_to_semicolons(command)
+        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        lex.commenters = ""
+        tokens = list(lex)
+        segments, cur = [], []
+        for tok in tokens:
+            if tok and set(tok) <= set(";&|"):
+                segments.append(cur)
+                cur = []
+            else:
+                cur.append(tok)
+        segments.append(cur)
+    except ValueError:
+        plain = _SH_QUOTED.sub(" ", command)
+        segments = [seg.split() for seg in re.split(r"\n|;|&&|\|\||\||&", plain)]
+    return tuple(sorted(_first_words(segments)))
+
+
+def target(call):
+    """What a call acts on, for target matching: (kind, value). read/write/edit: the file (no `:N-M` range, no
+    whitespace); bash: the programs run; grep/find/glob/ls: the `path` argument, else nothing; others: nothing."""
+    name = (call.get("function") or {}).get("name") or "?"
+    _, args, _ = _call_args(call)
+    args = args or {}
+    if name in _TARGET_FILE_TOOLS:
+        return "file", normalize_path(args.get("path"))
+    if name == "bash":
+        return "programs", programs(args.get("command"))
+    if name in _TARGET_PATH_TOOLS and isinstance(args.get("path"), str) and args["path"].strip():
+        return "path", args["path"].strip()
+    return "none", None
+
+
+def entry_cwd(fixture, entry):
+    """The working directory from the fixture's system messages for `entry`, or ''."""
+    if not fixture or not entry:
+        return ""
+    cache = fixture.get("_entry_cwd_cache")
+    if cache is None:
+        cache = fixture["_entry_cwd_cache"] = {}
+    pool = fixture.get("messages") or []
+    for mid in entry.get("messages") or []:
+        if mid in cache:
+            if cache[mid]:
+                return cache[mid]
+            continue
+        if 0 <= mid < len(pool):
+            txt = message_text(pool[mid])
+            m = context_checks.CWD_RE.search(txt) if txt else None
+            cwd = m.group(1).rstrip("/") if m else ""
+            cache[mid] = cwd
+            if cwd:
+                return cwd
+    return ""
+
+
+def _path_matches(a, b):
+    """True when normalized path `a` equals `b` or one is a parent directory of the other."""
+    return a in (b, ".") or b == "." or b.startswith(a + "/") or a.startswith(b + "/")
+
+
+def check_accepted_target(calls, acc_targets, cwd=""):
+    """Return ``(accepted_tool, on_target)`` for a replay turn's tool calls against one turn's ``accepted_targets``."""
+    if not calls or not isinstance(acc_targets, dict):
+        return None, None
+    first = calls[0]
+    name = (first.get("function") or {}).get("name") or ""
+    acc_tools = acc_targets.get("tools") or []
+    accepted_tool = (name in acc_tools) if acc_tools else None
+
+    kind, val = target(first)
+    on_target = None
+    if kind == "file":
+        nv = normalize_target_path(val, cwd=cwd)
+        acc_files = acc_targets.get("file") or []
+        if nv and acc_files:
+            on_target = any(nv == normalize_target_path(a, cwd=cwd) for a in acc_files)
+    elif kind == "programs":
+        acc_progs = acc_targets.get("programs") or []
+        if val and acc_progs:
+            sv = set(val)
+            on_target = any(sv <= set(a) or set(a) <= sv for a in acc_progs if a)
+    elif kind == "path":
+        nv = normalize_target_path(val, cwd=cwd)
+        acc_paths = acc_targets.get("path") or []
+        if nv and acc_paths:
+            on_target = any(_path_matches(nv, normalize_target_path(a, cwd=cwd)) for a in acc_paths)
+    return accepted_tool, on_target
+
+
 def _path_notes(tools, name, args):
     """WARN notes for the path argument of a read/write/edit call (tools whose schema has a "path" property): a
     directory given to write/edit, or glob characters. omp's "path:58-60" line-range suffix on read is fine."""
@@ -596,8 +785,12 @@ def grade(case, metrics):
     content = _content(metrics)
     checks = (case["fixture"] or {}).get("checks") or {}
     category = tool_category(calls)
-    accepted = (checks.get("accepted") or {}).get(entry_key(entry))
+    ek = entry_key(entry)
+    accepted = (checks.get("accepted") or {}).get(ek)
     metrics["in_line"] = (category == "look" or category in accepted) if accepted is not None else None
+    acc_targets = (checks.get("accepted_targets") or {}).get(ek)
+    metrics["accepted_tool"], metrics["on_target"] = check_accepted_target(
+        calls, acc_targets, cwd=entry_cwd(case.get("fixture"), entry))
     if metrics.get("error"):
         return finish("FAIL", [make_note("error", str(metrics["error"]))])
     if metrics.get("finish_reason") == "length":

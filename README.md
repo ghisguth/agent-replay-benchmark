@@ -228,18 +228,28 @@ names:
 
 - **`same tools as recorded`**: Percentage of turns where the evaluated model called the same tool names with the same
   counts as the original recorded agent (in any order, arguments ignored).
-- **`in line with reference models`**: Percentage of turns where the model's first action matches an accepted action category (`look`, `wait`, `change`, `delegate`, `plan`, `<text>`).
-  - *The two-model rule*: An action category is accepted for a given turn if the original recording took that kind of step, or at least two distinct reference models did (Qwen3.8-27B and Qwen3.8-Flash-Next: several quants or runs of one model count once). `look` (reading, searching, inspecting) is always accepted.
+- **`in line with reference models`**: Percentage of turns where the model's first action matches an accepted action
+  category (`look`, `wait`, `change`, `delegate`, `plan`, `<text>`).
+  - *The two-model rule*: An action category is accepted for a given turn if the original recording took that kind of
+    step, or at least two distinct reference models did (Qwen3.8-27B and Qwen3.8-Flash-Next: several quants or runs of
+    one model count once). `look` (reading, searching, inspecting) is always accepted.
+- **`Accepted tool %`**: Percentage of tool-calling turns whose first tool name appears in the sidecar's
+  `accepted_targets` for that turn (collected from the recording and any usable reference run, `min = 1` run;
+  informational only, no `WARN`).
+- **`on target`**: Percentage of comparable first tool calls whose target matches an accepted target of the same kind in
+  `accepted_targets` (recording + any usable reference run; informational only, no `WARN`): the same normalised path
+  for `read`/`write`/`edit`, equal or subset/superset program set for `bash`, or equal/parent/child directory for
+  `grep`/`find`/`glob`/`ls`. Omitted when viewing one of the reference runs listed in the sidecar.
 
 ### Reading the numbers
 
 - **Intervals on shares (`50% (38-62)`)**: Every percentage over a set of requests (`PASS %`, `Not FAIL %`,
-  `Same tools as recorded %`, `In line %`, the `--reference` shares, `Edits that match seen text %`, `Paths known %`,
-  and the per-band shares in `By context`) shows its 95% Wilson score interval in parentheses; context-check Metrics
-  rows and all `By context` share cells use the same `pct% (lo-hi) · k/n` form (e.g. `100% (57-100) · 5/5`). On the
-  default 58-request `large` preset, a 50% rate has an interval of roughly ±12–13 points, so small differences between
-  runs are usually within sampling noise. On narrow terminals the interval tail drops off first so the percentage stays
-  readable.
+  `Same tools as recorded %`, `In line %`, `Accepted tool %`, `On target %`, the `--reference` shares,
+  `Edits that match seen text %`, `Paths known %`, and the per-band shares in `By context`) shows its 95% Wilson score
+  interval in parentheses; context-check Metrics rows and all `By context` share cells use the same
+  `pct% (lo-hi) · k/n` form (e.g. `100% (57-100) · 5/5`). On the default 58-request `large` preset, a 50% rate has an
+  interval of roughly ±12–13 points, so small differences between runs are usually within sampling noise. On narrow
+  terminals the interval tail drops off first so the percentage stays readable.
 - **Depth trend test (`By context`)**: Under `By context`, each shown per-request share gets a trend line from logistic
   regression of the 0/1 outcome on prompt tokens across main-agent turns (compactions and subagents excluded),
   requiring at least 5 events in each class (`min(k, n - k) >= 5`; otherwise `too few events to test`).
@@ -305,10 +315,10 @@ names:
      rows.
 3. **By Context Breakdown Table**:
    - Aggregates cases in 32k token context bands (`0-32k`, `32-64k`, `64-96k`, etc.; k = 1024). Shows verdict counts,
-     agreement rates (`Same tools %` and `In line N/M (%)`, or with `--reference`: `Same targets`, `Same calls`, and
-     `Same step` when `--match step`), `Edit no-match` when any edit missed seen text, `Ctx ok %`, `Reasoning share`
-     (when reasoning is present), decode and prefill speeds, with `pct% (lo-hi) · k/n` share cells and main-agent AME
-     depth trend tests below the table.
+     agreement rates (`Same tools %`, `In line %`, and `On target`, or with `--reference`: `Same targets %`,
+     `Same calls %`, and `Same step %` when `--match step`), `Edit no-match` when any edit missed seen text, `Ctx ok %`,
+     `Reasoning share` (when reasoning is present), decode and prefill speeds, with `pct% (lo-hi) · k/n` share cells and
+     main-agent AME depth trend tests below the table.
 4. **Performance Tables**:
    - **Prefill by append size**: breaks down prefill performance by newly appended (uncached) tokens: `< 1k`, `1-5k`,
      `>= 5k`.

@@ -604,7 +604,12 @@ class EntryKeysAndShaTests(unittest.TestCase):
 
             self.assertEqual(data["fixture_sha256"], fx_sha)
             self.assertEqual(data["accepted"], {"main/0/turn/0": ["look"], "main/0/turn/1": ["look"]})
+            self.assertEqual(data["accepted_targets"], {
+                "main/0/turn/0": {"tools": ["read"]},
+                "main/0/turn/1": {"tools": ["bash"]},
+            })
             self.assertEqual(len(data["accepted_refs"]), 2)
+            self.assertEqual(data["accepted_ref_files"], ["ref1.jsonl", "ref2.jsonl"])
 
             # Test default reference set (mocked glob to r1, r2)
             out2 = io.StringIO()
@@ -744,6 +749,110 @@ class NoteCodes(unittest.TestCase):
                     fb_notes = grading.notes_from_reason(v, m.get("fail_reason"), error=m.get("error"))
                     self.assertEqual([n["code"] for n in fb_notes], fresh_codes, f"{cid}: {m.get('fail_reason')}")
         self.assertGreater(checked, 0)
+
+
+class AcceptedTargetsTests(unittest.TestCase):
+    _EXTRA_TOOLS = TOOLS + [
+        {"type": "function", "function": {"name": n, "description": n, "parameters": {"type": "object"}}}
+        for n in ("grep", "todo")
+    ]
+
+    def _case(self, targets, recorded=("read",), cwd=""):
+        checks = dict(INTENT, accepted={"main/0/turn/1": ["look"]}, accepted_targets={"main/0/turn/1": targets})
+        e = entry("main/e0", "turn", [call(recorded[0])])
+        e["tools"] = self._EXTRA_TOOLS
+        msgs = [{"role": "system", "content": f"current working directory: '{cwd}'"}] if cwd else [{}]
+        fx = {"turns": [e], "messages": msgs, "checks": checks}
+        return replay.make_case(fx, 1, e)
+
+    def test_normalize_target_path(self):
+        norm = grading.normalize_target_path
+        self.assertEqual(norm("src/Foo.cs:10-20"), "src/Foo.cs")
+        self.assertEqual(norm("/Users/standard.analyst/workspace/src/Foo.cs",
+                              cwd="/Users/standard.analyst/workspace"), "src/Foo.cs")
+        self.assertEqual(norm("/Users/standard.analyst/workspace", cwd="/Users/standard.analyst/workspace"), ".")
+        self.assertEqual(norm("/Users/standard.analyst/workspace/src/Foo.cs"),
+                         "/Users/standard.analyst/workspace/src/Foo.cs")
+        self.assertEqual(norm("/Users/standard.analyst/Code/Proj/src/Foo.cs", cwd="/Users/standard.analyst/Code/Proj"),
+                         "src/Foo.cs")
+        self.assertEqual(norm("./src/Foo.cs"), "src/Foo.cs")
+        self.assertEqual(norm("./"), ".")
+        self.assertEqual(norm("src/Dir/"), "src/Dir")
+        self.assertEqual(norm(""), "")
+
+    def test_file_matching_and_adversarial_folder(self):
+        c = self._case({"file": ["src/Foo.cs"], "tools": ["read"]}, cwd="/Users/standard.analyst/Code/Proj")
+        (v, _), m = grade(c, "", [call("read", {"path": "src/Foo.cs:10-25", "i": "i"})])
+        self.assertEqual(v, "PASS")
+        self.assertIs(m["accepted_tool"], True)
+        self.assertIs(m["on_target"], True)
+
+        (_, _), m = grade(c, "", [call("read", {"path": "./src/Foo.cs", "i": "i"})])
+        self.assertIs(m["on_target"], True)
+
+        (_, _), m = grade(c, "", [call("read", {"path": "/Users/standard.analyst/Code/Proj/src/Foo.cs", "i": "i"})])
+        self.assertIs(m["on_target"], True)
+
+        # Wrong folder with same filename does not match; no WARN emitted
+        (v, _), m = grade(c, "", [call("read", {"path": "other/Foo.cs", "i": "i"})])
+        self.assertEqual(v, "PASS")
+        self.assertIs(m["accepted_tool"], True)
+        self.assertIs(m["on_target"], False)
+
+    def test_programs_matching_subset_superset_and_disjoint(self):
+        c = self._case({"programs": [["git", "head"]], "tools": ["bash"]})
+        # Equal
+        (_, _), m = grade(c, "", [call("bash", {"command": "git grep foo | head", "i": "i"})])
+        self.assertIs(m["on_target"], True)
+        # Subset: the call runs only git
+        (_, _), m = grade(c, "", [call("bash", {"command": "git grep foo", "i": "i"})])
+        self.assertIs(m["on_target"], True)
+        # Superset: the call runs git, head and one more
+        (_, _), m = grade(c, "", [call("bash", {"command": "git grep foo | head | wc -l", "i": "i"})])
+        self.assertIs(m["on_target"], True)
+        # Disjoint
+        (v, _), m = grade(c, "", [call("bash", {"command": "ls -la", "i": "i"})])
+        self.assertEqual(v, "PASS")
+        self.assertIs(m["accepted_tool"], True)
+        self.assertIs(m["on_target"], False)
+
+    def test_path_matching_parent_child_and_sibling(self):
+        c = self._case({"path": ["src/Sub"], "tools": ["grep"]})
+        # Equal
+        (_, _), m = grade(c, "", [call("grep", {"pattern": "x", "path": "./src/Sub/", "i": "i"})])
+        self.assertIs(m["on_target"], True)
+        # Parent matches child
+        (_, _), m = grade(c, "", [call("grep", {"pattern": "x", "path": "src", "i": "i"})])
+        self.assertIs(m["on_target"], True)
+        # Child matches parent
+        (_, _), m = grade(c, "", [call("grep", {"pattern": "x", "path": "src/Sub/Deep", "i": "i"})])
+        self.assertIs(m["on_target"], True)
+        # Root '.' matches any path
+        (_, _), m = grade(c, "", [call("grep", {"pattern": "x", "path": ".", "i": "i"})])
+        self.assertIs(m["on_target"], True)
+        # Sibling negative case (src/SubOther != src/Sub)
+        (v, _), m = grade(c, "", [call("grep", {"pattern": "x", "path": "src/SubOther", "i": "i"})])
+        self.assertEqual(v, "PASS")
+        self.assertIs(m["on_target"], False)
+
+    def test_none_cases_and_accepted_tool(self):
+        c = self._case({"file": ["src/Foo.cs"], "tools": ["read"]})
+        # Text answer -> both None
+        (_, _), m = grade(c, "I will answer directly.", None)
+        self.assertIsNone(m["accepted_tool"])
+        self.assertIsNone(m["on_target"])
+        # Tool kind with no target (todo/task) -> accepted_tool False, on_target None
+        (_, _), m = grade(c, "", [call("todo", {})])
+        self.assertIs(m["accepted_tool"], False)
+        self.assertIsNone(m["on_target"])
+        # Tool whose target kind is absent from accepted_targets -> accepted_tool False, on_target None
+        (_, _), m = grade(c, "", [call("bash", {"command": "ls", "i": "i"})])
+        self.assertIs(m["accepted_tool"], False)
+        self.assertIsNone(m["on_target"])
+        # No sidecar entry -> both None
+        (_, _), m = grade(make_case(checks=INTENT), "", [call("read", {"path": "src/Foo.cs", "i": "i"})])
+        self.assertIsNone(m["accepted_tool"])
+        self.assertIsNone(m["on_target"])
 
 
 if __name__ == "__main__":

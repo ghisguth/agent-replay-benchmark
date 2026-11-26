@@ -518,6 +518,22 @@ def pred_in_line(r):
     return bool(r["in_line"])
 
 
+def pred_accepted_tool(r):
+    """True/False for whether a graded non-compaction turn used an accepted first tool; ``None`` otherwise."""
+    if (r.get("accepted_tool") is None or r.get("kind") == "compaction"
+            or r.get("eval_result") == "SKIP" or r.get("error")):
+        return None
+    return bool(r["accepted_tool"])
+
+
+def pred_on_target(r):
+    """True/False for whether a graded non-compaction turn matched an accepted target; ``None`` otherwise."""
+    if (r.get("on_target") is None or r.get("kind") == "compaction"
+            or r.get("eval_result") == "SKIP" or r.get("error")):
+        return None
+    return bool(r["on_target"])
+
+
 def pred_pass(r):
     """True/False for whether a non-SKIP result was PASS; ``None`` for SKIP."""
     return None if r.get("eval_result") == "SKIP" else r.get("eval_result") == "PASS"
@@ -598,10 +614,24 @@ def in_line_share(results):
     return (k, n, 100 * k / n) if n else None
 
 
-def counts_line(counts, agreement=None, in_line=None):
+def accepted_tool_share(results):
+    """(matching, graded, percent) of the graded turns whose first tool is accepted (grade()'s `accepted_tool`),
+    or None without any."""
+    k, n = bool_counts(results, pred_accepted_tool)
+    return (k, n, 100 * k / n) if n else None
+
+
+def on_target_share(results):
+    """(matching, graded, percent) of the graded turns whose first call matched an accepted target
+    (grade()'s `on_target`), or None without any."""
+    k, n = bool_counts(results, pred_on_target)
+    return (k, n, 100 * k / n) if n else None
+
+
+def counts_line(counts, agreement=None, in_line=None, on_target=None):
     """`1 PASS · 5 WARN · 0 FAIL · 0 SKIP` (a nonzero FAIL is bold in markdown; colored in the terminal), then
-    `same tools as recorded 91%` when `agreement` (tools_agreement) is given, then `in line with reference models 310/470 (66%)` when
-    `in_line` (in_line_share) is."""
+    `same tools as recorded 91%` when `agreement` (tools_agreement) is given, then `in line with reference models
+    310/470 (66%)` when `in_line` is, then `on target 41/52 (79%)` when `on_target` is."""
     sep = " · "
     col = {"PASS": Clr.BGRN, "WARN": Clr.BYEL, "FAIL": Clr.BRED, "SKIP": Clr.DIM}
     plain = sep.join("%d %s" % (counts[v], v) for v in VERDICTS)
@@ -613,6 +643,9 @@ def counts_line(counts, agreement=None, in_line=None):
         plain, md, tui = (x + sep + tail for x in (plain, md, tui))
     if in_line is not None:
         tail = "in line with reference models %d/%d (%d%%)" % (in_line[0], in_line[1], round(in_line[2]))
+        plain, md, tui = (x + sep + tail for x in (plain, md, tui))
+    if on_target is not None:
+        tail = "on target %d/%d (%d%%)" % (on_target[0], on_target[1], round(on_target[2]))
         plain, md, tui = (x + sep + tail for x in (plain, md, tui))
     return Line(plain, md=md, tui=tui)
 
@@ -706,7 +739,7 @@ def _breakdown_columns(has_ref, show_step, show_edit_nm, has_base, has_spec):
             header.append("Same step %")
         header += ["Same targets %", "Same calls %"]
     else:
-        header += ["Same tools %", "In line %"]
+        header += ["Same tools %", "In line %", "On target"]
     if show_edit_nm:
         header.append("Edit no-match")
     header.append("Ctx ok %")
@@ -797,6 +830,8 @@ def breakdown_data(results, base_results=None):
             "verdicts": counts,
             "same_tools": share_dict(*bool_counts(part, pred_same_tools)),
             "in_line": share_dict(*bool_counts(part, pred_in_line)),
+            "accepted_tool": share_dict(*bool_counts(part, pred_accepted_tool)),
+            "on_target": share_dict(*bool_counts(part, pred_on_target)),
             "edit_no_match": share_dict(*bool_counts(part, pred_edit_no_match)),
             "context_ok": share_dict(ctx_ok, ctx_tot),
             "reasoning_share_pct": rs["share_pct"],
@@ -848,6 +883,7 @@ def breakdown_rows(results, base_results=None):
         else:
             row.append(share_cell(d["same_tools"]["k"], d["same_tools"]["n"], show_count=True))
             row.append(share_cell(d["in_line"]["k"], d["in_line"]["n"], show_count=True))
+            row.append(share_cell(d["on_target"]["k"], d["on_target"]["n"], show_count=True))
         if show_edit_nm:
             row.append(share_cell(d["edit_no_match"]["k"], d["edit_no_match"]["n"], show_count=True))
         row.append(share_cell(d["context_ok"]["k"], d["context_ok"]["n"], show_count=True))
@@ -891,12 +927,13 @@ def breakdown_table(results, base_results=None):
     filtered_rows = [[r[i] for i in keep_indices] for r in rows]
     shrink = tuple((col, w) for col, w in BREAKDOWN_SHRINK if col in header)
     tail_cols = ("Edit no-match", "Ctx ok %", "Same calls %", "Same targets %", "Same step %",
-                 "In line %", "Same tools %")
+                 "On target", "In line %", "Same tools %")
     drop_order = (
         [c for c in ("Δ", "ms/cycle", "Cycles/s", "Tok/cycle") if c in header]
         + [(c, report.col_no_tail(filtered_rows, header.index(c), c)) for c in tail_cols if c in header]
         + [c for c in ("Edit no-match", "Ctx ok %", "Reasoning share", "Prefill tok/s p50", "Decode tok/s p50",
-                       "In line %", "Same calls %", "Same targets %", "Same step %", "SKIP", "Same tools %")
+                       "On target", "In line %", "Same calls %", "Same targets %", "Same step %", "SKIP",
+                       "Same tools %")
            if c in header]
     )
     dirs = {i: "up" for i, col in enumerate(header) if col == "Δ"}
@@ -1023,6 +1060,7 @@ def breakdown_trend_block(results, base_results=None, table=None):
     else:
         specs.append(("same tools", "Same tools %", pred_same_tools))
         specs.append(("in line", "In line %", pred_in_line))
+        specs.append(("on target", "On target", pred_on_target))
     if show_edit_nm:
         specs.append(("edit_no_match", "Edit no-match", pred_edit_no_match))
     if table is not None:

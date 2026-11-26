@@ -443,6 +443,26 @@ class JsonAndCsvEdgeTests(unittest.TestCase):
         self.assertIn("reasoning_share_pct", run["by_context"][0])
         self.assertIn("reasoning_share_est", run["by_context"][0])
 
+    def test_json_includes_accepted_tool_and_on_target(self):
+        out, err = run_main("--state", SAMPLE, "--compare-state", BASE_REF, "--report-format", "json")
+        self.assertEqual(err, "")
+        doc = json.loads(out)
+        run = doc["runs"][0]
+        s = run["summary"]
+        self.assertIsNotNone(s["accepted_tool"])
+        self.assertIsNotNone(s["on_target"])
+        self.assertGreater(s["on_target"]["n"], 0)
+        self.assertIn("accepted_tool", run["by_context"][0])
+        self.assertIn("on_target", run["by_context"][0])
+        self.assertIn("accepted_tool", run["cases"][0])
+        self.assertIn("on_target", run["cases"][0])
+        # BASE_REF is a reference run -> leave-one-out clears its accepted_tool and on_target
+        base_sum = run["comparison"]["baseline"]["summary"]
+        self.assertIsNone(base_sum["accepted_tool"])
+        self.assertIsNone(base_sum["on_target"])
+        self.assertIn("accepted_tool_pct", run["comparison"]["deltas"])
+        self.assertIn("on_target_pct", run["comparison"]["deltas"])
+
 
 if __name__ == "__main__":
     unittest.main()

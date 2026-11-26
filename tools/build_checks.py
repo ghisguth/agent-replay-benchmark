@@ -59,36 +59,110 @@ def read_header(path):
     return header, (fx.get("sha256") if isinstance(fx, dict) else None), blocks
 
 
-def first_tools(blocks, fixture):
-    """{entry key: first-step category} of the usable answers in a state file's blocks (results are keyed by case id)."""
+def _usable_results(blocks, fixture):
+    """Yield ``(entry_key, metrics)`` for usable non-compaction results in `blocks`."""
     key_of = {replay.case_id(pos, e): grading.entry_key(e) for pos, e in enumerate(fixture["turns"], 1)}
-    cats = {}
     for b in blocks:
         for cid, m in b["results"].items():
             if cid in key_of and not (m.get("error") or m.get("eval_result") == "SKIP" or broken(m)):
-                cats[key_of[cid]] = grading.tool_category(grading.calls_from(m))
-    return cats
+                yield key_of[cid], m
+
+
+def first_tools(blocks, fixture):
+    """{entry key: first-step category} of the usable answers in a state file's blocks (results are keyed by
+    case id)."""
+    return {ek: grading.tool_category(grading.calls_from(m)) for ek, m in _usable_results(blocks, fixture)}
+
+
+def _add_target(buckets, calls, cwd):
+    """Record the first call's tool name and normalized target into `buckets`."""
+    if not calls:
+        return
+    first = calls[0]
+    name = (first.get("function") or {}).get("name") or ""
+    if name:
+        buckets["tools"].add(name)
+    kind, val = grading.target(first)
+    if kind == "file":
+        nv = grading.normalize_target_path(val, cwd=cwd)
+        if nv:
+            buckets["file"].add(nv)
+    elif kind == "programs":
+        if val:
+            buckets["programs"].add(tuple(val))
+    elif kind == "path":
+        nv = grading.normalize_target_path(val, cwd=cwd)
+        if nv:
+            buckets["path"].add(nv)
+
+
+def _build_all(fixture, ref_paths, min_runs=MIN_RUNS):
+    """Collect `(accepted, accepted_targets, refs)` from the fixture's recording and the reference states."""
+    turns = [e for e in fixture["turns"] if e.get("kind") != "compaction"]
+    accepted_by_key = {grading.entry_key(e): {grading.tool_category((e.get("recorded_answer") or {}).get("tool_calls"))}
+                       for e in turns}
+    taken = {ek: {} for ek in accepted_by_key}   # {entry key: {category: model keys that took it}}
+    cwds = {grading.entry_key(e): grading.entry_cwd(fixture, e) for e in turns}
+    target_buckets = {grading.entry_key(e): {"file": set(), "programs": set(), "path": set(), "tools": set()}
+                      for e in turns}
+    for e in turns:
+        ek = grading.entry_key(e)
+        calls = (e.get("recorded_answer") or {}).get("tool_calls") or []
+        _add_target(target_buckets[ek], calls, cwds[ek])
+    refs = []
+    for p in ref_paths:
+        header, _, blocks = read_header(p)
+        mk = model_key(header.get("model"))
+        for ek, m in _usable_results(blocks, fixture):
+            if ek in accepted_by_key:
+                cat = grading.tool_category(grading.calls_from(m))
+                taken[ek].setdefault(cat, set()).add(mk)
+                _add_target(target_buckets[ek], grading.calls_from(m), cwds[ek])
+        refs.append("%s (%s, %s)" % (state.with_note(header.get("model") or "?", header.get("note")), os.path.basename(p),
+                                     (header.get("started_at") or "?")[:10]))
+    for ek, counts in taken.items():
+        accepted_by_key[ek].update(c for c, ms in counts.items() if len(ms) >= min_runs)
+    accepted_targets = {}
+    for ek, b in target_buckets.items():
+        item = {}
+        if b["file"]:
+            item["file"] = sorted(b["file"])
+        if b["programs"]:
+            item["programs"] = sorted([list(x) for x in b["programs"]])
+        if b["path"]:
+            item["path"] = sorted(b["path"])
+        if b["tools"]:
+            item["tools"] = sorted(b["tools"])
+        if item:
+            accepted_targets[ek] = item
+    return {ek: sorted(cats) for ek, cats in accepted_by_key.items()}, accepted_targets, refs
 
 
 def build(fixture, ref_paths, min_runs=MIN_RUNS):
     """(accepted {entry_key: [category]}, refs [description]) from the fixture's recording and the reference states.
     A category taken by a reference run counts once per distinct model (model_key); it is accepted at a turn when
     min_runs models took it there. The recorded agent's category is always accepted."""
-    accepted_by_key = {grading.entry_key(e): {grading.tool_category((e.get("recorded_answer") or {}).get("tool_calls"))}
-                       for e in fixture["turns"] if e.get("kind") != "compaction"}
-    taken = {ek: {} for ek in accepted_by_key}   # {entry key: {category: model keys that took it}}
-    refs = []
-    for p in ref_paths:
-        header, _, blocks = read_header(p)
-        mk = model_key(header.get("model"))
-        for ek, cat in first_tools(blocks, fixture).items():
-            if ek in accepted_by_key:
-                taken[ek].setdefault(cat, set()).add(mk)
-        refs.append("%s (%s, %s)" % (state.with_note(header.get("model") or "?", header.get("note")), os.path.basename(p),
-                                     (header.get("started_at") or "?")[:10]))
-    for ek, counts in taken.items():
-        accepted_by_key[ek].update(c for c, ms in counts.items() if len(ms) >= min_runs)
-    return {ek: sorted(cats) for ek, cats in accepted_by_key.items()}, refs
+    accepted, _, refs = _build_all(fixture, ref_paths, min_runs=min_runs)
+    return accepted, refs
+
+
+def _format_checks_json(checks):
+    """Format `checks` as JSON with indent=2, except `accepted_targets` gets sorted keys and one turn per line."""
+    if not checks:
+        return "{}\n"
+    parts = []
+    for k, v in checks.items():
+        head = "  %s: " % json.dumps(k, ensure_ascii=False)
+        if k == "accepted_targets" and v:
+            items = [
+                "    %s: %s" % (json.dumps(tk, ensure_ascii=False), json.dumps(v[tk], ensure_ascii=False))
+                for tk in sorted(v)
+            ]
+            parts.append(head + "{\n" + ",\n".join(items) + "\n  }")
+        else:
+            body = json.dumps(v, indent=2, ensure_ascii=False).replace("\n", "\n  ")
+            parts.append(head + body)
+    return "{\n" + ",\n".join(parts) + "\n}\n"
 
 
 def main(argv=None):
@@ -129,7 +203,7 @@ def main(argv=None):
         ap.error("reference fixture sha256 (%s) does not match %s (%s)"
                  % (str(first_sha)[:8], os.path.basename(args.fixture), str(fixture_sha)[:8]))
 
-    accepted, refs = build(fixture, paths, args.min_runs)
+    accepted, accepted_targets, refs = _build_all(fixture, paths, args.min_runs)
 
     try:
         with open(out_path, encoding="utf-8") as f:
@@ -139,11 +213,12 @@ def main(argv=None):
 
     checks["fixture_sha256"] = fixture_sha
     checks["accepted"] = accepted
+    checks["accepted_targets"] = accepted_targets
     checks["accepted_refs"] = refs
+    checks["accepted_ref_files"] = sorted({os.path.basename(p) for p in paths})
 
     with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(checks, f, indent=2, ensure_ascii=False)
-        f.write("\n")
+        f.write(_format_checks_json(checks))
 
     models = len({model_key(read_header(p)[0].get("model")) for p in paths})
     print("accepted steps for %d turns (compactions excluded) from %d reference runs of %d models, a step needs %d models -> %s"

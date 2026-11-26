@@ -552,6 +552,15 @@ def _fill_fallback_notes(results, validator=False):
                                                error=m.get("error"), validator=validator)
 
 
+def _is_accepted_ref(checks, state_path):
+    """True when `state_path` is one of the reference runs listed in the fixture checks sidecar."""
+    if not state_path or not isinstance(checks, dict):
+        return False
+    names = {os.path.basename(state_path), os.path.basename(os.path.realpath(state_path))}
+    ref_files = set(checks.get("accepted_ref_files") or ())
+    return bool(names & ref_files)
+
+
 def regrade(block, state_path=None):
     """Grade the results of a loaded block again with today's grading, so a state written under older grading shows
     current verdicts everywhere (report, --compare-state, comparison). A replay block needs the fixture it was run on
@@ -597,6 +606,12 @@ def regrade(block, state_path=None):
             if first_error is None:
                 first_error = str(e).strip().replace("\n", " ") or type(e).__name__
     _fill_fallback_notes(results)
+    if _is_accepted_ref(fixture.get("checks"), state_path):
+        for m in results.values():
+            if isinstance(m, dict):
+                m["on_target"] = None
+                m["accepted_tool"] = None
+        block["accepted_ref_omitted"] = True
     context_checks.attach_recorded(block, fixture, results)
     return failed_count, first_error, "ok", None
 
@@ -698,6 +713,8 @@ def load_state(state_path: str):
         t["state_path"] = state_path  # so the chat formats find the fixture the header names beside this file
         if b.get("recorded_context"):
             t["recorded_context"] = b["recorded_context"]
+        if b.get("accepted_ref_omitted"):
+            t["accepted_ref_omitted"] = True
         ordered_keys.append(t)
         raw_results[key] = b["results"]
     return raw_results, ordered_keys

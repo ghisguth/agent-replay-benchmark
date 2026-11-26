@@ -49,6 +49,8 @@ types). New keys may be added without incrementing `format`.
 | `verdicts` | object | Counts for `PASS`, `WARN`, `FAIL`, `SKIP` |
 | `same_tools_pct` | float \| null | Share (0–100) of graded turns matching recorded tool multiset |
 | `in_line` | object \| null | `{"k", "n", "pct"}` for turns in line with reference models |
+| `accepted_tool` | object \| null | `{"k", "n", "pct"}` for turns with accepted first tool name (`null` if none) |
+| `on_target` | object \| null | `{"k", "n", "pct"}` for turns matching an accepted target (`null` if none) |
 | `context` | object \| null | Summed reference-free context check counts, or `null` if none checked |
 | `totals` | object | Totals row numbers from `results.run_totals` (table below) |
 | `metrics` | object | Summary statistics from `compare.stats` (table below) |
@@ -139,9 +141,9 @@ objects, so the request counts add up to more than the `WARN` + `FAIL` total.
 ## `runs[].by_context[]`
 
 One object per non-empty `(stream, band)` group (`results.breakdown_data`), ordered by `main`, `compaction`,
-`subagent` and ascending 32k context band. Each share object (`same_tools`, `in_line`, `edit_no_match`, `context_ok`,
-and `ref.*`) has `{"k", "n", "pct", "ci"}` where `ci` is a two-element 95% Wilson interval `[low, high]` or `null` when
-`n == 0`.
+`subagent` and ascending 32k context band. Each share object (`same_tools`, `in_line`, `accepted_tool`, `on_target`,
+`edit_no_match`, `context_ok`, and `ref.*`) has `{"k", "n", "pct", "ci"}` where `ci` is a two-element 95% Wilson
+interval `[low, high]` or `null` when `n == 0`.
 
 | Field | Type | Description |
 |---|---|---|
@@ -151,6 +153,8 @@ and `ref.*`) has `{"k", "n", "pct", "ci"}` where `ci` is a two-element 95% Wilso
 | `verdicts` | object | Counts for `PASS`, `WARN`, `FAIL`, `SKIP` |
 | `same_tools` | object | Share object for recorded tool multiset agreement |
 | `in_line` | object | Share object for reference-model action agreement |
+| `accepted_tool` | object | Share object for accepted first-tool agreement |
+| `on_target` | object | Share object for accepted target-level agreement |
 | `edit_no_match` | object | Share object for turns with `edit_no_match` context failures |
 | `context_ok` | object | Share object for `edit_ok + path_ok` over `edits + paths` |
 | `reasoning_share_pct` | float \| null | Share (0–100) of reasoning in output (`0.0` if none, `null` if no output) |
@@ -202,6 +206,8 @@ One object per request in run order.
 | `tool_names` | array \| null | Ordered tool names called by the model (`null` for smoke/sanity) |
 | `matches_recorded` | boolean \| null | Whether tool multiset matched the recording |
 | `in_line` | boolean \| null | Whether first step matched accepted reference actions |
+| `accepted_tool` | boolean \| null | Whether first tool name matched `accepted_targets` |
+| `on_target` | boolean \| null | Whether first call matched an accepted target in `accepted_targets` |
 | `ref` | object \| null | Per-turn `--reference` comparison dict, else `null` |
 
 ## `runs[].comparison`
@@ -250,6 +256,8 @@ Relative entries have `{"pct", ...}`; speed rows add `ci_pct` (`[lo, hi]` in per
 | `not_fail_pct` | object | percentage points | Change in non-`FAIL` share with McNemar test |
 | `same_tools_pct` | object | percentage points | Change in recorded tool-multiset share with McNemar test |
 | `in_line_pct` | object | percentage points | Change in reference-model in-line share with McNemar test |
+| `accepted_tool_pct` | object | percentage points | Change in accepted first-tool share with McNemar test |
+| `on_target_pct` | object | percentage points | Change in on-target share with McNemar test |
 | `edit_ok_pct` | object | percentage points | Change in `Edits that match seen text %` (omitted if 0/0) |
 | `path_ok_pct` | object | percentage points | Change in `Paths known %` (omitted if 0/0) |
 | `reference` | object | mixed | `--reference` deltas (`pt` + McNemar, ratio/count `diff`, `calls_stable`) |

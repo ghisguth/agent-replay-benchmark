@@ -734,5 +734,68 @@ class ReasoningAndVerbosityMetricsTests(unittest.TestCase):
         self.assertIn("long answers: R007 ×20", md)
 
 
+class TargetAgreementReportTests(unittest.TestCase):
+    def test_counts_line_metrics_and_by_context_include_on_target_and_accepted_tool(self):
+        rs = [
+            dict(res("R001_main_e0_t000", "PASS", prompt=1000),
+                 matches_recorded=True, in_line=True, accepted_tool=True, on_target=True),
+            dict(res("R002_main_e0_t001", "PASS", prompt=40000),
+                 matches_recorded=False, in_line=True, accepted_tool=False, on_target=False),
+            dict(res("R003_main_e0_t002", "PASS", prompt=40000),
+                 matches_recorded=True, in_line=True, accepted_tool=True, on_target=None),
+        ]
+        line = R.counts_line(R.verdict_counts(rs), R.tools_agreement(rs),
+                             R.in_line_share(rs), R.on_target_share(rs))
+        self.assertIn("on target 1/2 (50%)", str(line))
+        self.assertIn("on target 1/2 (50%)", line.markdown())
+
+        md = run_markdown(compare.entry("h:1", "cand", {r["id"]: r for r in rs}))
+        self.assertIn("on target 1/2 (50%)", md)
+        self.assertIn("| Accepted tool %", md)
+        self.assertIn("| On target %", md)
+        self.assertIn("On target", md.split("### By context")[1].split("### Metrics")[0])
+
+        # With baseline comparison: McNemar delta rendered
+        base = [
+            dict(res("R001_main_e0_t000", "PASS", prompt=1000),
+                 matches_recorded=True, in_line=True, accepted_tool=True, on_target=True),
+            dict(res("R002_main_e0_t001", "PASS", prompt=40000),
+                 matches_recorded=True, in_line=True, accepted_tool=True, on_target=True),
+            dict(res("R003_main_e0_t002", "PASS", prompt=40000),
+                 matches_recorded=True, in_line=True, accepted_tool=True, on_target=None),
+        ]
+        cmp_md = run_markdown(
+            compare.entry("h:1", "cand", {r["id"]: r for r in rs}),
+            compare.entry("h:1", "base", {r["id"]: r for r in base}),
+        )
+        self.assertIn("| Accepted tool %", cmp_md)
+        self.assertIn("| On target %", cmp_md)
+        self.assertIn("-50.0 pt", cmp_md)
+
+    def test_leave_one_out_omits_on_target_and_accepted_tool_on_ref_run(self):
+        from bench import state
+        ref_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "refs",
+            "llamacpp-b12117_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0.6_20261108-161443.jsonl",
+        )
+        raw, targets = state.load_state(ref_path)
+        self.assertTrue(targets[0].get("accepted_ref_omitted"))
+        res_map = raw[targets[0]["key"]]
+        self.assertTrue(all(m.get("on_target") is None and m.get("accepted_tool") is None for m in res_map.values()))
+        self.assertTrue(any(m.get("in_line") is not None for m in res_map.values()))
+
+        entries = compare.entries_from_run(targets, raw)
+        md = report.blocks_markdown(compare.run_blocks(entries[0]))
+        self.assertIn(
+            "On-target and accepted-tool shares omitted: this file is one of the reference runs "
+            "in the checks sidecar.",
+            md,
+        )
+        self.assertNotIn("on target ", md)
+        self.assertNotIn("| Accepted tool %", md)
+        self.assertNotIn("| On target %", md)
+        self.assertNotIn("On target", md.split("### By context")[1].split("### Metrics")[0])
+
+
 if __name__ == "__main__":
     unittest.main()

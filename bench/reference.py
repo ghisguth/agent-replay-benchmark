@@ -14,8 +14,6 @@ import collections
 import difflib
 import json
 import os
-import re
-import shlex
 
 from . import fmt as F
 from . import noise
@@ -177,120 +175,6 @@ def _args(call, exact):
     return args if exact else {k: v for k, v in args.items() if k != INTENT}
 
 
-_FILE_TOOLS = ("read", "write", "edit")
-_PATH_TOOLS = ("grep", "find", "glob", "ls", "search", "lsp")
-_SEGMENT = re.compile(r";|&&|\|\||\|")
-_HEREDOC = re.compile(r"<<-?\s*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
-_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
-_WRAPPERS = ("sudo", "time", "env", "nohup", "command", "exec")
-_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-
-
-def _strip_heredocs(command):
-    """The command without heredoc bodies (the lines after `<<WORD` up to the closing WORD line; all the rest when
-    the terminator is missing)."""
-    lines = command.split("\n")
-    out = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        out.append(line)
-        i += 1
-        tags = [m.group(1) or m.group(2) or m.group(3) for m in _HEREDOC.finditer(line)]
-        for tag in tags:
-            while i < len(lines) and lines[i].strip() != tag:
-                i += 1
-            i += 1  # the closing line (or past the end)
-    return "\n".join(out)
-
-
-def _newlines_to_semicolons(command):
-    """Unquoted newlines become `;` (shlex would treat them as plain whitespace); a trailing backslash joins lines."""
-    out, quote, i = [], None, 0
-    while i < len(command):
-        c = command[i]
-        if quote:
-            if c == "\\" and quote == '"' and i + 1 < len(command):
-                out.append(c)
-                i += 1
-                c = command[i]
-            elif c == quote:
-                quote = None
-        elif c in "'\"":
-            quote = c
-        elif c == "\\" and i + 1 < len(command):
-            if command[i + 1] == "\n":
-                i += 2
-                continue
-            out.append(c)
-            i += 1
-            c = command[i]
-        elif c == "\n":
-            c = ";"
-        out.append(c)
-        i += 1
-    return "".join(out)
-
-
-def _first_words(segments):
-    words = set()
-    for parts in segments:
-        i = 0
-        while i < len(parts):
-            w = parts[i]
-            if _ASSIGN.match(w) or w in _WRAPPERS or w in ("(", "{", ")", "}", "!"):
-                i += 1
-                continue
-            break
-        if i < len(parts):
-            w = parts[i].lstrip("({")
-            base = os.path.basename(w.rstrip("/")) if w else ""
-            if base and base not in (")", "}"):
-                words.add(base)
-    return words
-
-
-def programs(command):
-    """The sorted set of programs a shell command runs: the first word of each command, split on unquoted ; && || |
-    & and newlines, heredoc bodies dropped, leading VAR=value and sudo/time/env/... skipped, basename only."""
-    if not isinstance(command, str):
-        return ()
-    command = _strip_heredocs(command)
-    try:
-        command = _newlines_to_semicolons(command)
-        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        lex.commenters = ""
-        tokens = list(lex)
-        segments, cur = [], []
-        for tok in tokens:
-            if tok and set(tok) <= set(";&|"):
-                segments.append(cur)
-                cur = []
-            else:
-                cur.append(tok)
-        segments.append(cur)
-    except ValueError:
-        plain = _QUOTED.sub(" ", command)
-        segments = [seg.split() for seg in re.split(r"\n|;|&&|\|\||\||&", plain)]
-    return tuple(sorted(_first_words(segments)))
-
-
-def target(call):
-    """What a call acts on, for --match targets: (kind, value). read/write/edit: the file (no `:N-M` range, no
-    whitespace); bash: the programs run; grep/find/glob/ls: the `path` argument, else nothing; others: nothing."""
-    name = _name(call)
-    _, args, _ = grading._call_args(call)
-    args = args or {}
-    if name in _FILE_TOOLS:
-        return "file", grading.normalize_path(args.get("path"))
-    if name == "bash":
-        return "programs", programs(args.get("command"))
-    if name in _PATH_TOOLS and isinstance(args.get("path"), str) and args["path"].strip():
-        return "path", args["path"].strip()
-    return "none", None
-
-
 def _show_target(kind, value):
     return ", ".join(value) if kind == "programs" else str(value)
 
@@ -311,7 +195,7 @@ def targets_difference(m, ref):
     for i, (c, rc) in enumerate(zip(calls, rcalls), 1):
         if _name(c) != _name(rc):
             return Diff("other tool", "call %d: %s, reference %s" % (i, _name(c), _name(rc)))
-        (kind, a), (_, b) = target(c), target(rc)
+        (kind, a), (_, b) = grading.target(c), grading.target(rc)
         if a != b:
             what = {"file": "other file", "programs": "other programs", "path": "other path"}.get(kind, "other target")
             return Diff(what, "call %d %s: %s (%s vs %s)"

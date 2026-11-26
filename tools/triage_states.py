@@ -88,7 +88,7 @@ def head_line(header, end, n_blocks):
 def verdict_line(res):
     ms = list(res.values())
     return results.counts_line(results.verdict_counts(ms), results.tools_agreement(ms),
-                               results.in_line_share(ms)).tui()
+                               results.in_line_share(ms), results.on_target_share(ms)).tui()
 
 
 def case_line(cid, m):

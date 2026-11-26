@@ -76,6 +76,8 @@ def case_record(r):
         "tool_names": list(names) if names is not None else None,
         "matches_recorded": r.get("matches_recorded"),
         "in_line": r.get("in_line"),
+        "accepted_tool": r.get("accepted_tool"),
+        "on_target": r.get("on_target"),
         "ref": dict(ref_d) if isinstance(ref_d, dict) else None,
     }
 
@@ -84,12 +86,16 @@ def summary_data(results, floor=None):
     """Compute run summary numbers from the same helpers that feed the report tables."""
     res_list = list(results.values()) if isinstance(results, dict) else list(results or ())
     il = R.in_line_share(res_list)
+    at = R.accepted_tool_share(res_list)
+    ot = R.on_target_share(res_list)
     ctx = compare.context_totals(res_list)
     return {
         "requests": len(res_list),
         "verdicts": R.verdict_counts(res_list),
         "same_tools_pct": R.tools_agreement(res_list),
         "in_line": {"k": il[0], "n": il[1], "pct": il[2]} if il is not None else None,
+        "accepted_tool": {"k": at[0], "n": at[1], "pct": at[2]} if at is not None else None,
+        "on_target": {"k": ot[0], "n": ot[1], "pct": ot[2]} if ot is not None else None,
         "context": ctx if (ctx["edits"] or ctx["paths"]) else None,
         "totals": {k: v for k, v in R.run_totals(res_list).items() if k != "pwf"},
         "metrics": compare.stats(res_list),

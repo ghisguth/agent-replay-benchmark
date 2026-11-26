@@ -333,17 +333,17 @@ class Stats(unittest.TestCase):
 
 class Programs(unittest.TestCase):
     def test_cases(self):
-        P = ref.programs
-        self.assertEqual(P("grep -n 'ComputeSlug\\|class' f | head"), ("grep", "head"))
-        self.assertEqual(P('echo "a | b; c" && ls'), ("echo", "ls"))
-        self.assertEqual(P("cat > f <<'EOF'\nfoo | bar\nvar x = 1;\nEOF"), ("cat",))
-        self.assertEqual(P("cat <<-EOF > f\n  x\n  EOF\nls"), ("cat", "ls"))
-        self.assertEqual(P("cat <<EOF\nnever closed\nrm -rf x"), ("cat",))
-        self.assertEqual(P("cd x && make test | tail -5"), ("cd", "make", "tail"))
-        self.assertEqual(P("FOO=1 ./run.sh"), ("run.sh",))
-        self.assertEqual(P("sudo env A=1 ./.venv/bin/python3 x.py"), ("python3",))
-        self.assertEqual(P("ls\ncd y\n(cd z; pwd) & { echo hi; }"), ("cd", "echo", "ls", "pwd"))
-        self.assertEqual(P(None), ())
+        programs = grading.programs
+        self.assertEqual(programs("grep -n 'ComputeSlug\\|class' f | head"), ("grep", "head"))
+        self.assertEqual(programs('echo "a | b; c" && ls'), ("echo", "ls"))
+        self.assertEqual(programs("cat > f <<'EOF'\nfoo | bar\nvar x = 1;\nEOF"), ("cat",))
+        self.assertEqual(programs("cat <<-EOF > f\n  x\n  EOF\nls"), ("cat", "ls"))
+        self.assertEqual(programs("cat <<EOF\nnever closed\nrm -rf x"), ("cat",))
+        self.assertEqual(programs("cd x && make test | tail -5"), ("cd", "make", "tail"))
+        self.assertEqual(programs("FOO=1 ./run.sh"), ("run.sh",))
+        self.assertEqual(programs("sudo env A=1 ./.venv/bin/python3 x.py"), ("python3",))
+        self.assertEqual(programs("ls\ncd y\n(cd z; pwd) & { echo hi; }"), ("cd", "echo", "ls", "pwd"))
+        self.assertEqual(programs(None), ())
 
     def test_unbalanced_quotes_do_not_crash(self):
         self.assertIn("echo", P2("echo 'oops | grep x; ls"))
@@ -357,7 +357,7 @@ class Programs(unittest.TestCase):
         self.assertEqual(diff.kind, "other programs")
 
 
-P2 = ref.programs
+P2 = grading.programs
 
 
 class WarningsAndCoverage(unittest.TestCase):
