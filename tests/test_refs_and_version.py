@@ -1,8 +1,11 @@
-"""--server-version, state-name resolution (states/ + fixtures/refs), add_ref symlinks, triage of reference symlinks."""
+"""--server-version, state-name resolution (states/ + fixtures/refs), add_ref symlinks, triage of reference
+symlinks, and what the reference set behind a sidecar is worth (tools/ref_report.py)."""
 import contextlib
+import hashlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -14,13 +17,14 @@ sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 import add_ref  # noqa: E402
 import build_checks  # noqa: E402 needs sys.path set above
 import isolation  # noqa: E402,F401
+import ref_report  # noqa: E402 sys.path is set above
 import triage_states  # noqa: E402
-from test_replay import synthetic_fixture, write_fixture  # noqa: E402
+from test_replay import call, synthetic_fixture, write_fixture  # noqa: E402 sys.path is set above
 from test_state import SplashLike, behaviour, lines, run_main  # noqa: E402
 
 import replay_bench  # noqa: E402
-from bench import backend  # noqa: E402
-from bench.cases import replay  # noqa: E402 needs sys.path set above
+from bench import backend, results, state  # noqa: E402 the repo root is put on sys.path above
+from bench.cases import replay, vocabulary  # noqa: E402 the repo root is put on sys.path above
 from bench.resume import RESUME_PRESENTATION, resolve_state  # noqa: E402
 from bench.utils import UserError  # noqa: E402
 
@@ -232,6 +236,21 @@ class ShippedSidecarTargetsTests(unittest.TestCase):
             with open(rebuilt, "rb") as f:
                 self.assertEqual(f.read(), orig_bytes)
 
+    def test_shipped_readme_numbers_block_is_the_generated_one(self):
+        """The numbers block of fixtures/refs/README.txt is generated output: regenerating it from the shipped refs
+        changes nothing, which is what keeps its disclosure line from drifting out of date."""
+        root = os.path.abspath(os.path.join(HERE, ".."))
+        fx_path = os.path.join(root, "fixtures", "conv-3.json.gz")
+        refs_dir = os.path.join(root, "fixtures", "refs")
+        paths = [os.path.join(refs_dir, f) for f in sorted(os.listdir(refs_dir)) if f.endswith(".jsonl")]
+        rep = build_checks.report_of(fx_path, build_checks.read_refs(paths), build_checks.MIN_RUNS)
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = os.path.join(tmp, "README.txt")
+            shutil.copyfile(os.path.join(refs_dir, "README.txt"), copy)
+            self.assertFalse(ref_report.write_readme(copy, rep))       # the shipped block is the generated one
+        with open(os.path.join(refs_dir, "README.txt"), encoding="utf-8") as f:
+            self.assertIn("is the recording's own", f.read())          # and it names the recording's model
+
     def test_add_ref_rebuilds_accepted_targets_and_ref_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             fx = write_fixture(synthetic_fixture(), tmp)
@@ -268,6 +287,655 @@ class ShippedSidecarTargetsTests(unittest.TestCase):
             self.assertEqual(data["accepted_ref_files"], ["r1.jsonl", "r2.jsonl"])
             self.assertIn("main/0/turn/0", data["accepted_targets"])
             self.assertIn("a.py", data["accepted_targets"]["main/0/turn/0"]["file"])
+
+
+class RefSetReport(unittest.TestCase):
+    """The report of a reference set on a synthetic fixture and its sidecar's `accepted_notes`."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = self.tmp.name
+        fx = synthetic_fixture()
+        fx["turns"][2]["prompt_tokens"] = 40000   # main_turn_2 into the 32-64k band, so the bands split
+        for e in fx["turns"]:                     # a `change` call is a known tool, or a regrade fails it
+            e["tools"].append({"type": "function", "function": {"name": "write", "description": "write",
+                                                                "parameters": {"type": "object"}}})
+        self.fx = write_fixture(fx, self.dir)
+        self.fx_data = replay.load_fixture(self.fx)
+        self.sha = state.file_sha256(self.fx)
+        graded = [(pos, e) for pos, e in enumerate(self.fx_data["turns"], 1) if e.get("kind") != "compaction"]
+        self.cids = [replay.case_id(pos, e) for pos, e in graded]
+
+    def ref(self, name, model, ids, note=None, header=None, blocks=None):
+        """A reference state file. `header` is merged over the default one (a file that records something odd there
+        is a real thing to be robust about), `blocks` is a list of {case id: metrics} dicts written as one resume
+        block each instead of the single all-PASS block `ids` builds."""
+        path = os.path.join(self.dir, name)
+        header_row = {"type": "run", "schema": 1, "suite": "coding", "model": model, "preset": "full",
+                      "started_at": "2026-11-07T09:27:34+00:00", "request": {"temperature": 0.6},
+                      "fixture": {"file": os.path.basename(self.fx), "sha256": self.sha}}
+        if note:
+            header_row["note"] = note
+        if header:
+            header_row.update(header)
+        if blocks is None:
+            blocks = [{cid: {"tool_calls": [call("read")]}} for cid in ids]
+        lines = []                          # one header line per block: a resumed run holds one block per resume
+        for block in blocks:
+            lines.append(json.dumps(header_row))
+            for cid, extra in block.items():
+                row = {"type": "result", "id": cid, "content": "", "eval_result": "PASS"}
+                row.update(extra)
+                lines.append(json.dumps(row))
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        return path
+
+    def run_blocks(self, name, model, verdicts):
+        """One `matched` entry of `collect`, its blocks written by hand (no file, so nothing is re-graded):
+        `verdicts` is one {case id: metrics} dict per block, exactly the shape `state.read_blocks` returns. The
+        report's own classification is what this pins, and `state.read_blocks` would rewrite a stored WARN."""
+        header = {"type": "run", "schema": 1, "suite": "coding", "model": model, "preset": "full",
+                  "started_at": "2026-11-07T09:27:34+00:00", "request": {"temperature": 0.6},
+                  "fixture": {"file": os.path.basename(self.fx), "sha256": self.sha}}
+        return (name, header, [{"header": header, "results": v} for v in verdicts])
+
+    def report(self, paths, min_runs=2):
+        return self.report_runs(build_checks.read_refs(paths), min_runs)
+
+    def report_runs(self, runs, min_runs=2):
+        return ref_report.collect(self.fx, runs, vocabulary.Vocabulary.default(), min_runs,
+                                  build_checks.model_key, build_checks.broken)
+
+    def text(self, rep):
+        """The printed report as text, for the lines that only exist once the numbers are said."""
+        return "\n".join(str(b) for b in ref_report.blocks(rep))
+
+    def snapshot(self):
+        """{file: sha256} of everything under the scratch directory."""
+        out = {}
+        for root, _, names in os.walk(self.dir):
+            for n in names:
+                p = os.path.join(root, n)
+                with open(p, "rb") as f:
+                    out[os.path.relpath(p, self.dir)] = hashlib.sha256(f.read()).hexdigest()
+        return out
+
+    def test_coverage_buckets_models_per_turn(self):
+        a = self.ref("a.jsonl", "Meta-Llama/Llama-3.3-70B:Q4_K_M", self.cids)              # covers everything
+        b = self.ref("b.jsonl", "openai/gpt-5.1-codex", self.cids[3:])                     # misses the first three
+        c = self.ref("c.jsonl", "anthropic/Claude-4-Sonnet", self.cids[6:])                # overlaps b on three
+        rep = self.report([a, b, c])
+        cov = rep["coverage"]
+        self.assertEqual(rep["models"], ["claude-4-sonnet", "gpt-5.1-codex", "llama-3.3-70b"])
+        self.assertEqual(rep["families"], ["claude", "gpt", "llama"])
+        self.assertEqual(cov["total"]["turns"], 9)
+        self.assertEqual((cov["total"]["0"], cov["total"]["1"], cov["total"]["2"], cov["total"]["3+"]),
+                         (0, 3, 3, 3))
+        self.assertEqual(cov["below_min"], 3)
+        self.assertEqual(cov["at_least_min"], 6)
+        self.assertEqual(cov["uncovered"], 0)
+        self.assertEqual(cov["one_family"], 3)     # the three turns only the llama run answers
+        self.assertEqual(cov["headline"], "3 of 9 turns are covered by fewer than 2 models: their accepted steps "
+                                          "are the recording's only")
+        cells = {(c["group"], c["band"]): c for c in cov["cells"]}
+        self.assertEqual(sorted(cells), [("main", "0-32k"), ("main", "32-64k"), ("subagent", "0-32k")])
+        self.assertEqual((cells[("main", "0-32k")]["turns"], cells[("main", "32-64k")]["turns"],
+                          cells[("subagent", "0-32k")]["turns"]), (5, 1, 3))
+        self.assertEqual(cov["total"]["post_compaction"], 2)          # the two main turns of epoch 1
+        # the three turns only model a answers: one model, so the recording's step is all they can accept
+        self.assertEqual([t["models"] for t in rep["turns"] if len(t["models"]) == 1],
+                         [["llama-3.3-70b"], ["llama-3.3-70b"], ["llama-3.3-70b"]])
+
+    def test_family_warning_one_family_present_two_absent(self):
+        a = self.ref("a.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids, note="MTP")
+        b = self.ref("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S", self.cids)
+        warn = "all reference models are of one family (qwen): accepted steps reflect that family's habits"
+        matched = build_checks.read_refs([a, b])
+        self.assertEqual(self.report([a, b])["warning"], warn)
+        self.assertEqual(build_checks.family_notes(matched), [warn])
+        c = self.ref("c.jsonl", "Meta-Llama/Llama-3.3-70B:Q4_K_M", self.cids)
+        self.assertIsNone(self.report([a, c])["warning"])
+        self.assertEqual(build_checks.family_notes(build_checks.read_refs([a, c])), [])
+        for key, fam in (("qwen3.8-27b", "qwen"), ("qwen3.8-flash-next", "qwen"), ("llama-3.3-70b", "llama"),
+                         ("chatglm-6b", "glm"), ("moonshot-k2", "kimi"), ("mixtral-8x22b", "mistral"),
+                         ("codex-5.5-latest", "gpt"), ("some-model", "some")):
+            self.assertEqual(ref_report.family(key), fam, key)
+
+    def test_report_writes_nothing(self):
+        a = self.ref("a.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids)
+        b = self.ref("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S", self.cids)
+        checks = os.path.join(self.dir, "fx.checks.json")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            build_checks.main(["--fixture", self.fx, "--checks", checks, a, b])
+        before = self.snapshot()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = build_checks.main(["--report", "--fixture", self.fx, "--checks", checks, a, b])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.snapshot(), before)
+        text = out.getvalue()
+        needed = ["Runs", "Coverage by stream group and context band", "What the references add",
+                  "Disagreement with the recording", "Discriminating power", "Raising coverage",
+                  '"in line" can fail on', build_checks.family_notes(build_checks.read_refs([a, b]))[0]]
+        for line in needed:
+            self.assertIn(line, text)
+
+    def test_report_json_is_the_same_data(self):
+        a = self.ref("a.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids)
+        b = self.ref("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S", self.cids)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = build_checks.main(["--report", "--format", "json", "--fixture", self.fx, a, b])
+        self.assertEqual(rc, 0)
+        doc = json.loads(out.getvalue())
+        rep = self.report([a, b])
+        self.assertNotIn("turns", doc)
+        self.assertEqual(doc["coverage"]["total"]["turns"], 9)
+        self.assertEqual(doc["warning"], rep["warning"])
+        self.assertEqual(len(doc["runs"]), 2)
+
+    def test_accepted_notes_lands_and_derived_keys_do_not_move(self):
+        a = self.ref("a.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids)
+        b = self.ref("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S", self.cids)
+        c = self.ref("c.jsonl", "Meta-Llama/Llama-3.3-70B:Q4_K_M", self.cids)
+        checks = os.path.join(self.dir, "fx.checks.json")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            build_checks.main(["--fixture", self.fx, "--checks", checks, a, b])
+        with open(checks, encoding="utf-8") as f:
+            first = f.read()
+        data = json.loads(first)
+        self.assertEqual(data["accepted_notes"],
+                         ["all reference models are of one family (qwen): accepted steps reflect that "
+                          "family's habits"])
+        derived = {k: json.dumps(data.get(k), sort_keys=True)
+                   for k in ("accepted", "accepted_targets", "accepted_ref_files", "compaction")}
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            build_checks.main(["--fixture", self.fx, "--checks", checks, a, b])
+        with open(checks, encoding="utf-8") as f:
+            self.assertEqual(f.read(), first)                      # a rebuild does not move anything
+        data = json.loads(first)
+        self.assertEqual({k: json.dumps(data.get(k), sort_keys=True) for k in derived}, derived)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            build_checks.main(["--fixture", self.fx, "--checks", checks, a, b, c])
+        with open(checks, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertNotIn("accepted_notes", data)                   # two families: the warning is gone again
+        self.assertEqual(sorted(data["accepted_ref_files"]), ["a.jsonl", "b.jsonl", "c.jsonl"])
+
+    def test_multi_block_run_counts_a_turn_once(self):
+        """A resumed run holds one block per resume, and the same turn can be answered, failed and skipped across
+        them: a turn counted in two of the four columns makes the row lie and `not_run` go negative."""
+        broken = {"tool_calls": [{"id": "c1", "type": "function",
+                                  "function": {"name": "read", "arguments": "{oops"}}]}   # regrades to FAIL
+        answered = {cid: {"tool_calls": [call("read")]} for cid in self.cids[:3]}
+        skipped = {cid: {"eval_result": "SKIP"} for cid in self.cids[:4]}
+        a = self.ref("a.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids,
+                     blocks=[dict(answered, **{self.cids[3]: broken}), skipped])
+        b = self.ref("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids)
+        rows = {r["file"]: r for r in self.report([a, b])["runs"]}
+        first = rows["a.jsonl"]
+        self.assertEqual((first["usable"], first["broken"], first["skipped"], first["not_run"]), (3, 1, 0, 5))
+        self.assertGreaterEqual(first["not_run"], 0)
+        for row in rows.values():
+            self.assertEqual(row["usable"] + row["broken"] + row["skipped"] + row["not_run"], len(self.cids))
+        # every one of its four turns failed or was skipped in one block and the other block never outranks it
+        all_broken = {cid: dict(broken) for cid in self.cids}
+        all_skipped = {cid: {"eval_result": "SKIP"} for cid in self.cids}
+        c = self.ref("c.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids,
+                     blocks=[all_broken, all_skipped])
+        row = {r["file"]: r for r in self.report([c])["runs"]}["c.jsonl"]
+        self.assertEqual((row["usable"], row["broken"], row["skipped"], row["not_run"]), (0, 9, 0, 0))
+        self.assertGreaterEqual(row["not_run"], 0)
+
+    def test_warn_off_pattern_is_usable_and_warn_schema_is_broken(self):
+        """The rule that carries the runs table: a WARN that is only off the pattern still counts as an answer, a
+        WARN for anything else does not, and neither may be swept into the same column as a FAIL."""
+        off = {"eval_result": "WARN", "notes": [{"code": "off_pattern"}], "tool_calls": [call("read")]}
+        schema = {"eval_result": "WARN", "notes": [{"code": "schema"}], "tool_calls": [call("read")]}
+        first = {cid: {"tool_calls": [call("read")]} for cid in self.cids}
+        first[self.cids[0]] = dict(off)
+        first[self.cids[1]] = dict(schema)
+        a = self.run_blocks("a.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", [first])
+        b = self.run_blocks("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF",
+                            [{cid: {"tool_calls": [call("read")]} for cid in self.cids}])
+        rep = self.report_runs([a, b])
+        row = {r["file"]: r for r in rep["runs"]}["a.jsonl"]
+        self.assertEqual((row["usable"], row["broken"], row["skipped"], row["not_run"]),
+                         (len(self.cids) - 1, 1, 0, 0))
+        keys = sorted({build_checks.model_key("unsloth/Qwen3.8-27B-GGUF:Q8_0"),
+                       build_checks.model_key("unsloth/Qwen3.8-Flash-Next-GGUF")})
+        self.assertTrue(build_checks.broken(schema))
+        self.assertFalse(build_checks.broken(off))
+        self.assertEqual(rep["turns"][0]["models"], keys)          # the off_pattern WARN answers its turn
+        self.assertEqual(rep["turns"][1]["models"], [keys[1]])     # the schema WARN answers nothing
+        self.assertEqual(sorted(rep["turns"][0]["categories"]), keys)
+        self.assertEqual(rep["turns"][0]["categories"][keys[0]], ["look"])
+        cov = rep["coverage"]
+        self.assertEqual((cov["total"]["0"], cov["total"]["1"], cov["total"]["2"], cov["total"]["3+"]),
+                         (0, 1, 8, 0))                            # only the schema turn down to one model
+
+    def test_discriminating_power_is_a_count_and_not_only_a_rule(self):
+        """`can_fail` is the number the README quotes; the proxy behind it must be a counted number, not a rule
+        that can quietly stop counting."""
+        a = self.ref("a.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids)
+        b = self.ref("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids)
+        rep = self.report([a, b])
+        disc = rep["discriminating"]
+        self.assertEqual(disc["turns"], len(self.cids))
+        looks = [c for c in disc["categories"] if c["category"] == ref_report.LOOK]
+        self.assertEqual(len(looks), 1)
+        self.assertEqual(looks[0]["can_fail"], 0)
+        self.assertEqual(disc["can_fail"], sum(c["can_fail"] for c in disc["categories"]))
+        self.assertEqual(disc["can_fail"], len([r for r in rep["turns"] if r["recorded"] != ref_report.LOOK]))
+        self.assertEqual((disc["can_fail"], looks[0]["turns"]), (2, 7))    # 9 turns, 7 of them `look`
+
+    def test_disagreement_is_turn_weighted_per_run_and_the_union_is_kept(self):
+        """A model's share is its runs' differing turns over its runs' covered turns, so a short run weighs what it
+        covers: a mean of the runs' shares (61%) and the union of the model's runs (22%) are other numbers."""
+        change = {"tool_calls": [call("write", '{"path": "a.py", "content": "x"}')]}
+        looks = {cid: {"tool_calls": [call("read")]} for cid in self.cids}
+        short = {cid: dict(change) for cid in self.cids[:3]}           # three `look` turns, all taken as `change`
+        a1 = self.run_blocks("a1.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", [looks])          # differs on the 2 `<text>`
+        a2 = self.run_blocks("a2.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q4_K_M", [short])
+        b1 = self.run_blocks("b1.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", [looks])
+        dis = self.report_runs([a1, a2, b1])["disagreement"]
+        a = {d["model"]: d for d in dis["models"]}["qwen3.8-27b"]
+        self.assertEqual((a["runs"], a["covered"], a["differs"], a["pct"]), (2, 12, 5, 42))
+        self.assertEqual([(r["file"], r["covered"], r["differs"]) for r in a["per_run"]],
+                         [("a1.jsonl", 9, 2), ("a2.jsonl", 3, 3)])
+        self.assertNotEqual(a["pct"], round((100 * 2 / 9 + 100 * 3 / 3) / 2))
+        self.assertEqual(a["union"], {"covered": 9, "differs": 2, "pct": 22})      # `change` or `look` is `look`
+        b = {d["model"]: d for d in dis["models"]}["qwen3.8-flash-next"]
+        self.assertEqual((b["runs"], b["covered"], b["differs"], b["union"]["differs"]), (1, 9, 2, 2))
+        self.assertIn("25% (3/12) of those run-turns", self.text(self.report_runs([a1, a2, b1])))   # pair note
+
+    def test_disagreement_pairs_put_one_run_of_each_model_against_the_other(self):
+        """A pair is a run of one model against a run of the other on the turns both answered, summed over every
+        such pair: runs of one model are never paired with each other, and the sets must be disjoint to differ."""
+        change = {"tool_calls": [call("write", '{"path": "a.py", "content": "x"}')]}
+        looks = {cid: {"tool_calls": [call("read")]} for cid in self.cids}
+        first = dict(looks, **{cid: dict(change) for cid in self.cids[4:6]})   # `change` at two `look` turns
+        short = {cid: dict(change) for cid in self.cids[:3]}
+        a1 = self.run_blocks("a1.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", [first])
+        a2 = self.run_blocks("a2.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q4_K_M", [short])
+        b1 = self.run_blocks("b1.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", [looks])
+        dis = self.report_runs([a1, a2, b1])["disagreement"]
+        self.assertEqual(len(dis["pairs"]), 1)
+        pair = dis["pairs"][0]
+        self.assertEqual(pair["models"], "qwen3.8-27b ↔ qwen3.8-flash-next")
+        self.assertEqual((pair["run_pairs"], pair["covered"], pair["differs"], pair["pct"]), (2, 12, 5, 42))
+        self.assertEqual(pair["per_run"], [{"files": ["a1.jsonl", "b1.jsonl"], "covered": 9, "differs": 2},
+                                           {"files": ["a2.jsonl", "b1.jsonl"], "covered": 3, "differs": 3}])
+        self.assertNotEqual(pair["pct"], round((100 * 2 / 9 + 100 * 3 / 3) / 2))
+        self.assertEqual(pair["union"], {"covered": 9, "differs": 2, "pct": 22})   # a2 adds turns, not shared ones
+        json.dumps(dis)                                                             # no set in the document
+
+    def test_a_pair_of_runs_with_no_turn_in_common_is_not_counted(self):
+        """A run pair exists only where the two runs answered a turn together."""
+        look = {"tool_calls": [call("read")]}
+        a1 = self.run_blocks("a1.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", [{cid: dict(look) for cid in self.cids[:3]}])
+        b1 = self.run_blocks("b1.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF",
+                             [{cid: dict(look) for cid in self.cids[5:]}])
+        pair = self.report_runs([a1, b1])["disagreement"]["pairs"][0]
+        self.assertEqual((pair["run_pairs"], pair["covered"], pair["differs"], pair["per_run"]), (0, 0, 0, []))
+
+    def test_two_runs_of_one_model_with_the_same_file_name_report(self):
+        """States given from two folders can share a file name; sorting them must never compare their answers."""
+        change = {"tool_calls": [call("write", '{"path": "a.py", "content": "x"}')]}
+        look = {"tool_calls": [call("read")]}
+        a1 = self.run_blocks("a.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", [{self.cids[0]: dict(look)}])
+        a2 = self.run_blocks("a.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", [{self.cids[0]: dict(change)}])
+        b1 = self.run_blocks("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", [{self.cids[0]: dict(look)}])
+        b2 = self.run_blocks("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", [{self.cids[0]: dict(change)}])
+        dis = self.report_runs([a1, a2, b1, b2])["disagreement"]
+        self.assertEqual([(r["covered"], r["differs"]) for r in dis["models"][0]["per_run"]], [(1, 0), (1, 1)])
+        self.assertEqual(dis["pairs"][0]["run_pairs"], 4)
+
+    def test_a_run_with_two_categories_differs_only_without_the_recorded(self):  # passes-at-base: set rule pinned
+        """The rule is on sets: a run holding `look` and `change` at a `look` turn agrees with the recording, and
+        overlapping a run of the other model is not differing, though the sets are not equal."""
+        change = {"tool_calls": [call("write", '{"path": "a.py", "content": "x"}')]}
+        look = {"tool_calls": [call("read")]}
+        a = self.run_blocks("a.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0",
+                            [{self.cids[0]: dict(look)}, {self.cids[0]: dict(change)}])
+        b = self.run_blocks("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", [{self.cids[0]: dict(change)}])
+        dis = self.report_runs([a, b])["disagreement"]
+        self.assertEqual((dis["models"][0]["covered"], dis["models"][0]["differs"]), (1, 0))
+        self.assertEqual((dis["models"][1]["covered"], dis["models"][1]["differs"]), (1, 1))
+        self.assertEqual((dis["pairs"][0]["covered"], dis["pairs"][0]["differs"]), (1, 0))
+
+    def test_accepted_sizes_match_the_sidecar_build(self):  # passes-at-base: pins existing arithmetic
+        """Two models that take a category on a turn accept it there; one model alone does not, and the report's
+        accepted sets are the ones the sidecar build writes for the same files."""
+        change = {"tool_calls": [call("write", '{"path": "a.py", "content": "x"}')]}
+        looks = {cid: {"tool_calls": [call("read")]} for cid in self.cids}
+        a = self.ref("a.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids,
+                     blocks=[dict(looks, **{self.cids[0]: dict(change), self.cids[3]: dict(change)})])
+        b = self.ref("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids,
+                     blocks=[dict(looks, **{self.cids[0]: dict(change)})])
+        rep = self.report([a, b])
+        by_key = {t["key"]: t["accepted"] for t in rep["turns"]}
+        self.assertEqual(rep["turns"][0]["accepted"], ["change", "look"])    # both took `change` at a `look` turn
+        self.assertEqual(rep["turns"][3]["accepted"], ["<text>"])            # `change` by one, `look` by the other
+        self.assertEqual(rep["turns"][8]["accepted"], ["<text>", "look"])    # both took `look` at a `<text>` turn
+        self.assertEqual(rep["adds"]["sizes"], {"1": 7, "2": 2, "3": 0, "4": 0})
+        self.assertEqual(rep["adds"]["turns"], 2)
+        built = build_checks._build_all(self.fx_data, [a, b], min_runs=2)[0]
+        self.assertEqual(by_key, built)
+
+    def test_turn_broken_in_one_block_counts_once(self):  # passes-at-base: pins existing arithmetic
+        """The turn is covered once, with the category of the block that answered it, in the disagreement and in the
+        accepted set."""
+        change = {"tool_calls": [call("write", '{"path": "a.py", "content": "x"}')]}
+        broken = {"eval_result": "FAIL", "tool_calls": [call("read")]}
+        usable = {self.cids[0]: dict(change), self.cids[1]: {"tool_calls": [call("read")]}}
+        a = self.run_blocks("a.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", [{self.cids[0]: broken}, usable])
+        b = self.run_blocks("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", [dict(usable)])
+        rep = self.report_runs([a, b])
+        row = {r["file"]: r for r in rep["runs"]}["a.jsonl"]
+        self.assertEqual((row["usable"], row["broken"]), (2, 0))
+        dis = rep["disagreement"]
+        self.assertEqual([(r["covered"], r["differs"]) for r in dis["models"][0]["per_run"]], [(2, 1)])
+        self.assertEqual(dis["pairs"][0]["per_run"], [{"files": ["a.jsonl", "b.jsonl"], "covered": 2, "differs": 0}])
+        self.assertEqual(rep["turns"][0]["categories"],
+                         {"qwen3.8-27b": ["change"], "qwen3.8-flash-next": ["change"]})
+        self.assertEqual(rep["turns"][0]["accepted"], ["change", "look"])
+
+    def test_min_runs_above_three_counts_the_3plus_bucket(self):  # passes-at-base: pins existing arithmetic
+        """Three models that all took `change` at a turn do not make it accepted under `--min-runs 4`, and the `3+`
+        bucket is below the minimum there, because it cannot tell how far inside it a turn is."""
+        change = {self.cids[0]: {"tool_calls": [call("write", '{"path": "a.py", "content": "x"}')]}}
+        runs = [self.run_blocks("%s.jsonl" % n, m, [dict(change)]) for n, m in
+                (("a", "unsloth/Qwen3.8-27B-GGUF"), ("b", "openai/gpt-5.1-codex"), ("c", "anthropic/Claude-4-Sonnet"))]
+        four = self.report_runs(runs, min_runs=4)
+        self.assertEqual(four["turns"][0]["accepted"], ["look"])
+        self.assertEqual(four["coverage"]["total"]["3+"], 1)
+        self.assertEqual(four["coverage"]["below_min"], 9)
+        three = self.report_runs(runs, min_runs=3)
+        self.assertEqual(three["turns"][0]["accepted"], ["change", "look"])
+        self.assertEqual(three["coverage"]["below_min"], 8)
+
+    def test_band_boundary_lands_in_the_upper_band(self):
+        """A turn of exactly `BAND_STEP` tokens is the first turn of the higher band, and its neighbour the last of
+        the lower one: off-by-one here quietly moves turns between rows of the coverage table."""
+        fx = synthetic_fixture()
+        fx["turns"][1]["prompt_tokens"] = results.BAND_STEP - 1     # S1_turn_0, the last token of 0-32k
+        fx["turns"][2]["prompt_tokens"] = results.BAND_STEP        # main_turn_1, the first token of 32-64k
+        fx_path = write_fixture(fx, self.dir, "boundary.json.gz")
+        data = replay.load_fixture(fx_path)
+        cids = [replay.case_id(pos, e) for pos, e in enumerate(data["turns"], 1) if e.get("kind") != "compaction"]
+        a = self.ref("ba.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", cids)
+        b = self.ref("bb.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", cids)
+        rep = ref_report.collect(fx_path, build_checks.read_refs([a, b]), vocabulary.Vocabulary.default(), 2,
+                                 build_checks.model_key, build_checks.broken)
+        rows = {r["key"]: r for r in rep["turns"]}
+        self.assertEqual(rows["S1/0/turn/0"]["band"], "0-32k")
+        self.assertEqual(rows["main/0/turn/1"]["band"], "32-64k")
+        self.assertEqual((rows["S1/0/turn/0"]["band_index"], rows["main/0/turn/1"]["band_index"]), (0, 1))
+        cells = {(c["group"], c["band"]): c["turns"] for c in rep["coverage"]["cells"]}
+        self.assertEqual(cells[("main", "0-32k")], 5)
+        self.assertEqual(cells[("main", "32-64k")], 1)
+        self.assertEqual(cells[("subagent", "0-32k")], 3)
+
+    def test_recording_model_in_references_is_disclosed(self):
+        """The recording's own model answering its own turns is the weakest thing about a reference set, and the
+        report has to say it; a set without it must not say it either."""
+        recorded = build_checks.model_key(synthetic_fixture()["model"])
+        a = self.ref("a.jsonl", "unsloth/Recorded-Model-GGUF:Q8_0", self.cids)
+        b = self.ref("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids)
+        rep = self.report([a, b])
+        self.assertTrue(rep["fixture"]["model_in_references"])
+        self.assertEqual(rep["fixture"]["model"], recorded)
+        text = self.text(rep)
+        self.assertIn("the recording's own model (%s) is one of the reference models" % recorded, text)
+        c = self.ref("c.jsonl", "Meta-Llama/Llama-3.3-70B:Q4_K_M", self.cids)
+        d = self.ref("d.jsonl", "openai/gpt-5.1-codex", self.cids)
+        rep2 = self.report([c, d])
+        self.assertFalse(rep2["fixture"]["model_in_references"])
+        self.assertNotIn("the recording's own model", self.text(rep2))
+
+    def test_one_vendor_line_is_one_family(self):
+        """A vendor line written two ways — with the org as a name, with its version glued on — is one family, or a
+        set that is really one family says nothing about diversity."""
+        for key in ("meta-llama-3.1-70b", "llama3.3-70b", "llama-3.1-70b", "llama3-8b",
+                    build_checks.model_key("unsloth/Meta-Llama-3.1-8B"),
+                    build_checks.model_key("meta-ai/Meta-Llama-3.2-11B-Vision")):
+            self.assertEqual(ref_report.family(key), "llama", key)
+        for key, fam in (("qwen3.8-27b", "qwen"), ("qwen3-8b", "qwen"), ("gpt-5.1-codex", "gpt"),
+                         ("gemma2-9b", "gemma"), ("gpt-oss-20b", "gpt")):
+            self.assertEqual(ref_report.family(key), fam, key)
+        a = self.ref("va.jsonl", "unsloth/Meta-Llama-3.1-8B:Q4_K_M", self.cids)
+        b = self.ref("vb.jsonl", "meta-llama/Llama-3.1-70B", self.cids)
+        rep = self.report([a, b])
+        self.assertEqual(rep["families"], ["llama"])
+        self.assertEqual(rep["warning"], "all reference models are of one family (llama): accepted steps reflect "
+                                         "that family's habits")
+        c = self.ref("vc.jsonl", "unsloth/Qwen3.8-27B-GGUF", self.cids)
+        rep2 = self.report([a, c])
+        self.assertEqual(rep2["families"], ["llama", "qwen"])
+        self.assertIsNone(rep2["warning"])
+        self.assertEqual(build_checks.family_notes(build_checks.read_refs([a, c])), [])
+        d = self.ref("vd.jsonl", "openai/gpt-5.1-codex", self.cids)
+        rep3 = self.report([c, d])
+        self.assertEqual(rep3["families"], ["gpt", "qwen"])
+        self.assertIsNone(rep3["warning"])
+        self.assertEqual(build_checks.family_notes(build_checks.read_refs([c, d])), [])
+
+    def test_family_is_the_base_lineage(self):
+        """A family is the base lineage with version numbers stripped: qwen3, qwen3.8 and qwen2.5 are one family, a
+        different line that merely starts like a lineage ('phind') is not."""
+        table = (("qwen3.8-27b", "qwen"), ("qwen3-8b", "qwen"), ("qwen2.5-coder", "qwen"), ("qwq-32b", "qwq"),
+                 ("llama3.3-70b", "llama"), ("meta-llama-3.1-70b", "llama"), ("gemma2-9b", "gemma"),
+                 ("paligemma-3b", "gemma"), ("deepseek-v3", "deepseek"), ("deepseekcoder", "deepseek"),
+                 ("mistral7b", "mistral"), ("phi4", "phi"), ("phind-codellama", "phind"),
+                 ("gpt-5.1-codex", "gpt"), ("o3-mini", "o"), ("4o", "4o"), ("chatglm3-6b", "glm"),
+                 ("c4ai-command-r", "command"), ("?", "?"), ("", "?"))
+        for key, fam in table:
+            self.assertEqual(ref_report.family(key), fam, key)
+
+    def test_warning_and_accepted_notes_come_from_one_list(self):
+        """The printed warning and the sidecar's `accepted_notes` read the same reference models, a run whose every
+        answer is broken included: a family that only failed still says the set is not of one family."""
+        broken = {"tool_calls": [{"id": "c1", "type": "function",
+                                  "function": {"name": "read", "arguments": "{oops"}}]}   # regrades to FAIL
+        a = self.ref("na.jsonl", "unsloth/Qwen3-8B-GGUF", self.cids)
+        b = self.ref("nb.jsonl", "unsloth/Qwen3.8-27B-GGUF", self.cids)
+        c = self.ref("nc.jsonl", "Meta-Llama/Llama-3.3-70B", self.cids,
+                     blocks=[{cid: dict(broken) for cid in self.cids}])
+        rep = self.report([a, b])
+        warn = "all reference models are of one family (qwen): accepted steps reflect that family's habits"
+        self.assertEqual(rep["families"], ["qwen"])
+        self.assertEqual(rep["warning"], warn)
+        self.assertEqual(build_checks.family_notes(build_checks.read_refs([a, b])), [warn])
+        rep = self.report([a, b, c])
+        self.assertEqual(rep["families"], ["llama", "qwen"])
+        self.assertIsNone(rep["warning"])
+        self.assertEqual(build_checks.family_notes(build_checks.read_refs([a, b, c])), [])
+        checks = os.path.join(self.dir, "fx.checks.json")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            build_checks.main(["--fixture", self.fx, "--checks", checks, a, b, c])
+        with open(checks, encoding="utf-8") as f:
+            self.assertNotIn("accepted_notes", json.load(f))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            build_checks.main(["--fixture", self.fx, "--checks", checks, a, b])
+        with open(checks, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["accepted_notes"], [self.report([a, b])["warning"]])
+
+    def test_report_and_sidecar_both_read_reference_models(self):
+        """Both consumers take their models from `ref_report.reference_models`: when it names another set, the report's
+        warning and the sidecar's note both follow it, so neither keeps a list of its own."""
+        a = self.ref("ra.jsonl", "unsloth/Qwen3-8B-GGUF", self.cids)
+        b = self.ref("rb.jsonl", "unsloth/Qwen3.8-27B-GGUF", self.cids)
+        with mock.patch.object(ref_report, "reference_models", return_value=["gemma2-9b"]):
+            warning = self.report([a, b])["warning"]
+            notes = build_checks.family_notes(build_checks.read_refs([a, b]))
+        self.assertIn("(gemma)", warning)
+        self.assertEqual(notes, [warning])
+
+    def test_unknown_model_id_is_never_a_relative(self):
+        """A run that recorded no model id is of an unknown family: it may be of any family, so it neither joins the
+        set's family nor lets the set claim it is alone."""
+        known1 = self.ref("u1.jsonl", "unsloth/Qwen3.8-27B-GGUF", self.cids)
+        known2 = self.ref("u2.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids)
+        blank = self.ref("u3.jsonl", "", self.cids)
+        none = self.ref("u4.jsonl", None, self.cids)
+        self.assertEqual(self.report([known1, known2])["warning"],
+                         "all reference models are of one family (qwen): accepted steps reflect that family's "
+                         "habits")
+        self.assertIsNone(self.report([known1, known2, blank])["warning"])
+        self.assertIsNone(self.report([blank, none])["warning"])
+        self.assertEqual(ref_report.families_of(["?", ""]), ["?"])
+        self.assertIsNone(ref_report.family_warning(["qwen3.8-27b", "qwen3.8-flash-next", "?"]))
+        self.assertIsNone(ref_report.family_warning([]))
+
+    def test_singular_and_min_runs_wording(self):
+        """One of anything reads as one, and the count a turn needs comes from --min-runs, not from the word two."""
+        a = self.ref("wa.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids)
+        b = self.ref("wb.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids[1:])
+        rep = self.report([a, b])
+        self.assertEqual(rep["coverage"]["below_min"], 1)
+        self.assertEqual(rep["coverage"]["headline"], "1 of 9 turns is covered by fewer than 2 models: its accepted "
+                                                      "step is the recording's only")
+        text = self.text(rep)
+        self.assertIn("(1 compaction excluded)", text)
+        self.assertNotIn("1 compactions excluded", text)
+        self.assertIn("those need two such models", text)
+        self.assertIn("a step needs 2 models", text)
+        rep3 = self.report([a, b], min_runs=3)
+        text3 = self.text(rep3)
+        self.assertIn("those need three such models", text3)
+        self.assertNotIn("those need two such models", text3)
+        self.assertIn("a step needs 3 models", text3)
+
+    def test_header_that_records_no_selection_mapping_still_reports(self):
+        """A header may store a preset name or a list where the selection mapping belongs, and no request mapping at
+        all. Those used to crash the report after the sidecar was already written; they read as no selection and no
+        request now, and a rebuild through them still returns 0."""
+        a = self.ref("sa.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids,
+                     header={"preset": None, "selection": "full"})
+        b = self.ref("sb.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids,
+                     header={"selection": ["full"], "request": "t=0.6"})
+        checks = os.path.join(self.dir, "fx.checks.json")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = build_checks.main(["--fixture", self.fx, "--checks", checks, a, b])
+        self.assertEqual(rc, 0, out.getvalue())
+        self.assertIn("accepted steps for", out.getvalue())
+        self.assertIn("in line", out.getvalue())
+        rep = self.report([a, b])
+        self.assertEqual([r["selection"] for r in rep["runs"]], ["full", "full"])
+        self.assertEqual([r["temperature"] for r in rep["runs"]], [0.6, None])
+
+    def test_rebuild_loop_says_the_report_failed_when_the_sidecar_is_written(self):
+        """A failure after the write must not be reported as if nothing had been written."""
+        a = self.ref("la.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids)
+        b = self.ref("lb.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids)
+        checks = os.path.join(self.dir, "fx.checks.json")
+        err = io.StringIO()
+        with mock.patch.object(replay, "shipped_fixtures", return_value=["fx"]), \
+             mock.patch.object(replay, "shipped_fixture_path", return_value=self.fx), \
+             mock.patch.object(replay, "checks_path", return_value=checks), \
+             mock.patch.object(ref_report, "collect", side_effect=RuntimeError("the report broke")):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = build_checks.main([a, b])
+        self.assertEqual(rc, 1)
+        text = err.getvalue()
+        self.assertIn("fx: sidecar written, report failed (the report broke)", text)
+        self.assertNotIn("no sidecar written", text)
+        with open(checks, encoding="utf-8") as f:
+            self.assertIn("accepted", json.load(f))          # and the sidecar really is there
+
+    def test_report_reads_the_vocabulary_of_the_checks_file_named(self):
+        """`--report --checks FILE` counts categories with FILE's vocabulary, not with the sidecar found next to
+        the fixture; a sidecar that cannot be read is an error and not a silent fallback."""
+        a = self.ref("ca.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids)
+        b = self.ref("cb.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids)
+        base = os.path.join(self.dir, "fx.checks.json")
+        alt = os.path.join(self.dir, "alt.checks.json")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            build_checks.main(["--fixture", self.fx, "--checks", base, a, b])
+        with open(alt, "w", encoding="utf-8") as f:
+            json.dump({"vocabulary": {"tools": {"read": {"category": "change"}}}}, f)
+
+        def document(path):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                rc = build_checks.main(["--report", "--format", "json", "--fixture", self.fx, "--checks", path,
+                                        a, b])
+            self.assertEqual(rc, 0)
+            return json.loads(out.getvalue())
+
+        cats = lambda doc: {c["category"]: c["turns"] for c in doc["discriminating"]["categories"]}
+        same, other = cats(document(base)), cats(document(alt))
+        self.assertEqual(same[ref_report.LOOK], 7)                   # the default vocabulary: read is a look
+        self.assertEqual(other.get(ref_report.LOOK, 0), 0)           # this sidecar calls `read` a `change`
+        self.assertEqual(other["change"], 3)
+        self.assertEqual(document(alt)["discriminating"]["can_fail"], 9)   # nothing is a `look` step there now
+
+        missing = os.path.join(self.dir, "no-such.checks.json")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit):
+                build_checks.main(["--report", "--fixture", self.fx, "--checks", missing, a, b])
+        self.assertIn("sidecar file not found: " + missing, err.getvalue())
+
+    def test_readme_without_write_readme_is_an_error(self):
+        """`--readme` only names the file `--write-readme` rewrites; on its own it used to be a silent no-op."""
+        a = self.ref("oa.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids)
+        b = self.ref("ob.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids)
+        readme = os.path.join(self.dir, "README.txt")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit):
+                build_checks.main(["--fixture", self.fx, "--readme", readme, a, b])
+        self.assertIn("--readme names the README --write-readme rewrites", err.getvalue())
+        self.assertFalse(os.path.exists(readme))
+
+    def test_readme_lines_disclose_the_recording_model(self):
+        """The generated README block quotes "answers from two or more reference models"; when one of those models
+        is the recording's own, the block has to say so, the way the report and README.md do."""
+        recorded = build_checks.model_key(synthetic_fixture()["model"])
+        a = self.ref("ma.jsonl", "unsloth/Recorded-Model-GGUF:Q8_0", self.cids)
+        b = self.ref("mb.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids)
+        text = "\n".join(ref_report.readme_lines(self.report([a, b])))
+        self.assertIn("One of these models (%s) is the recording's own" % recorded, text)
+        self.assertIn("recording agreeing with itself", text)
+        c = self.ref("mc.jsonl", "Meta-Llama/Llama-3.3-70B:Q4_K_M", self.cids)
+        text2 = "\n".join(ref_report.readme_lines(self.report([b, c])))
+        self.assertNotIn("recording's own", text2)
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_write_readme_replaces_only_its_block(self):
+        a = self.ref("a.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids)
+        b = self.ref("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S", self.cids)
+        c = self.ref("c.jsonl", "Meta-Llama/Llama-3.3-70B:Q4_K_M", self.cids)
+        readme = os.path.join(self.dir, "README.txt")
+        with open(readme, "w", encoding="utf-8") as f:
+            f.write("Hand-written rule text.\n")
+        checks = os.path.join(self.dir, "fx.checks.json")
+        args = ["--fixture", self.fx, "--checks", checks, "--write-readme", "--readme", readme]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = build_checks.main(args + [a, b])
+        self.assertEqual(rc, 0)
+        text = self.read(readme)
+        self.assertTrue(text.startswith("Hand-written rule text."))
+        self.assertIn("2 reference models, from 1 family (qwen).", text)
+        self.assertIn(ref_report.README_END, text)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            build_checks.main(args + [a, b])
+        self.assertEqual(self.read(readme), text)                          # rewriting the block is idempotent
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            build_checks.main(args + [a, b, c])
+        text2 = self.read(readme)
+        self.assertIn("3 reference models, from 2 families (llama, qwen).", text2)
+        self.assertIn("Hand-written rule text.", text2)
+        self.assertEqual(text2.count(ref_report.README_BEGIN), 1)
+        self.assertEqual(text2.count(ref_report.README_END), 1)
 
 
 if __name__ == "__main__":

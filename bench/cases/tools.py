@@ -1,25 +1,7 @@
-"""Shared tool-name alias, argument path and shell tokenization helpers (used by grading, context checks and chat
+"""Shared tool-name, argument path and shell tokenization helpers (used by grading, context checks and chat
 transcripts)."""
 
 import re
-
-# Other agents' tool names (Qwen Code) mapped to the omp ones the benchmark knows.
-ALIASES = {
-    "run_shell_command": "bash",
-    "read_file": "read",
-    "write_file": "write",
-    "replace": "edit",
-    "todo_write": "todo",
-    "grep_search": "grep",
-    "list_directory": "glob",
-    "web_fetch": "fetch",
-    "read_many_files": "read",
-}
-
-
-def canonical_name(name):
-    """Map an aliased tool name to its canonical omp name."""
-    return ALIASES.get(name, name)
 
 
 def call_name(call):

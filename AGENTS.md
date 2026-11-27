@@ -40,7 +40,13 @@ notes: layout, rules and the design decisions below. User documentation is `READ
     sample with `--sample`; refuses stored reasoning unless `--allow-reasoning`; without `--fixture` it rebuilds the
     sidecar of the fixture the added runs record, and refuses to guess when they record none it can find),
     `build_checks.py` (rebuilds a fixture's sidecar from the reference states whose header records that fixture, at
-    least 2 of them; counts distinct models; `--fixture NAME|FILE`, or every shipped fixture to its own sidecar),
+    least 2 of them; counts distinct models; `--fixture NAME|FILE`, or every shipped fixture to its own sidecar;
+    `--report` — and, after a rebuild, the same report — prints what the set is worth through `tools/ref_report.py`:
+    the runs behind the sidecar, coverage per stream group and context band, what the references add, where they
+    disagree with the recording, and the warning when all the reference models are of one family (a family is the base
+    lineage, version numbers stripped: qwen3 and qwen3.8 are qwen; a rebuild also stores it as the sidecar's derived
+    `accepted_notes`); `--format tui|markdown|json`, `--write-readme`,
+    `--readme FILE`),
     `replay_divergence.py` (divergence matrix and split
     turns), `noise_floor.py` (pairwise noise floor across repeated runs of one configuration).
   - Testing: `mock_server.py` (llamacpp, mtplx, generic, ollama, lmstudio, mlx-dspark, mlx_lm flavours on 127.0.0.1,

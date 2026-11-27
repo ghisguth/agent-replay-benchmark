@@ -2296,5 +2296,8 @@
     "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0_e-none_think-off_20261110-214433.jsonl",
     "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-101551.jsonl",
     "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_e-none_think-off_20261110-211505.jsonl"
+  ],
+  "accepted_notes": [
+    "all reference models are of one family (qwen): accepted steps reflect that family's habits"
   ]
 }

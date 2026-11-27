@@ -266,6 +266,17 @@ names:
   for `read`/`write`/`edit`, equal or subset/superset program set for `bash`, or equal/parent/child directory for
   `grep`/`find`/`glob`/`ls`. Omitted when viewing one of the reference runs listed in the sidecar.
 
+**How strong is the reference set**: The shipped set is **2 models** (Qwen3.8-27B and Qwen3.8-Flash-Next, plus quants
+and repeated runs of them), **one family**; the recording is of the second of the two, so a two-model agreement is one
+family's habit counted twice. **468 of the 469** graded turns have usable answers from two or more reference models, and
+the check can fail on **224** of them: on the other 245 the recording took a `look` step, and `look` is accepted
+everywhere. `python3 tools/build_checks.py --report` prints the whole set — the runs behind the sidecar, coverage by
+stream group and context band, what the references add to the recording (`57` turns accept more than the recording's own
+step, `412` accept exactly one), where the reference models differ from the recording (`12%` and `13%` of the turns each
+run answered, counted run by run, and `10%` between a run of one model and a run of the other), and the diversity
+warning. A rebuild prints the same report and stores the warning in the sidecar as `accepted_notes`; `--format markdown`
+and `--format json` give the same numbers as a document. See `fixtures/refs/README.txt`.
+
 ### Reading the numbers
 
 - **Intervals on shares (`50% (38-62)`)**: Every percentage over a set of requests (`PASS %`, `Not FAIL %`,
