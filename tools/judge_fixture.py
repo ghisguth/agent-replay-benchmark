@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import omp_fixture  # noqa: E402
+from fixture_pool import message_key
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_OUT = os.path.join(ROOT, "fixtures", "judge.json.gz")
@@ -59,7 +60,7 @@ def build_judge_fixture(data: dict, row: int, tokens: Optional[Dict[int, int]] =
     index: Dict[str, int] = {}
 
     def idx(m: dict) -> int:
-        key = json.dumps(m, sort_keys=True)
+        key = message_key(m)
         if key not in index:
             index[key] = len(pool)
             pool.append(m)

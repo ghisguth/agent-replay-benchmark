@@ -585,6 +585,19 @@ class _StreamAcc:
         return ret
 
 
+def assemble_stream(chunks, start_time=0.0):
+    """Assemble a streamed answer out of decoded SSE chunks with the replay side's own accumulator: (text,
+    reasoning, tool_calls, finish_reason, stream_error). No generation caps, no telemetry, no metrics: for a tool
+    that rebuilds a recorded answer from a stored stream instead of sending one (tools/capture_fixture.py)."""
+    acc = _StreamAcc(start_time, 10 ** 15, 10 ** 15, {})  # the caps never bite: this assembles, not watches, a stream
+    for i, chunk in enumerate(chunks):
+        acc.feed(chunk, start_time + i * 0.001)
+    inline = [b for b in _THINK.findall(acc.text) if b]
+    text = _THINK.sub("", acc.text).strip()
+    reasoning = "\n".join(([acc.reasoning] if acc.reasoning else []) + inline)
+    return text, reasoning, acc.tool_calls, acc.finish_reason, acc.stream_error
+
+
 def _debug(message):
     """REPLAY_BENCH_DEBUG=1: one line of what the transport saw, on stderr."""
     if os.environ.get("REPLAY_BENCH_DEBUG") == "1":

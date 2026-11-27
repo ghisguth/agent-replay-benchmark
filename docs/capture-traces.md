@@ -1,13 +1,111 @@
-This page applies to sessions recorded with omp (oh-my-pi); other agents are not supported.
+Two ways in. Point *any* OpenAI-compatible agent at the capture proxy and build a fixture from what the proxy
+recorded — a request seen on the wire is exact by definition, nothing is rebuilt (section 1). Or take a recorded
+omp (oh-my-pi) session, which does not store its requests, and rebuild every request from it, exactly, with proof
+(sections 2–6). Raw agent sessions, proxy dumps and server logs never go into git (`sources/` and `captures/` are
+gitignored); only the redacted fixture is committed.
 
 # Capturing sessions and building fixtures
 
-A replay fixture is built from a recorded omp session plus a snapshot of what the session does not store (system
-prompt, tool schemas, request parameters). This page covers the whole chain: record, snapshot, prove, build.
-Raw sessions, proxy dumps and server logs never go into git (`sources/` and `captures/` are gitignored); only the
-redacted fixture is committed.
+## 1. Any agent: capture through the proxy
 
-## 1. Record the omp session
+Any agent that can send OpenAI-compatible chat-completions requests to a base URL you control becomes a fixture
+source: Claude Code, Codex, or whatever your compatibility layer can dress up. There is nothing to rebuild, so
+there is nothing to prove — but everything the agent said and saw is in the dump, so the privacy rules below
+matter even more.
+
+Run the task with the agent pointed at the capture proxy instead of the server (same server and model you would
+benchmark, or the proxy is useless):
+
+```zsh
+python3 tools/proxy.py --target http://localhost:8133 --port 18133 --host 127.0.0.1 --topic my-run -q
+```
+
+Put `http://127.0.0.1:18133/v1` in the agent's `OPENAI_BASE_URL` / provider settings and run the session. The
+proxy stores every request/response *body* pair as `captures/dumps/my-run/<ms>_req.json` and `<ms>_resp.json`.
+Two capture properties to know:
+
+- **No headers are captured.** The proxy writes request and response bodies only, so an `Authorization` header,
+  and with it the API key, never reaches the dump.
+- **Bodies are stored as forwarded.** With `--gemini-thought-signatures`, the recorded request is the
+  signature-restored body that went to the server, not what the agent sent. A `stream: true` response lands as
+  raw SSE text; the builder assembles the recorded answer out of it.
+
+Build a fixture from the dump (fixture v1, the same format `tools/omp_fixture.py` writes, so `--preset` rules
+and grading carry over as they are):
+
+```zsh
+python3 tools/capture_fixture.py build --capture captures/dumps/my-run -o fixtures/my-agent-1.json.gz \
+    --redact sources/redact.json --names sources/names.json
+```
+
+It keeps `POST …/chat/completions` payloads — side calls (embeddings, model listings, title generation) are
+recognized by their body (no `messages`, or no `tools` with a tiny prompt under a system prompt no
+tool-carrying request in the capture uses), skipped and listed with reasons; `--keep REGEX` / `--skip REGEX`
+match the system prompt's first line to override. A request whose recorded answer carries nothing (an error
+page, a JSON error body, an empty response file) is skipped with that reason, so a failed turn never becomes a
+silent turn with an empty answer; a stream with no `data: [DONE]` and no usage chunk is kept as far as it goes
+and listed as a warning. `--names FILE`, `--keep` / `--skip` and a capture with nothing to keep are reported as
+one line, exit 2. The rest it derives:
+
+- **Streams**: chains of requests where each one's messages extend the previous one's by prefix, separated by
+  the request's *whole* system message (not a line of it: a prompt with an added block, or a second agent whose
+  prompt opens the same way, is a different prompt). The longest chain is `main`, the others are subagents,
+  labelled by a slug of their first user message or system prompt **after redaction**, in order of first
+  appearance — the name goes into every entry id, label and report row, so naming it off the raw text would
+  publish whatever the first message named. Parallel subagents stay interleaved in the dump order, because that
+  is what makes cache behaviour realistic.
+- **Compactions**: a request whose messages are no extension of its chain's previous one, that restarts shorter under
+  the exact system prompt another stream already sent, is that stream's next epoch **only on evidence**: its first
+  post-system message must be one that stream has never sent (a compaction replaces the history with a summary), and it
+  must carry the text of one of that stream's earlier turns' answers — that turn is marked `kind: "compaction"` with its
+  `epoch`, as `tools/omp_fixture.py` writes it. Without the evidence the request starts a new stream and the build
+  prints the decision (`same system prompt as main, no compaction evidence -> new stream NAME`). The trade-off, stated
+  up front: an agent that hands over with a *paraphrased* summary, or a continuation that quotes an earlier answer to
+  carry on, shows up as another stream instead of an epoch boundary. Guessing an epoch is the worse error, because it
+  moves every later request of the chain into another epoch and marks a working turn as the compaction call
+  `--preset compaction` runs up to.
+  A request whose system prompt is not the same as another stream's but opens with the same first line (or a prefix
+  of it) — a block added mid-session, say — also becomes a stream of its own, and the build prints one stderr line
+  naming both streams and the dump file (`shares its first line`); the grouping is unchanged.
+  Not detected: a compaction done by a separate summariser request (its own system prompt, no tools, the whole
+  history). It extends no chain and shares no system prompt with one, so it becomes a stream of one entry; the
+  summary it wrote is not the answer of any earlier turn of the chain, so the chain's next epoch has no evidence
+  and starts yet another stream. Detection is deferred until a real capture shows the shape.
+- **Token counts**: the captured ones are kept (`recorded_prompt_tokens = prompt_tokens = usage.prompt_tokens`,
+  `prompt_tokens_recounted: false`), since redaction moves them and there is no local tokenizer for an
+  arbitrary model. A response with no usage chunk leaves `recorded_prompt_tokens` unset and writes an estimate
+  of the whole request body into `prompt_tokens` — an estimate, never a measurement, and never a 0, because a 0
+  makes `--max-context` and the size presets accept any prompt size. Re-count through a server as a separate
+  explicit step — it *sends requests*, so ask before pointing it at a server someone else uses:
+
+```zsh
+python3 tools/capture_fixture.py build --capture captures/dumps/my-run -o fixtures/my-agent-1.json.gz --recount http://localhost:8133/v1
+python3 tools/capture_fixture.py check fixtures/my-agent-1.json.gz --redact sources/redact.json --names sources/names.json
+```
+
+Redaction and the PII scan are the same as the omp path — one shared module (`tools/redaction.py`), one rules file
+(`sources/redact.json`), one `--names` file, fail on any hit *before* anything is written; the tool never writes outside
+`-o` and the `NAME.checks.json` sidecar beside it. The sidecar's own strings go through the same redaction and are
+scanned with the fixture, because `captured_tools` survives every rebuild of the sidecar and a tool name can be a
+person's name (`mcp__janedoe__files`). `check` rescans the stored fixture *and* the sidecar beside it. Redaction covers
+every home-directory spelling into one neutral one: `/Users/…`, `/home/…` and `~/…` (not the rescan's allowlisted
+placeholders `~/.omp` and `~/path`). The sidecar starter carries
+`fixture_sha256`, the tool names with call counts (`captured_tools`) and a guessed `vocabulary` block: a built-in name
+(`omp`, `claude-code`, `codex`) when every tool name seen matches that table, `{}` otherwise for you to fill in inline
+(the `claude-code` and `codex` tables are read off public docs, not off a capture — correct the roles and argument keys
+against your real agent). Accepted steps are not guessed: run the fixture and `make add-ref FILE=states/run.jsonl`
+twice, from two models, and `tools/build_checks.py` fills the sidecar from the references.
+
+A built fixture that is not in `fixtures/` is replayed by path —
+`python3 replay_bench.py --preset full --fixture my/fixture.json.gz --endpoint ...`; once redacted, checked and put into
+`fixtures/` it is a fixture of the checkout by name like any other, and `--list-fixtures` describes it. Note that
+`params` of every entry carries `stream: true`: the replay always streams, so a captured non-streamed request replays
+streamed and is graded against the recorded answer assembled from the body the server actually sent.
+
+## 2. Record the omp session
+
+An omp session plus a snapshot of what the session does not store (system prompt, tool schemas, request
+parameters) is the second path. It covers the whole chain: record, snapshot, prove, build.
 
 Run the task in omp as usual, on the model under test. Sessions are written to
 `~/.omp/agent/sessions/<cwd-slug>/<timestamp>_<id>.jsonl`, where the slug is the working directory with `/` turned
@@ -24,14 +122,14 @@ What a session holds:
 
 What it does not hold: the main agent's system prompt text (only its digest), the tool schemas, the request
 parameters, how omp turns entries into chat messages, requests omp dropped, and the compaction request itself.
-The tools rebuild those from the snapshot (section 2) and omp's source.
+The tools rebuild those from the snapshot (section 3) and omp's source.
 
 Check what a session contains:
 ```zsh
 python3 tools/omp_session.py sources/<session>.jsonl --turns
 ```
 
-## 2. Snapshot: system prompt, tools, request parameters
+## 3. Snapshot: system prompt, tools, request parameters
 
 One short omp session through the capture proxy gives the missing pieces. Use the same omp version and the same
 checkout as the session you want to replay (the prompt carries the cwd, AGENTS.md and the skill list).
@@ -68,7 +166,7 @@ python3 tools/omp_requests.py snapshot --capture captures/dumps/my-snapshot \
 Request parameters seen in a capture: `stream: true`, `stream_options.include_usage`, `max_completion_tokens`,
 `chat_template_kwargs`, no temperature unless omp was configured with one.
 
-## 3. Prove the rebuild is exact
+## 4. Prove the rebuild is exact
 
 A fixture is built only from streams that rebuild exactly.
 
@@ -106,7 +204,7 @@ A fixture is built only from streams that rebuild exactly.
    It prints a per-stream table and the mismatching turns; compaction calls are checked against the log by
    value. `omp_tokens.py count REQUEST.json ...` counts built request bodies directly.
 
-## 4. Build and check the fixture
+## 5. Build and check the fixture
 
 Redaction rules are a JSON list of `[regex, replacement]` pairs, applied in order to every string. They contain
 real names and paths, so the file lives in gitignored `sources/redact.json` and is never committed:
@@ -140,7 +238,7 @@ redact and names files are optional; a missing redact file is skipped with a not
 Fixtures are gzipped JSON with a shared message pool; keep them small (well under 50 MB). The user decides what
 session content may be published, since transcripts quote the checked-out code.
 
-## 5. Ship it
+## 6. Ship it
 
 Put the built file in `fixtures/` (the build above writes it there) and it is a fixture of the checkout: addressed by
 name from then on, never by path — `python3 replay_bench.py --fixture <name> --endpoint ...`,

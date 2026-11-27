@@ -411,7 +411,7 @@ _CODEX_TOOLS = {
                    "collect_paths": True, "primary_arg": "path"},
 }
 
-_BUILTINS = {
+BUILTINS = {
     "omp": (_OMP_TOOLS, [{"tool": "read", "arg": "path", "prefix": "proc://"}], _OMP_SCRATCH),
     "claude-code": (_CLAUDE_TOOLS, [], ["/tmp/", "$TMPDIR/", "${TMPDIR}/", "/dev/null"]),
     "codex": (_CODEX_TOOLS, [], ["/tmp/", "$TMPDIR/", "${TMPDIR}/", "/dev/null"]),
@@ -713,7 +713,7 @@ def _parse(spec):
     name that is not one of the built-ins, a block that is not an object, a `tools` that is not an object and a
     tool entry that is not an object each warn once on stderr and keep the built-in omp vocabulary."""
     if isinstance(spec, str):
-        builtin = _BUILTINS.get(spec)
+        builtin = BUILTINS.get(spec)
         if builtin is None:
             print("checks: vocabulary %r is not a built-in name (omp, claude-code, codex); using the built-in "
                   "omp one" % spec, file=sys.stderr)
@@ -738,7 +738,7 @@ def _parse(spec):
     return Vocabulary("custom", tools, spec.get("wait"), scratch)
 
 
-_BUILTIN_VOCABS = {name: Vocabulary(name, tools, wait, scratch) for name, (tools, wait, scratch) in _BUILTINS.items()}
+_BUILTIN_VOCABS = {name: Vocabulary(name, tools, wait, scratch) for name, (tools, wait, scratch) in BUILTINS.items()}
 _DEFAULT = _BUILTIN_VOCABS["omp"]
 _CACHE = {}   # id(checks) -> (checks, Vocabulary); strong refs so ids never get reused out from under us
 

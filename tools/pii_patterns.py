@@ -21,7 +21,7 @@ PATTERNS: Dict[str, str] = {
     'pii:phone': r'(?<![\d.])\+?1?[ (-]?\d{3}[) -]\d{3}-\d{4}\b',
     'pii:ip': r'\b(?:\d{1,3}\.){3}\d{1,3}\b',
     'pii:ipv6 link': r'fe80::[0-9a-f:]+',
-    'id:home path': r'/Users/[A-Za-z0-9._-]+',
+    'id:home path': r'/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+',
     'id:hostname': r'(?i)\b[a-z0-9-]*(?:macbook|mbp|mba|imac)[a-z0-9-]*(?:\.local)?\b',
 }
 

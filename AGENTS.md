@@ -45,7 +45,15 @@ notes: layout, rules and the design decisions below. User documentation is `READ
     turns), `noise_floor.py` (pairwise noise floor across repeated runs of one configuration).
   - Testing: `mock_server.py` (llamacpp, mtplx, generic, ollama, lmstudio, mlx-dspark, mlx_lm flavours on 127.0.0.1,
     used by `make integration`; `--break escape|markup|extra-key` makes one named `toolcall` case answer wrongly).
-  - Capture and fixture build (`docs/capture-traces.md`): `proxy.py` (records request/response pairs), `omp_session.py`, `omp_requests.py`, `omp_tokens.py`, `omp_fixture.py` (session to fixture), `judge_fixture.py` (the `judge` fixture), `omp_session_pii_scan.py` with `pii_patterns.py` (PII scan), `omp-prompt-digest.ts` (independent check of omp's prompt digest).
+  - Capture and fixture build (`docs/capture-traces.md`): `proxy.py` (records request/response pairs),
+    `capture_fixture.py` (proxy capture of any OpenAI-compatible agent → fixture v1; `build` groups the dump into
+    streams, marks the compaction call where an epoch restart is evidenced, keeps the captured token counts, and writes
+    a redacted `NAME.checks.json` sidecar starter; `check` rebuilds payloads, checks prefix consistency and rescans
+    fixture and sidecar for PII), `redaction.py` (redaction rules and the PII rescan, shared by `omp_fixture.py`,
+    `judge_fixture.py` and `capture_fixture.py`), `fixture_pool.py` (the one message key those three build their pools
+    with), `omp_session.py`, `omp_requests.py`, `omp_tokens.py`, `omp_fixture.py` (session to fixture),
+    `judge_fixture.py` (the `judge` fixture), `omp_session_pii_scan.py` with `pii_patterns.py` (PII scan),
+    `omp-prompt-digest.ts` (independent check of omp's prompt digest).
 - `fixtures/`: built replay fixtures (`conv-3.json.gz` for `coding`, `judge.json.gz` for `judge`), redacted, committed;
   any `*.json.gz` here is a shipped fixture, addressed on the command line by name (`--fixture judge`), and
   `--list-fixtures` lists them. One `<fixture>.checks.json` sidecar per fixture, built from the reference runs whose
@@ -176,7 +184,10 @@ recorded count by a few tokens.
 
 ### Redaction
 The fixtures are published, so every string passes through redaction rules kept outside git (`sources/redact.json`, a
-list of `[regex, replacement]`): home paths to `/Users/standard.analyst` (`tools/omp_fixture.py`), e-mail addresses to `dev@example.com` or
+list of `[regex, replacement]`): every home-path spelling (`/Users/…`, `/home/…`, `~/…`, except the rescan's allowlisted
+placeholders `~/.omp` and `~/path`) to `/Users/standard.analyst` (`tools/redaction.py`, the one redaction and rescan
+implementation shared by `tools/omp_fixture.py`, `tools/judge_fixture.py` and `tools/capture_fixture.py`, which key
+their message pools with the one `fixture_pool.message_key`), e-mail addresses to `dev@example.com` or
 `noreply@example.com`, machine and provider names to neutral placeholders, omp's base64 parse trees dropped. The build
 rescans the redacted fixture and fails on any hit (`tools/pii_patterns.py`, with a tight allowlist). Redaction changes
 token counts, so prompt tokens are re-counted afterwards. Real names are only ever given to the scanner through a

@@ -5,7 +5,7 @@ Converts recorded omp sessions (main agent, subagents, compactions) into a dedup
 redacted fixture JSON file (.json.gz) for long-context benchmark replays.
 
 Subcommands:
-    build-proxy: Build a fixture from proxy dumps (exact requests, recorded token counts).
+    build-proxy: retired; use tools/capture_fixture.py build.
     build: Load an omp session and snapshot, redact PII, optionally re-count tokens with SplashCounter,
            deduplicate messages into a pool, and save to fixtures/<name>.json.gz.
     check: Validate a fixture's structure, turn count, message reconstruction, and scan for PII.
@@ -13,82 +13,32 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
-import datetime
 import gzip
 import json
 import os
-import re
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Optional, Union
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import omp_requests  # noqa: E402
 import omp_session  # noqa: E402
-import pii_patterns  # noqa: E402
+from fixture_pool import message_key
+from redaction import (
+    DEFAULT_REDACT,
+    Rules,
+    load_rules,
+    redact_obj,
+    redact_text,
+    scan_pii,
+)
 
 # --------------------------------------------------------------------------------------------- Redaction rules
 #
-# Names, hosts and other personal strings are not in the repo. They come from a JSON file kept outside git
-# (default sources/redact.json): a list of [regex, replacement] pairs applied in order with re.sub.
-# Only generic rules live here.
-
-DEFAULT_REDACT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sources", "redact.json")
-
-Rules = List[Tuple["re.Pattern[str]", str]]
-
-# Neutral home-directory user name. It is 16 characters and tokenizes like a typical `first.last` login in the Qwen
-# tokenizer (also inside `/Users/<name>/...`), so redaction barely moves prompt token counts.
-HOME_USER = "standard.analyst"
-
-# Generic rules, applied after the file rules: any other home directory becomes /Users/<HOME_USER>; the address in a
-# co-author trailer (vendor tools add one to commit messages) becomes noreply@example.com.
-BUILTIN_RULES: Rules = [
-    (re.compile(r"/Users/(?!%s(?![A-Za-z0-9._-]))[A-Za-z0-9_][A-Za-z0-9._-]*" % re.escape(HOME_USER)),
-     "/Users/" + HOME_USER),
-    (re.compile(r"(?i)(co-authored-by:[^<\n]*<)[^<>\s]+@[^<>\s]+(>)"), r"\1noreply@example.com\2"),
-]
-
-
-def load_rules(path: str) -> Rules:
-    """Load [regex, replacement] pairs from a JSON file; raise with a clear message."""
-    if not os.path.isfile(path):
-        raise FileNotFoundError(f"redaction rules file not found: {path} (pass --redact FILE; keep it out of git)")
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
-    if not isinstance(data, list):
-        raise ValueError(f"{path}: expected a JSON list of [regex, replacement] pairs")
-    rules: Rules = []
-    for i, pair in enumerate(data):
-        if not (isinstance(pair, list) and len(pair) == 2 and all(isinstance(x, str) for x in pair)):
-            raise ValueError(f"{path}: entry {i} is not a [regex, replacement] pair of strings")
-        rules.append((re.compile(pair[0]), pair[1]))
-    return rules
-
-
-def redact_text(text: str, rules: Rules = ()) -> str:
-    """Apply the given rules, then the built-in generic rules, to text."""
-    for rx, repl in rules:
-        text = rx.sub(repl, text)
-    for rx, repl in BUILTIN_RULES:
-        text = rx.sub(repl, text)
-    return text
-
-
-def redact_obj(obj: Any, rules: Rules = ()) -> Any:
-    """Recursively redact strings (and dict keys) and drop 'syntax' keys from dicts."""
-    if isinstance(obj, dict):
-        return {
-            redact_text(k, rules): redact_obj(v, rules)
-            for k, v in obj.items()
-            if k != "syntax"
-        }
-    elif isinstance(obj, list):
-        return [redact_obj(v, rules) for v in obj]
-    elif isinstance(obj, str):
-        return redact_text(obj, rules)
-    else:
-        return obj
+# The rules file, the redaction helpers and the PII rescan live in tools/redaction.py, shared with
+# tools/capture_fixture.py and tools/judge_fixture.py, so every builder uses the same sources/redact.json rules,
+# the same --names behaviour and the same fail-on-hit rule. Only the omp-specific in-place stream redaction,
+# which knows the session types, stays here.
 
 
 def redact_stream(stream: omp_session.Stream, rules: Rules = ()) -> None:
@@ -115,64 +65,6 @@ def redact_stream(stream: omp_session.Stream, rules: Rules = ()) -> None:
             c.timestamp = redact_text(c.timestamp, rules)
 
 
-# --------------------------------------------------------------------------------------------- PII check
-
-# Values of the repo scanner's patterns that are expected in a fixture (placeholders and code false positives).
-ALLOWED_VALUES = {
-    "pii:email": {"dev@example.com", "noreply@example.com", "n@pytest.fixture"},
-    "pii:ip": {"127.0.0.1", "0.0.0.0"},
-    "id:home path": {"/Users/" + HOME_USER, "/Users/..."},
-    # Case D: C# loop variables and prose about tokens, recipe words containing "mba" (checked by hand).
-    "secret:assign": {"token = candidateTokens", "token: ExtractCandidateSatisfiers", "token: capers/drained",
-                      "token: KeyHeadPhrase", "token: single-token"},
-    "id:hostname": {"jambalaya", "chicken-jambalaya", "chicken-jambalaya-i", "SAMBAL", "cambala"},
-}
-INFO_ONLY = {"secret:hex40+"}  # git SHAs: counted, reported, not failed
-
-
-def iter_strings(obj: Any):
-    """Yield every string (keys and values) in a JSON-like object."""
-    if isinstance(obj, str):
-        yield obj
-    elif isinstance(obj, dict):
-        for k, v in obj.items():
-            yield k
-            yield from iter_strings(v)
-    elif isinstance(obj, list):
-        for v in obj:
-            yield from iter_strings(v)
-
-
-def scan_pii(text_or_obj: Any, names: Optional[List[str]] = None, forbidden: Optional[List[str]] = None
-             ) -> Tuple[List[str], Dict[str, int]]:
-    """Scan with the repo scanner's patterns. Returns (issues, info counts).
-
-    `names` are extra regexes reported as id:names (the scanner's --names format); `forbidden` are redact-file regexes.
-    Both are fatal on any hit. Allowlisted values and INFO_ONLY patterns do not produce issues.
-    """
-    text = text_or_obj if isinstance(text_or_obj, str) else "\n".join(iter_strings(text_or_obj))
-    pats = pii_patterns.patterns(list(names or []))
-    for i, rx in enumerate(forbidden or []):  # one pattern each: redact-file regexes may carry inline (?i)
-        pats[f"id:forbidden #{i}"] = rx
-    counts, examples = pii_patterns.scan_text(text, pats)
-    issues: List[str] = []
-    info: Dict[str, int] = {}
-    for name in pats:
-        if not counts[name]:
-            continue
-        if name in INFO_ONLY:
-            info[name] = counts[name]
-            continue
-        allowed = ALLOWED_VALUES.get(name, set())
-        bad = {v: n for v, n in examples[name].items() if v not in allowed}
-        if bad:
-            sample = [v for v, _ in sorted(bad.items(), key=lambda kv: -kv[1])[:3]]
-            issues.append(f"{name}: {sum(bad.values())} hit(s) e.g. {sample}")
-    if re.search(r'"syntax"\s*:', text):
-        issues.append("syntax field present")
-    return issues, info
-
-
 # --------------------------------------------------------------------------------------------- Fixture builder
 
 FIXTURE_VERSION = 1
@@ -193,7 +85,7 @@ def build_fixture(
     sess = omp_session.load_session(session_path)
     snap = omp_requests.load_snapshot(snapshot_path)
 
-    raw_streams: Dict[str, Any] = {}
+    raw_streams: dict[str, Any] = {}
     raw_snap = None
     if counter is not None:
         # Unredacted copy: compaction requests have no recorded prompt count, so count what the original server saw.
@@ -222,7 +114,7 @@ def build_fixture(
     msg_to_index: dict[str, int] = {}
 
     def get_msg_idx(m: dict) -> int:
-        key = json.dumps(m, sort_keys=True)
+        key = message_key(m)
         idx = msg_to_index.get(key)
         if idx is None:
             idx = len(messages_pool)
@@ -359,7 +251,7 @@ def build_fixture(
     session_id = sess.main.header.get("id") if sess.main.header else os.path.basename(session_path).replace(".jsonl", "")
     model = snap.get("model", "unsloth/Qwen3.8-Flash-Next-GGUF")
 
-    streams: Dict[str, int] = {}
+    streams: dict[str, int] = {}
     for t in turns_list:
         streams[t["stream"]] = streams.get(t["stream"], 0) + 1
     counts = {
@@ -380,107 +272,6 @@ def build_fixture(
         "turns": turns_list,
     }
     return fixture
-
-
-# --------------------------------------------------------------------------------------------- Proxy dumps
-
-_DUMP_REQ = re.compile(r"^(\d+)_req\.json$")
-
-
-def _sse_usage(text: str) -> Optional[dict]:
-    """The last `usage` object of an SSE chat-completion stream (llama.cpp sends it in a final chunk), else None."""
-    usage = None
-    for line in text.splitlines():
-        if not line.startswith("data:") or line.startswith("data: [DONE]"):
-            continue
-        try:
-            chunk = json.loads(line[5:])
-        except json.JSONDecodeError:
-            continue
-        if isinstance(chunk, dict) and isinstance(chunk.get("usage"), dict):
-            usage = chunk["usage"]
-    return usage
-
-
-def build_proxy_fixture(dump_dir: str, rules: Rules = (), suite: str = "conv-1", case: str = "f417-t3",
-                        skipped: Optional[List[str]] = None) -> dict:
-    """Build a fixture from tools/proxy.py dumps (<ms>_req.json, _resp_combined.json, _resp.json per request).
-
-    The requests are exact, so there is nothing to rebuild: each chat request (it has a non-empty `messages` list)
-    becomes one main-stream turn, in filename (time) order. Dumps that are not chat requests, or have no
-    combined response, are skipped (their names are appended to `skipped`). The prompt token count is the
-    recorded one (no tokenizer for this model is available): `prompt_tokens_recounted` is false.
-    """
-    names = sorted((int(m.group(1)), n) for n in os.listdir(dump_dir) for m in [_DUMP_REQ.match(n)] if m)
-    pool: list = []
-    index: Dict[str, int] = {}
-    turns_list: list = []
-    model = None
-    for ms, name in names:
-        stem = name[:-len("_req.json")]
-        try:
-            with open(os.path.join(dump_dir, name), encoding="utf-8") as f:
-                req = json.load(f)
-            with open(os.path.join(dump_dir, stem + "_resp_combined.json"), encoding="utf-8") as f:
-                ans = json.load(f)
-        except (OSError, ValueError):
-            ans = None
-        if not isinstance(ans, dict) or not isinstance(req, dict) or not req.get("messages"):
-            if skipped is not None:
-                skipped.append(name)
-            continue
-        req = redact_obj(req, rules)
-        ans = redact_obj(ans, rules)
-        model = model or req.get("model")
-        usage = None
-        try:
-            with open(os.path.join(dump_dir, stem + "_resp.json"), encoding="utf-8") as f:
-                usage = _sse_usage(f.read())
-        except OSError:
-            pass
-        idxs = []
-        for m in req["messages"]:
-            key = json.dumps(m, sort_keys=True)
-            if key not in index:
-                index[key] = len(pool)
-                pool.append(m)
-            idxs.append(index[key])
-        n = len(turns_list)
-        prompt = (usage or {}).get("prompt_tokens")
-        turns_list.append({
-            "id": f"main_turn_{n}",
-            "stream": "main",
-            "label": "main/e0",
-            "kind": "turn",
-            "turn": n,
-            "compaction": None,
-            "epoch": 0,
-            "messages": idxs,
-            "tools": req.get("tools"),
-            "params": {k: v for k, v in req.items() if k not in ("messages", "tools")},
-            "prompt_tokens": prompt or 0,
-            "recorded_prompt_tokens": prompt,
-            "recorded_output_tokens": (usage or {}).get("completion_tokens"),
-            "recorded_answer": {
-                "role": "assistant",
-                "content": ans.get("content"),
-                "tool_calls": ans.get("tool_calls") or None,
-                "reasoning_content": ans.get("reasoning_content"),
-            },
-            "time": datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
-        })
-    return {
-        "fixture_version": FIXTURE_VERSION,
-        "suite": suite,
-        "case": case,
-        "session_id": redact_text(case, rules),
-        "model": model or "unknown",
-        "provider": "LOCAL-8133",
-        "prompt_tokens_recounted": False,
-        "counts": {"turns": len(turns_list), "compactions": 0, "streams": {"main": len(turns_list)}},
-        "messages": pool,
-        "turns": turns_list,
-    }
 
 
 def reconstruct_turn_request(fixture: dict, turn: dict) -> dict:
@@ -521,9 +312,9 @@ def load_fixture(path: str) -> dict:
 def check_fixture(
     fixture_or_path: Union[dict, str],
     redact_rules_path: Optional[str] = None,
-    names: Optional[List[str]] = None,
-    forbidden: Optional[List[str]] = None,
-    info: Optional[Dict[str, Any]] = None,
+    names: Optional[list[str]] = None,
+    forbidden: Optional[list[str]] = None,
+    info: Optional[dict[str, Any]] = None,
 ) -> tuple[bool, list[str]]:
     """Check fixture integrity against its own counts block, reconstruct every entry, and scan for PII.
 
@@ -565,7 +356,7 @@ def check_fixture(
     counts = fixture["counts"]
     turns_count = sum(1 for t in turns if t.get("kind") == "turn")
     comps_count = sum(1 for t in turns if t.get("kind") == "compaction")
-    stream_counts: Dict[str, int] = {}
+    stream_counts: dict[str, int] = {}
     for t in turns:
         stream_counts[t.get("stream")] = stream_counts.get(t.get("stream"), 0) + 1
     if turns_count != counts.get("turns"):
@@ -632,7 +423,7 @@ def check_fixture(
 
 # --------------------------------------------------------------------------------------------- CLI
 
-def load_names(path: Optional[str]) -> List[str]:
+def load_names(path: Optional[str]) -> list[str]:
     if not path:
         return []
     with open(path, encoding="utf-8") as f:
@@ -658,21 +449,16 @@ def main() -> None:
     build_p.add_argument("--family", default=None, help="Model family")
     build_p.add_argument("--effort", default=None, help="Default reasoning effort")
 
-    proxy_p = sub.add_parser("build-proxy", help="Build a fixture from tools/proxy.py dumps (exact requests)")
-    proxy_p.add_argument("--dumps", required=True, help="Directory of <ms>_req.json / _resp_combined.json / _resp.json")
-    proxy_p.add_argument("--output", default="fixtures/conv-1.json.gz", help="Output fixture file (.json.gz)")
-    proxy_p.add_argument("--suite", default="conv-1", help="Suite identifier")
-    proxy_p.add_argument("--case", default="f417-t3", help="Case identifier")
-    proxy_p.add_argument("--redact", default=DEFAULT_REDACT,
-                         help="JSON file of [regex, replacement] redaction pairs, kept out of git (default sources/redact.json)")
-    proxy_p.add_argument("--names", help="JSON list of regexes (the scanner's --names format) that must not appear")
-
     check_p = sub.add_parser("check", help="Check fixture structure and scan for PII")
     check_p.add_argument("--fixture", required=True, help="Path to fixture file (.json.gz)")
     check_p.add_argument("--redact", default=DEFAULT_REDACT,
                          help="redaction rules file whose regexes must not appear (skipped with a note if missing)")
     check_p.add_argument("--names", help="JSON list of regexes (the scanner's --names format) that must not appear")
 
+    if sys.argv[1:2] == ["build-proxy"]:
+        print("error: build-proxy is retired; build proxy captures with tools/capture_fixture.py build "
+              "(docs/capture-traces.md)", file=sys.stderr)
+        sys.exit(2)
     args = parser.parse_args()
 
     if args.cmd == "build":
@@ -709,7 +495,7 @@ def main() -> None:
               f"{len(fixture['messages'])} unique messages in pool) in {t1 - t0:.1f}s")
 
         # Run verification check
-        notes: Dict[str, Any] = {}
+        notes: dict[str, Any] = {}
         ok, errors = check_fixture(fixture, redact_rules_path=args.redact, names=load_names(args.names), info=notes)
         if ok:
             print(f"Verification check PASSED: structure valid, {len(fixture['turns'])} entries, zero PII hits "
@@ -719,27 +505,6 @@ def main() -> None:
             for err in errors:
                 print(f"  - {err}", file=sys.stderr)
             sys.exit(1)
-
-    elif args.cmd == "build-proxy":
-        try:
-            rules = load_rules(args.redact)
-        except (OSError, ValueError) as exc:
-            print(f"ERROR: {exc}", file=sys.stderr)
-            sys.exit(1)
-        skipped: List[str] = []
-        fixture = build_proxy_fixture(args.dumps, rules, suite=args.suite, case=args.case, skipped=skipped)
-        save_fixture(fixture, args.output)
-        print(f"Saved {args.output} ({os.path.getsize(args.output) / (1024 * 1024):.2f} MB, {len(fixture['turns'])} turns, "
-              f"{len(fixture['messages'])} unique messages); skipped {len(skipped)}: {', '.join(skipped) or '-'}")
-        notes = {}
-        ok, errors = check_fixture(fixture, redact_rules_path=args.redact, names=load_names(args.names), info=notes)
-        if not ok:
-            print(f"Verification check FAILED with {len(errors)} error(s):", file=sys.stderr)
-            for err in errors:
-                print(f"  - {err}", file=sys.stderr)
-            sys.exit(1)
-        print(f"Verification check PASSED ({notes.get('forbidden_patterns')} forbidden patterns, "
-              f"{notes.get('secret:hex40+', 0)} hex40 info).")
 
     elif args.cmd == "check":
         print(f"Checking fixture {args.fixture}...")

@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -181,7 +182,7 @@ class TestSyntheticSessionFixture(unittest.TestCase):
         ok, errors = check_fixture(fixture, forbidden=["(?i)jane", "(?i)jroe"])
         self.assertTrue(ok, errors)
 
-    def test_check_catches_problems(self):
+    def test_check_catches_problems(self):  # passes-at-base: moved from the retired TestProxyDumps
         fixture = build_fixture(self.sess_path, self.snap_path, counter=None, rules=RULES)
         # unredacted build leaks the synthetic name: the forbidden pattern catches it
         leaky = build_fixture(self.sess_path, self.snap_path, counter=None, rules=[])
@@ -211,6 +212,13 @@ class TestSyntheticSessionFixture(unittest.TestCase):
         ok, errors = check_fixture(bad)
         self.assertTrue(any("tool_choice" in e for e in errors))
 
+        bad = copy.deepcopy(fixture)
+        bad["prompt_tokens_recounted"] = False
+        bad["turns"][0]["prompt_tokens"] = 101
+        ok, errors = check_fixture(bad)
+        self.assertFalse(ok)
+        self.assertTrue(any("prompt_tokens_recounted is false" in e for e in errors), errors)
+
 
 class TestCodingFixture(unittest.TestCase):
     """The committed fixture must pass its own check (no personal data, no redact file needed)."""
@@ -233,53 +241,32 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class TestProxyDumps(unittest.TestCase):
-    """build_proxy_fixture on fake proxy dumps (synthetic names only)."""
+class TestBuildProxyRetired(unittest.TestCase):
+    """`build-proxy` builds nothing: one error line pointing at tools/capture_fixture.py build, exit 2."""
 
-    def _dump(self, d, ms, messages, answer, usage=None, chat=True):
-        req = {"model": "m", "temperature": 0.3, "stream": True, "tools": [{"type": "function", "function": {"name": "t"}}]}
-        if chat:
-            req["messages"] = messages
-        with open(os.path.join(d, f"{ms}_req.json"), "w") as f:
-            json.dump(req, f)
-        with open(os.path.join(d, f"{ms}_resp_combined.json"), "w") as f:
-            json.dump(answer, f)
-        sse = 'data: {"choices":[{"delta":{"content":"x"}}]}\n\n'
-        if usage:
-            sse += "data: " + json.dumps({"choices": [], "usage": usage}) + "\n\ndata: [DONE]\n"
-        with open(os.path.join(d, f"{ms}_resp.json"), "w") as f:
-            f.write(sse)
+    TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools", "omp_fixture.py")
 
-    def test_build_and_check(self):
-        from tools.omp_fixture import build_proxy_fixture
-        sysm = {"role": "system", "content": "hi"}
-        u = {"role": "user", "content": "task in /Users/jroe/app"}
-        a = {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
-                                                                  "function": {"name": "t", "arguments": "{}"}}]}
-        tr = {"role": "tool", "tool_call_id": "c1", "content": "ok"}
+    def _run(self, *argv):
+        return subprocess.run([sys.executable, self.TOOL, "build-proxy", *argv], capture_output=True, text=True)
+
+    def _assert_retired(self, proc):
+        self.assertEqual(proc.returncode, 2)
+        self.assertEqual(proc.stdout, "")
+        lines = proc.stderr.splitlines()
+        self.assertEqual(len(lines), 1, proc.stderr)
+        self.assertTrue(lines[0].startswith("error:"), lines[0])
+        self.assertIn("tools/capture_fixture.py build", lines[0])
+
+    def test_full_command_builds_nothing(self):
         with tempfile.TemporaryDirectory() as d:
-            self._dump(d, 2000, [sysm, u, a, tr], {"content": "done", "reasoning_content": None, "tool_calls": None},
-                       {"prompt_tokens": 50, "completion_tokens": 7})
-            self._dump(d, 1000, [sysm, u], {"content": "", "reasoning_content": "r",
-                                            "tool_calls": [{"id": "c1", "type": "function",
-                                                            "function": {"name": "t", "arguments": "{}"}}]},
-                       {"prompt_tokens": 20, "completion_tokens": 3})
-            self._dump(d, 3000, None, {"content": "title"}, chat=False)
-            skipped = []
-            fx = build_proxy_fixture(d, RULES, skipped=skipped)
-        self.assertEqual(skipped, ["3000_req.json"])
-        self.assertEqual([t["recorded_prompt_tokens"] for t in fx["turns"]], [20, 50])
-        self.assertEqual([len(t["messages"]) for t in fx["turns"]], [2, 4])
-        self.assertEqual(len(fx["messages"]), 4)  # shared pool: system and user stored once
-        self.assertEqual(fx["turns"][0]["params"], {"model": "m", "temperature": 0.3, "stream": True})
-        self.assertEqual(fx["turns"][0]["recorded_answer"]["tool_calls"][0]["id"], "c1")
-        self.assertEqual(fx["turns"][1]["recorded_output_tokens"], 7)
-        self.assertEqual(fx["turns"][1]["time"], "1970-01-01T00:00:02.000Z")
-        self.assertFalse(fx["prompt_tokens_recounted"])
-        self.assertIn("/Users/standard.analyst/app", json.dumps(fx))
-        self.assertNotIn("jroe", json.dumps(fx))
-        ok, errors = check_fixture(fx)
-        self.assertTrue(ok, errors)
-        fx["turns"][0]["prompt_tokens"] = 21
-        ok, errors = check_fixture(fx)
-        self.assertFalse(ok)
+            dumps = os.path.join(d, "dumps")
+            os.mkdir(dumps)
+            rules = os.path.join(d, "rules.json")
+            with open(rules, "w", encoding="utf-8") as f:
+                f.write("[]")
+            out = os.path.join(d, "out.json.gz")
+            self._assert_retired(self._run("--dumps", dumps, "--output", out, "--redact", rules))
+            self.assertFalse(os.path.exists(out))
+
+    def test_bare_command(self):
+        self._assert_retired(self._run("x"))

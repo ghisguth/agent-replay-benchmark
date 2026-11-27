@@ -5,6 +5,23 @@ and state formats, fixtures).
 
 ## [Unreleased]
 
+- Capture any agent: `tools/capture_fixture.py` builds fixture v1 from a `tools/proxy.py` capture directory — chat
+  payloads only (side calls and requests whose response carried no answer at all listed with reasons, `--keep` /
+  `--skip` on the system prompt's first line, a missing `--names` file or a bad regex reported on one line), streams
+  separated by the request's whole system message and grouped by prefix extension of the message list (longest chain
+  = `main`, the rest named by a slug of their redacted first message), an epoch restart declared only where the new
+  epoch's first message carries an earlier turn's answer — a paraphrased handover starts a new stream instead —
+  `prompt_tokens` an estimate of the request body when the response carried no usage, captured token counts kept with
+  `--recount ENDPOINT` as an explicit step, and a redacted `NAME.checks.json` sidecar starter (tool names with call
+  counts, a guessed `vocabulary` block, `fixture_sha256`); `check` rebuilds every payload, verifies prefix
+  consistency and rescans the fixture and the sidecar beside it. Redaction and the PII rescan are one shared module
+  now, `tools/redaction.py`, used by all fixture builders, and its rules rewrite every home-directory spelling —
+  `/Users/…`, `/home/…` and `~/…`, except the rescan's allowlisted placeholders `~/.omp` and `~/path` — into one
+  neutral one; the message pool key those builders share is
+  `tools/fixture_pool.message_key`. `docs/capture-traces.md` opens with the proxy path; the omp session path is its
+  second section. `tools/omp_fixture.py build-proxy` is retired: it prints one `error:` line pointing to
+  `tools/capture_fixture.py build` and exits 2.
+
 - `Anomalies by kind` table above the anomaly list (runs with six or more `WARN`/`FAIL` requests): one row per reason
   code with its request count, its share of the requests that ran, the context bands and stream groups it falls in and
   the first case that showed it, plus `Base` and `Δ` columns against the `--compare-state` baseline, and a second table
