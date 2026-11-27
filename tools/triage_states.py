@@ -23,12 +23,31 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from bench import results, state  # noqa: E402
+from bench.cases import replay  # noqa: E402 the repo root is put on sys.path above
 from bench.colors import Clr, configure  # noqa: E402
 from bench.report import color_ok  # noqa: E402
 from bench.utils import UserError  # noqa: E402
 
 STATES_DIR = os.path.join(ROOT, "states")
 MEMORY_NAME = ".triage.json"
+
+
+def missing_fixture_name(missing):
+    """`conv-3.json.gz` as a triage line says it: `conv-3`."""
+    return replay.fixture_stem(missing) if missing else None
+
+
+def fixture_of_run(header, state_path=None):
+    """`@<fixture-stem>` when the run was not on its suite's own fixture, else None: the suite part alone says which
+    fixture a run of the default one was on, a run of a second fixture would otherwise read as the first. The answer
+    is `state.fixture_is_default`, the same rule the `@<fixture>` part of the run's state name and the landmark
+    presets follow: the recorded name resolved to a file and checked by sha256, not two file-name stems compared — a
+    run on a rebuilt or relocated `conv-3.json.gz` is a run of a second fixture, however its name reads."""
+    fx = (header or {}).get("fixture")
+    stem = replay.fixture_stem((fx or {}).get("file") or "")
+    if not stem or state.fixture_is_default(header, state_path=state_path):
+        return None
+    return "@" + stem
 
 
 def load_memory(path):
@@ -60,7 +79,7 @@ def collect(blocks, state_path=None):
     end = blocks[-1].get("end")
     missing = state.fixture_missing(header, state_path=state_path)
     if missing:
-        missing = missing.split(".")[0]
+        missing = missing_fixture_name(missing)
     return out, header, end, missing
 
 
@@ -69,13 +88,16 @@ def run_status(end):
     return "running" if end is None else "interrupted" if end.get("interrupted") else "finished"
 
 
-def head_line(header, end, n_blocks):
+def head_line(header, end, n_blocks, state_path=None):
     req = header.get("request") or {}
     dev = header.get("device")
     dev = dev.get("name") if isinstance(dev, dict) else dev
     suite = header.get("suite") or "?"
     if header.get("preset"):
         suite += "/" + header["preset"]
+    fixture = fixture_of_run(header, state_path=state_path)
+    if fixture:
+        suite += " " + fixture
     temp = req.get("temperature")
     status = run_status(end)
     parts = [header.get("backend") or "?", dev or "?", state.with_note(header.get("model") or "?", header.get("note")), suite,
@@ -117,7 +139,7 @@ def triage_file(path, mem, args):
     lines, kind = [], "unchanged"
     if seen is None:
         kind = "new"
-        lines.append(head_line(header, end, len(blocks)))
+        lines.append(head_line(header, end, len(blocks), state_path=path))
         new_ids = list(res)
     else:
         new_ids = [c for c in res if c not in seen["ids"]]

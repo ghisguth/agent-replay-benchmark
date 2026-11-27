@@ -1,7 +1,10 @@
 """Add the accepted first steps of reference runs to a fixture's checks sidecar.
 
-Usage: build_checks.py [--fixture FILE] [--checks FILE] [--min-runs N] [STATE ...]
+Usage: build_checks.py [--fixture NAME|FILE] [--checks FILE] [--min-runs N] [STATE ...]
   STATE ...   reference state files (JSONL; default: fixtures/refs/*.jsonl; fixtures/samples/ is never read)
+  --fixture   the fixture to rebuild the sidecar of: a shipped name (conv-3) or a file path. Only the states whose
+              header records that fixture's sha256 are used. Without it every fixture in fixtures/ is rebuilt: the
+              ones with at least two reference runs of their own get a sidecar, the others are counted and skipped.
   --min-runs  a first-step category is accepted at a turn only if at least N distinct MODELS took it there
               (default MIN_RUNS = 2; the recorded agent's own step is always accepted; FAILs and WARNs other than
               "off pattern" do not count as a run taking the step). A model is the model id without organisation,
@@ -19,7 +22,6 @@ from bench import state  # noqa: E402
 from bench.cases import compaction, grading, replay  # noqa: E402 needs sys.path set above
 
 MIN_RUNS = 2   # distinct reference models that must have taken a step at a turn for it to be accepted there
-DEFAULT_FIXTURE = os.path.join(ROOT, "fixtures", "conv-3.json.gz")
 DEFAULT_REFS_GLOB = os.path.join(ROOT, "fixtures", "refs", "*.jsonl")
 
 
@@ -262,49 +264,51 @@ def _format_checks_json(checks):
     return "{\n" + ",\n".join(parts) + "\n}\n"
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(description="Add the accepted first steps of reference runs to a checks sidecar.")
-    ap.add_argument("states", nargs="*", help="reference state files (default: fixtures/refs/*.jsonl)")
-    ap.add_argument("--fixture", default=DEFAULT_FIXTURE, help="fixture file path (default: conv-3.json.gz)")
-    ap.add_argument("--checks", help="sidecar to update (default: next to the fixture)")
-    ap.add_argument("--min-runs", type=int, default=MIN_RUNS, metavar="N",
-                    help="distinct reference models that must have taken a step at a turn to accept it (default: %d)" % MIN_RUNS)
-    args = ap.parse_args(argv)
-    if args.min_runs < 1:
-        ap.error("--min-runs must be at least 1")
+def fixture_sha_of(header):
+    """The fixture sha256 a state header records, or None (a run with no fixture recorded)."""
+    fx = (header or {}).get("fixture")
+    return fx.get("sha256") if isinstance(fx, dict) else None
 
-    out_path = args.checks or replay.checks_path(args.fixture)
-    paths = list(args.states) or sorted(glob.glob(DEFAULT_REFS_GLOB))
 
-    if not paths:
-        ap.error("no reference states found")
-    if len(paths) < 2:
-        ap.error("need at least 2 reference states (got %d)" % len(paths))
-
-    fixture = replay.load_fixture(args.fixture)
-    fixture_sha = state.file_sha256(args.fixture)
-
-    ref_shas = []
-    ref_blocks = []
-    for p in paths:
+def read_refs(ref_paths):
+    """[(path, header, blocks)] of reference state files; ValueError on one that cannot be read."""
+    out = []
+    for p in ref_paths:
         try:
-            _, rsha, blocks = read_header(p)
-            ref_shas.append((p, rsha))
-            ref_blocks.append(blocks)
+            header, _, blocks = read_header(p)
         except Exception as e:
-            ap.error("cannot read %s: %s" % (p, e))
+            raise ValueError("cannot read %s: %s" % (p, e)) from e
+        out.append((p, header, blocks))
+    return out
 
-    first_sha = ref_shas[0][1]
-    for p, s in ref_shas:
-        if s != first_sha:
-            ap.error("reference states must all have the same fixture sha256 (%s has %s, %s has %s)"
-                     % (ref_shas[0][0], str(first_sha)[:8], p, str(s)[:8]))
-    if first_sha and fixture_sha and first_sha != fixture_sha:
-        ap.error("reference fixture sha256 (%s) does not match %s (%s)"
-                 % (str(first_sha)[:8], os.path.basename(args.fixture), str(fixture_sha)[:8]))
 
-    accepted, accepted_targets, refs = _build_all(fixture, paths, args.min_runs)
-    comp_facts = build_compaction_facts(fixture, ref_blocks)
+def matching_refs(fixture_path, refs):
+    """The reference runs of `refs` (read_refs output) whose header records `fixture_path`'s sha256."""
+    sha = state.file_sha256(fixture_path)
+    return [r for r in refs if fixture_sha_of(r[1]) == sha]
+
+
+def refs_of_fixture(fixture_path, refs, min_runs=MIN_RUNS):
+    """(matched, message): the reference runs of `refs` (read_refs output) that are on `fixture_path`, and the
+    message to refuse with when there are fewer than `min_runs` of them (None when there are enough). A first step
+    is only accepted at a turn when `min_runs` distinct models took it there, so a fixture with fewer reference runs
+    of its own has no sidecar to rebuild: `main` refuses it, and `tools/add_ref.py` asks the same question before it
+    copies the run in."""
+    matched = matching_refs(fixture_path, refs)
+    if len(matched) >= min_runs:
+        return matched, None
+    return matched, ("need at least %d reference states on fixture %s (its sha256 %s): of %d given, %d are on it"
+                     % (min_runs, replay.fixture_stem(fixture_path), state.file_sha256(fixture_path)[:8],
+                        len(refs), len(matched)))
+
+
+def write_sidecar(fixture_path, matched, out_path, min_runs=MIN_RUNS):
+    """Rebuild `out_path` from a fixture and the reference runs of it in `matched`; print the summary line."""
+    fixture = replay.load_fixture(fixture_path)
+    fixture_sha = state.file_sha256(fixture_path)
+    paths = [p for p, _, _ in matched]
+    accepted, accepted_targets, refs = _build_all(fixture, paths, min_runs)
+    comp_facts = build_compaction_facts(fixture, [blocks for _, _, blocks in matched])
 
     try:
         with open(out_path, encoding="utf-8") as f:
@@ -325,10 +329,64 @@ def main(argv=None):
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(_format_checks_json(checks))
 
-    models = len({model_key(read_header(p)[0].get("model")) for p in paths})
+    models = len({model_key(header.get("model")) for _, header, _ in matched})
     print("accepted steps for %d turns (compactions excluded) from %d reference runs of %d models, a step needs %d models -> %s"
-          % (len(accepted), len(refs), models, args.min_runs, out_path))
-    return 0
+          % (len(accepted), len(refs), models, min_runs, out_path))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Add the accepted first steps of reference runs to a checks sidecar.")
+    ap.add_argument("states", nargs="*", help="reference state files (default: fixtures/refs/*.jsonl)")
+    ap.add_argument("--fixture", metavar="NAME|FILE",
+                    help="the fixture to rebuild the sidecar of: a shipped name (conv-3) or a file path; "
+                         "default: every fixture in fixtures/ that has reference runs of its own")
+    ap.add_argument("--checks", help="sidecar to update (default: next to the fixture); needs --fixture")
+    ap.add_argument("--min-runs", type=int, default=MIN_RUNS, metavar="N",
+                    help="distinct reference models that must have taken a step at a turn to accept it "
+                         "(default: %d)" % MIN_RUNS)
+    args = ap.parse_args(argv)
+    if args.min_runs < 1:
+        ap.error("--min-runs must be at least 1")
+    if args.checks and not args.fixture:
+        ap.error("--checks needs --fixture")
+
+    given = list(args.states) or sorted(glob.glob(DEFAULT_REFS_GLOB))
+    if not given:
+        ap.error("no reference states found")
+    try:
+        refs = read_refs(given)
+    except ValueError as e:
+        ap.error(str(e))
+
+    if args.fixture:
+        fixture = replay.resolve_fixture_arg(args.fixture)
+        if not os.path.isfile(fixture):
+            ap.error("fixture file not found: %s" % fixture)
+        matched, problem = refs_of_fixture(fixture, refs, args.min_runs)
+        if problem:
+            ap.error(problem)
+        write_sidecar(fixture, matched, args.checks or replay.checks_path(fixture), args.min_runs)
+        return 0
+
+    # No --fixture: every shipped fixture gets the reference runs of its own, and only those write a sidecar. One
+    # fixture that will not load is named on stderr and passed over: the fixtures after it still get their sidecars
+    # (this loop is what `make add-ref` runs), and the run still exits non-zero, so it is not silent.
+    failed = 0
+    for name in replay.shipped_fixtures():
+        fixture = replay.shipped_fixture_path(name)
+        if not fixture:
+            continue
+        try:
+            matched, shortfall = refs_of_fixture(fixture, refs)
+            if shortfall:
+                print("%s: %d of %d reference runs are on this fixture, at least %d are needed: no sidecar written"
+                      % (name, len(matched), len(refs), MIN_RUNS), file=sys.stderr)
+                continue
+            write_sidecar(fixture, matched, replay.checks_path(fixture), args.min_runs)
+        except replay.FIXTURE_ERRORS as e:  # a broken fixture or sidecar is this one's problem alone
+            print("%s: no sidecar written (%s)" % (name, e), file=sys.stderr)
+            failed += 1
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

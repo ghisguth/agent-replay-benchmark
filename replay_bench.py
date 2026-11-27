@@ -252,6 +252,8 @@ def build_parser():
     g.add_argument("--preset", default=None, metavar="NAME", type=parse_preset,
                    help="Named suite + selection (table under \"Presets\" below)\ndefault: %s\nAn explicit option that contradicts the preset is an error" % DEFAULT_PRESET)
     coding_n = preset_size("full")[0] or 470
+    # The names `--fixture NAME` stands for, read off fixtures/ so a third fixture cannot make the help stale.
+    shipped_names = ", ".join(replay_cases.shipped_fixtures()) or "none"
     g.add_argument("--suite", default=None, metavar="NAME", type=parse_suite,
                    help="What to replay:\n  smoke    the first four sanity cases\n"
                         "  sanity   ten generic cases: format, JSON, tools, math, recall (no replay)\n"
@@ -262,9 +264,10 @@ def build_parser():
                         "  coding   the recorded coding session (%d requests)\n"
                         "  judge    one recorded match-judge case"
                         % (toolcall_n, preset_size("depth")[0] or 18, coding_n))
-    g.add_argument("--fixture", metavar="FILE", default=None,
+    g.add_argument("--fixture", metavar="NAME|FILE", default=None,
                    help="Replay this fixture instead of the suite's own\ndefault: the suite's fixture\n"
-                        "with --state: the fixture the saved run was made on\n(its sha256 must match the run's)\n"
+                        "a name under fixtures/ (%s) or a file path; --list-fixtures lists them\n" % shipped_names
+                        + "with --state: the fixture the saved run was made on\n(its sha256 must match the run's)\n"
                         + case_suites_not_with)
     g.add_argument("--max-context", type=parse_max_context, default=UNSET, metavar="LIMIT",
                    dest="max_context",
@@ -392,6 +395,10 @@ def build_parser():
                    help="Print selected requests and exit (no network, no server needed)")
     g.add_argument("--list", "--discover", action="store_true", dest="list",
                    help="Probe endpoints, show what the servers report for the selected models, then exit\nshows: quant, context, family, runner per model; version, build, device, prefill progress per server\nsends no chat request; exit code 1 when no model matched, else 0")
+    g.add_argument("--list-fixtures", action="store_true", dest="list_fixtures",
+                   help="Show the fixtures shipped under fixtures/ (name, requests, largest prompt, streams, model),\n"
+                        "then exit; a name there is what --fixture NAME addresses\n"
+                        "sends no request and needs no server")
 
     return parser
 
@@ -407,6 +414,7 @@ _LEADERBOARD_INCOMPATIBLE = (
     ("no_save_state", "--no-save-state"), ("save_reasoning", "--save-reasoning"),
     ("compare_state", "--compare-state"), ("noise_floor", "--noise-floor"),
     ("export_cases", "--export-cases"), ("dry_run", "--dry-run"), ("list", "--list"),
+    ("list_fixtures", "--list-fixtures"),
 )
 
 
@@ -443,9 +451,9 @@ def _main(argv=None):
             parser.error("--metric %s needs --reference" % metric)
         state.set_explicit_fixture(None)
         if args.fixture:
-            given = os.path.expanduser(args.fixture)
+            given = replay_cases.resolve_fixture_arg(args.fixture)
             if not os.path.isfile(given):
-                raise UserError("fixture file not found: %s" % args.fixture)
+                raise UserError("fixture file not found: %s" % given)
             state.set_explicit_fixture(given, checked=False)
         ref_path = resolve_state(args.reference, states_dir=STATES_DIR) if args.reference else None
         report.configure(args.report_format)
@@ -463,6 +471,13 @@ def _main(argv=None):
         )
         return
 
+    # --list-fixtures: what is there to replay, offline, before anything is resolved or contacted.
+    if args.list_fixtures:
+        state.set_explicit_fixture(None)
+        print("fixtures: %s" % paths.tilde(paths.FIXTURES_DIR))
+        print(replay_cases.fixtures_table() or "no fixtures to show (see docs/capture-traces.md to build one)")
+        return
+
     # Validate incompatible flag combos
     if args.compare_state and args.report_format in report.CHAT_FORMATS:
         parser.error("--compare-state is not supported with --report-format %s (use tui, markdown or json)"
@@ -476,13 +491,6 @@ def _main(argv=None):
                 or args.suite is not None):
             parser.error("selection options don't apply to --state; the saved run is shown as recorded")
         args.load_state = resolve_state(args.load_state[0], states_dir=STATES_DIR)
-    # --fixture FILE is the fixture to replay, and the one to look saved runs up on: a state records the fixture it ran
-    # on by name and sha256 only, so --compare-state and --reference files made on it are found through here as well.
-    if args.fixture:
-        given = os.path.expanduser(args.fixture)
-        if args.load_state and not os.path.isfile(given):
-            raise UserError("fixture file not found: %s" % args.fixture)
-        state.set_explicit_fixture(given, checked=bool(args.load_state))  # with --state, its sha256 must be the run's
     if args.compare_state:
         args.compare_state = resolve_state(args.compare_state, states_dir=STATES_DIR)
     if args.match and not args.reference:
@@ -542,18 +550,30 @@ def _main(argv=None):
         parser.error("--depth-warm only applies to the depth suite (--suite depth, or --preset depth)")
     args.max_context, args.no_subagents, args.turns = max_context, no_subagents, turns
 
+    # --fixture names the fixture to replay, by name or by path, and the one saved runs are looked up on: a state
+    # records the fixture it ran on by name and sha256 only, so --compare-state and --reference files made on it are
+    # found through here as well.
+    if args.fixture:
+        given = replay_cases.resolve_fixture_arg(args.fixture)
+        if args.load_state and not os.path.isfile(given):
+            raise UserError("fixture file not found: %s" % given)
+        args.fixture = given
+        state.set_explicit_fixture(given, checked=bool(args.load_state))  # with --state, its sha256 must be the run's
+
     replay = None
+    fixture_path = None
     if suite:
-        replay = {"fixture": args.fixture or replay_cases.default_fixture(suite),
+        fixture_path = args.fixture or replay_cases.default_fixture(suite)
+        replay = {"fixture": fixture_path,
                   "max_context": args.max_context, "no_subagents": args.no_subagents,
                   "turns": args.turns}
         if args.dry_run:
             report.configure(args.report_format)
             if preset:
-                print(preset_line(preset), file=sys.stderr)
+                print(preset_line(preset, fixture_path), file=sys.stderr)
             sys.exit(dry_run(replay, suite, mdcat=not args.no_mdcat))
     if preset and not args.load_state and not args.list:
-        print(preset_line(preset), file=sys.stderr)
+        print(preset_line(preset, fixture_path), file=sys.stderr)
 
     configure_tls(ca_file=args.ca_file, insecure=args.insecure)
     device.configure(args.device)

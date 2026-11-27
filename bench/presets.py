@@ -1,6 +1,7 @@
 """Named benchmark presets and selection resolution."""
 
 import argparse
+import os
 
 from .cases import case_count
 from .cases import replay as replay_cases
@@ -72,6 +73,7 @@ PRESETS = {
         "max_context": "full",
         "no_subagents": True,
         "turns": (1, 217),
+        "landmark": "compaction",
         "what": "coding, main agent, requests 1-217",
         "use": "the compaction call and the restart after it",
     },
@@ -133,6 +135,14 @@ PRESETS = {
     },
 }
 
+# Requests after the compaction call the compaction preset takes on a fixture whose request numbers are not the
+# shipped coding fixture's: "1-217" is its compaction and its restart there, so on another fixture the preset runs
+# up to that fixture's first compaction call and COMPACTION_TAIL requests after it.
+COMPACTION_TAIL = 60
+
+# The PRESETS key marking an entry whose `turns` name landmarks of the default coding fixture.
+LANDMARK = "compaction"
+
 _FIXTURE_CACHE = {}
 
 
@@ -154,28 +164,75 @@ def case_suites_refusing(flag):
     return ", ".join(out[:-1]) + (" and " if len(out) > 1 else "") + out[-1]
 
 
-def _get_fixture(suite):
-    path = replay_cases.default_fixture(suite)
-    if not path:
-        return None
-    if path not in _FIXTURE_CACHE:
+def _fixture_path(preset, fixture_path=None):
+    """The fixture `preset` selects against: `fixture_path` (a name or a path, resolved) when given, else the
+    suite's own fixture."""
+    if fixture_path:
+        return replay_cases.resolve_fixture_arg(fixture_path)
+    return replay_cases.default_fixture(PRESETS[preset]["suite"])
+
+
+def _get_fixture(path):
+    path = path or ""
+    if path and path not in _FIXTURE_CACHE:
         try:
             _FIXTURE_CACHE[path] = replay_cases.load_fixture(path)
         except Exception:
             return None
-    return _FIXTURE_CACHE[path]
+    return _FIXTURE_CACHE.get(path)
 
 
-def preset_size(name):
-    """(n, top) request count and largest prompt (formatted string, or None) for preset `name`."""
+def is_default_fixture(suite, fixture_path):
+    """Whether `fixture_path` is the fixture `suite` replays by default, or no path at all: the preset's own request
+    numbers then apply, nothing has to be derived. The one answer to "is this the suite's own fixture", by realpath,
+    that the state file name (`state._fixture_part`), the landmark presets and `triage_states.py` all ask the same
+    way: a fixture kept elsewhere is another fixture, however its name reads."""
+    if not fixture_path:
+        return True
+    default = replay_cases.default_fixture(suite)
+    return default is not None and os.path.realpath(default) == os.path.realpath(fixture_path)
+
+
+def selection_turns(preset, fixture_path=None):
+    """The `--turns` range `preset` stands for on `fixture_path` (a name or a path; default: the suite's own fixture).
+
+    A preset with no request range, or one whose range is not a landmark of the default coding fixture (`size`,
+    quickstart, main, full: they count from the start of the selection), keeps what PRESETS says. The compaction
+    preset counts to `fixture_path`'s first compaction call plus COMPACTION_TAIL requests, so it also runs on a
+    fixture captured at another depth. A fixture without a compaction call is refused with a message naming it and
+    the preset that needs one.
+    """
+    p = PRESETS.get(preset)
+    if not p or not p["turns"]:
+        return None
+    if p.get("landmark") != LANDMARK:
+        return p["turns"]
+    path = replay_cases.resolve_fixture_arg(fixture_path) if fixture_path else None
+    if is_default_fixture(p["suite"], path):
+        return p["turns"]
+    fixture = _get_fixture(path)
+    if fixture is None:
+        return p["turns"]  # unreadable here: the run says so itself when it cannot read the fixture
+    entries = replay_cases.select_entries(fixture, no_subagents=p["no_subagents"])
+    pos = next((i for i, (_, e) in enumerate(entries, 1) if e.get("kind") == "compaction"), None)
+    if pos is None:
+        raise UserError("preset %s runs up to the compaction call and the %d requests after it; fixture %s has none "
+                        "(%d requests). Use --preset main for the whole main session, or --turns 1-N yourself"
+                        % (preset, COMPACTION_TAIL, os.path.basename(str(path)), len(entries)))
+    return 1, min(pos + COMPACTION_TAIL, len(entries))
+
+
+def preset_size(name, fixture_path=None):
+    """(n, top) request count and largest prompt (formatted string, or None) for preset `name`, counted against
+    `fixture_path` (default: the suite's own fixture)."""
     p = PRESETS[name]
     if p["suite"] in CASE_SUITES:
         return case_count(p["suite"]), None  # not select_cases: a depth suite builds its prompts on use
-    fx = _get_fixture(p["suite"])
+    fx = _get_fixture(_fixture_path(name, fixture_path))
     if fx is not None:
         mc = parse_max_context(p["max_context"])
         sel = replay_cases.select_entries(
-            fx, max_context=mc, no_subagents=p["no_subagents"], turns=p["turns"]
+            fx, max_context=mc, no_subagents=p["no_subagents"], turns=selection_turns(name, fixture_path)
         )
         top_tok = max((replay_cases.recorded_prompt_tokens(e) for _, e in sel), default=0)
         top = ("%.1fk" % (top_tok / 1024)) if top_tok else None
@@ -191,18 +248,19 @@ def parse_preset(value):
     return v
 
 
-def preset_line(name):
+def preset_line(name, fixture_path=None):
     """The line printed at the start of a run: 'preset large: coding, <=128k, main agent only, 58 requests'."""
     p = PRESETS[name]
+    turns = selection_turns(name, fixture_path)
     parts = [p["suite"]]
     if p["suite"] not in CASE_SUITES:
         if p["max_context"] != "full":
             parts.append("\u2264" + p["max_context"])
-        if p["turns"]:
-            parts.append("requests %d-%d" % p["turns"])
+        if turns:
+            parts.append("requests %d-%d" % turns)
         if p["suite"] == "coding":
             parts.append("main agent only" if p["no_subagents"] else "all streams")
-    n, _ = preset_size(name)
+    n, _ = preset_size(name, fixture_path)
     parts.append("%d requests" % n if p["suite"] not in CASE_SUITES else "%d cases" % n)
     return "preset %s: %s" % (name, ", ".join(parts))
 
@@ -230,9 +288,11 @@ def resolve_selection(ns, default=True):
     the explicit options. A UserError when an explicit option differs from what the preset sets. No suite, preset
     or fixture and no --test: the default preset, or the coding suite when selection options are given."""
     suite, preset = ns.suite, ns.preset
+    # A hand-built namespace (a test, a caller of a small part of the CLI) need not carry every selection option.
+    fixture = getattr(ns, "fixture", None)
     mc_given = ns.max_context is not UNSET
     mc = None if ns.max_context is UNSET else ns.max_context
-    sel_given = mc_given or ns.no_subagents or ns.turns is not None or ns.fixture is not None
+    sel_given = mc_given or ns.no_subagents or ns.turns is not None or fixture is not None
     if preset is None and suite is None and not ns.test and default:
         if sel_given:
             suite = "coding"
@@ -242,6 +302,9 @@ def resolve_selection(ns, default=True):
         return None, suite or "smoke", mc, ns.no_subagents, ns.turns
     p = PRESETS[preset]
     pmc = parse_max_context(p["max_context"])
+    # The preset's request range, which on a fixture of its own is what PRESETS names, and on another one (the
+    # compaction preset, whose numbers are landmarks) is derived from that fixture: see selection_turns.
+    pturns = selection_turns(preset, fixture)
     # A case suite has no limit of its own for --max-context (the only selection option it takes), so there the
     # explicit option is the limit instead of a clash; a replay preset sets one and still refuses to be contradicted.
     lays_under = is_case_suite(p["suite"]) and suite_accepts_flag(p["suite"], "--max-context")
@@ -252,13 +315,14 @@ def resolve_selection(ns, default=True):
         clashes.append("--max-context %s" % (("%dk" % (mc // 1024) if mc % 1024 == 0 else str(mc)) if mc else "full"))
     if ns.no_subagents and not p["no_subagents"]:
         clashes.append("--no-subagents")
-    if ns.turns is not None and ns.turns != p["turns"]:
+    if ns.turns is not None and ns.turns != pturns:
         clashes.append("--turns %d-%d" % ns.turns)
     if clashes:
+        what = preset_line(preset, fixture)[len("preset %s: " % preset):]
         if p["suite"] in CASE_SUITES:
             raise UserError("%s conflicts with --preset %s (%s); drop one of them (%s takes no selection options)"
-                            % (", ".join(clashes), preset, preset_line(preset)[len("preset %s: " % preset):], p["suite"]))
+                            % (", ".join(clashes), preset, what, p["suite"]))
         raise UserError("%s conflicts with --preset %s (%s); drop one of them, or use --suite %s with the options"
-                        % (", ".join(clashes), preset, preset_line(preset)[len("preset %s: " % preset):], p["suite"]))
+                        % (", ".join(clashes), preset, what, p["suite"]))
     # A case suite that takes --max-context has no limit of its own to lay the option under: the option is the limit.
-    return preset, p["suite"], (mc if lays_under else pmc), p["no_subagents"], p["turns"]
+    return preset, p["suite"], (mc if lays_under else pmc), p["no_subagents"], pturns

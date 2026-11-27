@@ -8,7 +8,7 @@ from . import gate as gate_mod
 from . import reference as reference_mod
 from . import results as R
 from . import state as state_mod
-from .baseline import Comparison, check_baseline, load_baseline
+from .baseline import Comparison, check_baseline, fixture_name, load_baseline
 from .outputs import output
 from .state import load_state
 from .utils import CASE_SUITES_TEXT, UserError, is_case_suite
@@ -124,7 +124,8 @@ def _narrow_and_check(load_state_path, raw_results, targets, target_test_ids, ba
                 raise UserError("test ID(s) not found in %s: %s" % (load_state_path, ", ".join(missing)))
             raw_results[t["key"]] = {i: raw_results[t["key"]][i] for i in target_test_ids}
         if baseline:
-            check_baseline(baseline, h.get("suite"), (h.get("fixture") or {}).get("sha256"))
+            check_baseline(baseline, h.get("suite"), (h.get("fixture") or {}).get("sha256"),
+                           name=fixture_name(h))
 
 
 def _warn_floor_once(floor, ref_run, warned_floor):
@@ -140,7 +141,8 @@ def _judge_by_reference(reference_path, noise_floor_path, raw_results, targets, 
     h = targets[0].get("header") or {} if targets else {}
     suite = h.get("suite")
     sha = (h.get("fixture") or {}).get("sha256")
-    reference = reference_mod.load_reference(reference_path, suite, sha, match)
+    reference = reference_mod.load_reference(reference_path, suite, sha, match,
+                                             name=fixture_name(h))
     floor = noise.load_floor(noise_floor_path, suite=suite, sha=sha) if noise_floor_path else None
     for t in targets:
         t["noise_floor"] = floor

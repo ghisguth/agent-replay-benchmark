@@ -18,7 +18,7 @@ import triage_states  # noqa: E402
 from test_replay import synthetic_fixture, write_fixture  # noqa: E402
 
 from bench import paths, state  # noqa: E402
-from bench.cases import grading  # noqa: E402
+from bench.cases import grading, replay  # noqa: E402 the repo root is put on sys.path above
 
 
 def header(fixture=None, suite="smoke"):
@@ -141,6 +141,23 @@ class Triage(unittest.TestCase):
         out = self.run_cli()
         self.assertIn("not re-graded (fixture conv-2 not here)", out)
         self.assertIn("1 PASS · 1 WARN · 0 FAIL", out)
+
+    def test_a_run_on_a_copy_named_like_the_default_fixture_is_marked(self):
+        """A run on another file called `conv-3.json.gz` (its own bytes) is a run of a second fixture: the state file
+        is named `...@conv-3` and refuses `--compare-state`, so the triage line has to say `@conv-3` too, not plain
+        `coding`. A run that is on the shipped fixture stays plain."""
+        mine = write_fixture(synthetic_fixture(), self.dir, "conv-3.json.gz")
+        h = header({"file": "conv-3.json.gz", "sha256": state.file_sha256(mine)}, suite="coding")
+        self.write([h, result("c1", "PASS"), {"type": "end", "interrupted": False}])
+        out = self.run_cli()
+        self.assertIn("coding @conv-3", out)
+        own = os.path.join(self.dir, "own.jsonl")
+        shipped = replay.default_fixture("coding")
+        self.write([header({"file": os.path.basename(shipped), "sha256": state.file_sha256(shipped)}, suite="coding"),
+                    result("c1", "PASS"), {"type": "end", "interrupted": False}], path=own)
+        out = self.run_cli(files=[own])
+        self.assertIn("coding |", out)
+        self.assertNotIn("@", out)
 
 
 if __name__ == "__main__":

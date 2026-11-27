@@ -139,3 +139,36 @@ redact and names files are optional; a missing redact file is skipped with a not
 
 Fixtures are gzipped JSON with a shared message pool; keep them small (well under 50 MB). The user decides what
 session content may be published, since transcripts quote the checked-out code.
+
+## 5. Ship it
+
+Put the built file in `fixtures/` (the build above writes it there) and it is a fixture of the checkout: addressed by
+name from then on, never by path — `python3 replay_bench.py --fixture <name> --endpoint ...`,
+`--fixture <name> --preset large`, `--state my_run.jsonl --fixture <name>`. A name is the file without its suffix, so
+`--fixture py-refactor-1` is `fixtures/py-refactor-1.json.gz`. `python3 replay_bench.py --list-fixtures` prints every
+fixture `fixtures/` holds with its request count, largest prompt, stream count and recorded model; it is the first thing
+to run after a fixture lands there, and the second one is listed like `conv-3` and `judge` are.
+
+A fixture may say what it is, in keys the tools only read for display (`turns` and `messages` stay the only required
+ones):
+```json
+{"fixture_version": 1, "case": "py-refactor-1", "suite": "coding", "agent": "omp", "language": "python",
+ "title": "Python refactor", "description": "a bug hunt over a small package: many reads, one grep",
+ "turns": [...], "messages": [...]}
+```
+`agent` and `language` matter to a comparison: a fixture recorded with a different agent, or in another language,
+is what makes a second column of results mean something other than the first one again.
+
+The presets are selection rules, not request counts, so they carry over as they are: the size presets stop at the
+same prompt sizes, and `--preset compaction` runs up to *this* fixture's compaction call and 60 requests past it. A
+fixture captured before its first compaction has none to run to: the command says so and suggests `--preset main`.
+
+Reference runs go where they always go, `fixtures/refs/` — the folder is flat, because a run belongs to a fixture by
+the fixture's sha256 in its header. `make add-ref FILE=states/run.jsonl` reads that and rebuilds the right sidecar,
+`fixtures/<name>.checks.json`, from the runs that match it; it needs two of them from two different models, and says
+so when there are fewer. `python3 tools/build_checks.py` on its own rebuilds every shipped fixture that has
+reference runs of its own, so `conv-3`'s sidecar comes out byte for byte the same either way.
+
+A run on a fixture that is not its suite's own says which in its state file name
+(`..._coding-large@py-refactor-1_t0.6_...`), so runs of the two fixtures never collect under one name. The names of
+runs on `conv-3` and `judge` do not change, and `--state <name>` finds them as before.

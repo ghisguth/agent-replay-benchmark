@@ -223,7 +223,7 @@ class SidecarAndRealFixtureTests(unittest.TestCase):
             tmp_checks = os.path.join(d, "conv-3.checks.json")
             with open(tmp_checks, "wb") as f:
                 f.write(committed)
-            rc = build_checks.main(["--checks", tmp_checks])
+            rc = build_checks.main(["--fixture", "conv-3", "--checks", tmp_checks])
             self.assertEqual(rc, 0)
             with open(tmp_checks, "rb") as f:
                 rebuilt = f.read()

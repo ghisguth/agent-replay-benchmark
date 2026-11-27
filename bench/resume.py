@@ -9,6 +9,7 @@ import sys
 
 from . import paths, report
 from . import state as state_mod
+from .cases import replay as replay_cases
 from .endpoints import resolve_endpoints
 from .presets import CASE_SUITES, SUITES, resolve_selection
 from .utils import UserError
@@ -26,7 +27,7 @@ RESUME_PRESENTATION = {  # how the report looks or how the server is reached: th
 }
 RESUME_INCOMPATIBLE = {
     "load_state", "state_file", "no_save_state", "compare_state", "reference", "match", "noise_floor",
-    "repeat", "dry_run", "list",
+    "repeat", "dry_run", "list", "list_fixtures",
     "leaderboard", "sort", "latest", "common", "by_band", "metric",
     "gate",
 }
@@ -85,7 +86,8 @@ def canonical(ns, dest):
         v = {"max_context": sel[2], "no_subagents": sel[3], "turns": sel[4]}[dest]
         return list(v) if dest == "turns" and v else v
     if dest == "fixture":
-        return os.path.realpath(v) if v else None
+        # compared as the file it stands for, so `--fixture conv-3` resumes a run recorded as a path
+        return os.path.realpath(replay_cases.resolve_fixture_arg(v)) if v else None
     if dest == "endpoint":
         return sorted((e["base_url"] for e in resolve_endpoints(v)))
     if dest == "model":

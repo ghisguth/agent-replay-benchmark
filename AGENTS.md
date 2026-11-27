@@ -5,23 +5,24 @@ by turn, to compare models, quants and engines at long context. This file is the
 notes: layout, rules and the design decisions below. User documentation is `README.md` and `docs/`.
 
 ## Layout
-- `replay_bench.py`: the CLI. `--suite NAME`: `smoke` (the first four sanity cases), `sanity` (ten generic cases graded
-  by validators, no replay), `toolcall` (sixteen generic tool-call cases graded by validators, no replay), `depth`
-  (eighteen generated needle prompts from 8k to 192k nominal tokens, graded on the planted code, no replay; sizes are
-  character-count estimates and `--max-context` skips the ones that do not fit), `coding` (replay
+- `replay_bench.py`: the CLI. `--suite NAME`: `smoke` (the first four sanity cases), `sanity` (ten generic cases
+  graded by validators, no replay), `toolcall` (sixteen generic tool-call cases graded by validators, no replay),
+  `depth` (eighteen generated needle prompts from 8k to 192k nominal tokens, graded on the planted code, no replay;
+  sizes are character-count estimates and `--max-context` skips the ones that do not fit), `coding` (replay
   `fixtures/conv-3.json.gz`, 470 requests), `judge` (one recorded match-judge case, `fixtures/judge.json.gz`);
-  `--fixture FILE` overrides the suite's fixture, and with `--state` names the saved run's fixture. `--preset NAME`
-  (quickstart = coding turns 1-5, small, medium, large = the default, xlarge, compaction, main, full, judge, smoke,
-  sanity, toolcall, depth) is a named set of suite and selection options (`bench/presets.py`). One send per case,
-  results keyed by case id. Servers: `--endpoint URL` (repeatable, `http(s)://host:port/v1`, default
-  `http://localhost:8080/v1`), `--model SUBSTRING` filter, `--first-model`, `--api-key KEY`. `--discover` (alias
-  `--list`) probes servers and prints models, quant, context, version, device and prefill-progress support without a
-  chat request (exit 1 when nothing matched). Results go to stdout; state files are written by default to the states
-  folder (`bench/paths.py` `user_states_dir()`: `REPLAY_BENCH_STATES_DIR`, else the checkout's `states/`, else
-  `$XDG_DATA_HOME/replay-bench/states` / `~/.local/share/replay-bench/states` / `%LOCALAPPDATA%\replay-bench\states`;
-  created on first write) (or `--state-file FILE`, `--no-save-state`). Read back with `--state FILE` and compare with
-  `--compare-state FILE` or `tools/replay_divergence.py`; both take a path or a name found in the states folder,
-  `./states` (0.1.0 back-compat), `fixtures/refs/`, `fixtures/samples/`.
+  `--fixture NAME|FILE` overrides the suite's fixture (a name is a file in `fixtures/` without its suffix), and with
+  `--state` names the saved run's fixture. `--preset NAME` (quickstart = coding turns 1-5, small, medium, large = the
+  default, xlarge, compaction, main, full, judge, smoke, sanity, toolcall, depth) is a named set of suite and
+  selection options (`bench/presets.py`). `--list-fixtures` prints the fixtures `fixtures/` holds, with what each one
+  is. One send per case, results keyed by case id. Servers: `--endpoint URL` (repeatable, `http(s)://host:port/v1`,
+  default `http://localhost:8080/v1`), `--model SUBSTRING` filter, `--first-model`, `--api-key KEY`. `--discover`
+  (alias `--list`) probes servers and prints models, quant, context, version, device and prefill-progress support
+  without a chat request (exit 1 when nothing matched). Results go to stdout; state files are written by default to
+  the states folder (`bench/paths.py` `user_states_dir()`: `REPLAY_BENCH_STATES_DIR`, else the checkout's `states/`,
+  else `$XDG_DATA_HOME/replay-bench/states` / `~/.local/share/replay-bench/states` /
+  `%LOCALAPPDATA%\replay-bench\states`; created on first write) (or `--state-file FILE`, `--no-save-state`). Read back
+  with `--state FILE` and compare with `--compare-state FILE` or `tools/replay_divergence.py`; both take a path or a
+  name found in the states folder, `./states` (0.1.0 back-compat), `fixtures/refs/`, `fixtures/samples/`.
 - `replay-bench`: POSIX sh launcher (finds the checkout through symlinks and a Python 3.9+, `.venv` first); same as `python3 replay_bench.py`. `pip install -e .` installs the same entry point as `replay-bench`.
 - `bench/`: runner, transport, outputs, live line, display, telemetry, state (JSONL; a `route` line records an
   LM Studio /api/v0 to /v1 switch after the header), endpoint parsing, `backend.py` (server and model probes),
@@ -36,13 +37,23 @@ notes: layout, rules and the design decisions below. User documentation is `READ
   `compaction.py`, `context_checks.py`, `tools.py`, `judge.py`).
 - `tools/`: maintainer tools.
   - Results: `triage_states.py` (incremental triage of states/), `add_ref.py` (scrubs and adds a reference run, or a
-    sample with `--sample`; refuses stored reasoning unless `--allow-reasoning`), `build_checks.py` (rebuilds the
-    sidecar from the reference states; counts distinct models), `replay_divergence.py` (divergence matrix and split
+    sample with `--sample`; refuses stored reasoning unless `--allow-reasoning`; without `--fixture` it rebuilds the
+    sidecar of the fixture the added runs record, and refuses to guess when they record none it can find),
+    `build_checks.py` (rebuilds a fixture's sidecar from the reference states whose header records that fixture, at
+    least 2 of them; counts distinct models; `--fixture NAME|FILE`, or every shipped fixture to its own sidecar),
+    `replay_divergence.py` (divergence matrix and split
     turns), `noise_floor.py` (pairwise noise floor across repeated runs of one configuration).
   - Testing: `mock_server.py` (llamacpp, mtplx, generic, ollama, lmstudio, mlx-dspark, mlx_lm flavours on 127.0.0.1,
     used by `make integration`; `--break escape|markup|extra-key` makes one named `toolcall` case answer wrongly).
   - Capture and fixture build (`docs/capture-traces.md`): `proxy.py` (records request/response pairs), `omp_session.py`, `omp_requests.py`, `omp_tokens.py`, `omp_fixture.py` (session to fixture), `judge_fixture.py` (the `judge` fixture), `omp_session_pii_scan.py` with `pii_patterns.py` (PII scan), `omp-prompt-digest.ts` (independent check of omp's prompt digest).
-- `fixtures/`: built replay fixtures (`conv-3.json.gz` for `coding`, `judge.json.gz` for `judge`), redacted, committed. `fixtures/refs/`: reference runs of high-fidelity models, the expected answers (host names scrubbed before adding; only these feed `conv-3.checks.json`). `fixtures/samples/`: shipped runs of other models and engines, among them the quickstart run of every engine on an M2 Max 64GB, to compare with `--compare-state`, never used for grading. `sources/` is gitignored scratch for raw inputs.
+- `fixtures/`: built replay fixtures (`conv-3.json.gz` for `coding`, `judge.json.gz` for `judge`), redacted, committed;
+  any `*.json.gz` here is a shipped fixture, addressed on the command line by name (`--fixture judge`), and
+  `--list-fixtures` lists them. One `<fixture>.checks.json` sidecar per fixture, built from the reference runs whose
+  header records that fixture's sha256 (at least 2 of them). `fixtures/refs/` (flat, shared by every fixture): the
+  expected answers (host names scrubbed before adding); a run is a reference *of a fixture* by that sha256, so a
+  second fixture's references change nothing about the first. `fixtures/samples/` (same, never used for grading):
+  shipped runs of other models and engines, among them the quickstart run of every engine on an M2 Max 64GB, to
+  compare with `--compare-state`. `sources/` is gitignored scratch for raw inputs; never build or edit a fixture.
 - `tests/`: offline unit tests (`make test`), `tests/integration/` runs the CLI against the mock server (`make integration`), `tests/data/` holds recorded server responses.
 - `docs/`: `capture-traces.md` (capturing sessions and building fixtures), `report-json.md` (`--report-format json` and
   `--export-cases` CSV schema), `servers/` (one page per supported server: detection, telemetry, flags;
@@ -74,7 +85,9 @@ is realistic, so speed and cache behaviour at depth are measured too.
 
 ### CLI decisions
 - `--suite smoke|sanity|toolcall|depth|coding|judge`; `--preset NAME` is a named set of suite and selection options
-  (`bench/presets.py`; the default is `large`); `--fixture FILE` replaces the suite's fixture. `utils.CASE_SUITES`
+  (`bench/presets.py`; the default is `large`); `--fixture NAME|FILE` replaces the suite's fixture, a bare name being a
+  file in `fixtures/` without its suffix (`--fixture judge`, `--fixture conv-3`); `replay.resolve_fixture_arg` is the
+  one resolver, and name-vs-path is decided nowhere else. `presets.CASE_SUITES`
   (`smoke`, `sanity`, `toolcall`, `depth`) are the suites of generic validator-graded cases: they take no fixture and
   default to temperature 0, and `utils.is_case_suite` is the one predicate the regrade, fixture, `--test`, `--reference`
   and `--noise-floor` paths use. `--turns`/`--fixture`/`--dry-run` still refuse all of them; `depth` is the exception on
@@ -86,6 +99,13 @@ is realistic, so speed and cache behaviour at depth are measured too.
   prompt-plus-reserve test skips the depth sizes that do not fit (`replay_cases.skip_reason` takes the limit for the
   generated suites, where the prompt size is estimated, not recorded). `--depth-warm` (depth only) adds the `DW_`
   family: a second question about each size's prompt, to measure the cached time to first token (its own column).
+- A preset's `turns` is a rule, not a count. A range measured from the start of the selection (`quickstart`,
+  `xlarge`/`236k` with `max_context` instead) is the same on any fixture; `compaction` is marked
+  `landmark` and derived per fixture by `presets.selection_turns` (first compaction request of its own selection,
+  then `COMPACTION_TAIL` requests past it), so it keeps the shape it was named for on a session captured at another
+  depth. A fixture with no compaction says so and names `--preset main` instead. A preset whose landmark is not
+  there, or that has no compaction to run to, is a `UserError` from `resolve_selection`, never a silent whole-suite
+  run.
 - One send per case; to see run-to-run drift, compare two saved states or use `--repeat N` (N >= 1), which runs the
   whole selection N times per model into separate state files (`_r1`, `_r2`, ...; with `--state-file run.jsonl`:
   `run_r1.jsonl`, ...) with header `repeat: {"index": i, "of": N}`. Warmup runs once per model; passes after the first
@@ -101,9 +121,9 @@ is realistic, so speed and cache behaviour at depth are measured too.
   state file (header `request.save_reasoning: true`; shown dimmed and collapsed in `--report-format chat`, and in
   `RESUME_MATCH`). Names resolve in the states folder, `./states`, `fixtures/refs/` and `fixtures/samples/`.
   A replay header records the fixture by name and sha256 only, never a path, so regrading looks for it, in order, in
-  the `--fixture FILE`, `fixtures/`, the state file's folder and the current directory: none found says so and keeps
-  the stored verdicts, a sha256 mismatch says changed, and a `--fixture` given with `--state` that is not the run's
-  is refused.
+  `--fixture` (a name or a path), `fixtures/`, the state file's folder and the current directory: none found says so
+  and keeps the stored verdicts, a sha256 mismatch says changed, and a `--fixture` given with `--state` that is
+  not the run's is refused.
 - A live run may cover several models; each is saved to its own file.
 - `--report-format json` emits one structured JSON document (`docs/report-json.md`) on stdout (chatter and live lines
   go to stderr) using the same calculation helpers as the tables, without answer content or tool-call arguments.
@@ -139,6 +159,11 @@ prompt and output token counts. Payload = recorded parameters, messages and tool
 reasoning effort, thinking switch or seed unless given (omp sent `enable_thinking: true`; `--thinking off` overrides it;
 `--seed N` sends `"seed": N`, servers that ignore it give unseeded sampling).
 Cutoffs: 32768 output tokens, 1800 s per request. A case is SKIP when prompt plus reserve exceeds the server's context.
+
+Only `turns` and `messages` are required. `fixture_version`, `case`, `suite`, `model`, `provider`, `session_id` and
+`counts` come out of the build; `title`, `description`, `agent` and `language` are optional metadata, read only for
+`--list-fixtures` and `fixture_meta` (`replay.py`), never for grading or selection — a fixture built before them is
+described by the derived counts (`counts.streams`, a `main 298, 2 subagents 172, 1 compaction` summary) instead.
 
 ### Proof that a rebuilt request is exact
 A fixture is built only from streams that rebuild exactly (`docs/capture-traces.md`):
@@ -256,6 +281,7 @@ for information only.
 ### Not built
 - Teacher-forced token agreement (prompt logprobs) needs a Splash scoring path.
 - `--only-subagents`: not needed so far.
+- `--all-fixtures`: deferred until a second coding fixture exists.
 
 ## Agent workflow
 Skills in `.claude/skills/` (Antigravity reads them through the `.agents/skills` symlink, OMP natively):

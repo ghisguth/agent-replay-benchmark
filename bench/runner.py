@@ -309,7 +309,7 @@ def _open_state(ctx, tr):
         path = state_mod.default_path(ctx.states_dir, target.get("backend_info"), target["name"], ctx.mode,
                                       when=ctx.run_started, request=pass_request, dev=target.get("device"),
                                       preset=ctx.preset, note=ctx.run_note, model_info=target.get("model_info"),
-                                      repeat_index=tr.pass_index)
+                                      repeat_index=tr.pass_index, fixture=ctx.replay["fixture"] if ctx.replay else None)
     writer = state_mod.StateWriter(path)
     writer.write(hdr)
     return writer, path
@@ -550,13 +550,14 @@ def run_benchmark(mode, target_test_ids=None,
 
     out = output()
     fixture_sha = state_mod.file_sha256(replay["fixture"]) if replay and os.path.exists(replay["fixture"]) else None
+    fixture_label = replay_cases.fixture_stem(replay["fixture"]) if replay and replay["fixture"] else None
     baseline = None
     if compare_state_path:
         baseline = load_baseline(compare_state_path)
-        check_baseline(baseline, mode, fixture_sha)
+        check_baseline(baseline, mode, fixture_sha, name=fixture_label)
     reference = None
     if reference_path:
-        reference = reference_mod.load_reference(reference_path, mode, fixture_sha, match)
+        reference = reference_mod.load_reference(reference_path, mode, fixture_sha, match, name=fixture_label)
     floor = None
     if noise_floor_path:
         if not reference_path:

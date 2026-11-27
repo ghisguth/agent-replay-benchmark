@@ -67,9 +67,9 @@ class Reference:
         return {cid: judge(m, ref.results.get(cid), self.match, ref.label) for cid, m in results.items()}
 
 
-def load_reference(path, suite=None, sha=None, match="step"):
+def load_reference(path, suite=None, sha=None, match="step", name=None):
     """The Reference of a state file, checking suite and fixture when given; a UserError for a case suite (smoke,
-    sanity, toolcall) or an empty file."""
+    sanity, toolcall) or an empty file. `name` names this run's fixture in the message of a mismatch."""
     baseline = load_baseline(path)
     target_suite = suite or baseline.identity[0]
     if is_case_suite(target_suite):
@@ -77,7 +77,7 @@ def load_reference(path, suite=None, sha=None, match="step"):
             "--reference compares replay answers; the %s suite has none (use --suite coding or judge)" % target_suite
         )
     if suite is not None or sha is not None:
-        check_baseline(baseline, suite, sha, flag="--reference")
+        check_baseline(baseline, suite, sha, flag="--reference", name=name)
     if not baseline.models:
         raise UserError("--reference: %s holds no run" % path)
     return Reference(baseline, match)

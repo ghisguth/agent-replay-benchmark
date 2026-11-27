@@ -34,7 +34,6 @@ Loaded results keep the runner's in-memory shape: "text" is rebuilt as content p
 """
 
 import atexit
-import hashlib
 import json
 import os
 import re
@@ -45,7 +44,9 @@ from datetime import datetime, timezone
 from . import device, paths, telemetry, utils
 from . import results as R
 from .cases import context_checks, depth, grading, smoke, toolcall
-from .utils import CASE_SUITES_TEXT, UserError, is_case_suite
+from .cases import replay as replay_cases
+from .presets import is_default_fixture
+from .utils import CASE_SUITES_TEXT, UserError, file_sha256, is_case_suite
 
 SCHEMA = 1
 
@@ -58,29 +59,6 @@ REPO = paths.ROOT
 
 def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-_SHA_CACHE = {}
-
-
-def file_sha256(path):
-    """The sha256 hex digest of a file, cached by (resolved path, mtime, size)."""
-    try:
-        ap = os.path.abspath(path)
-        st = os.stat(ap)
-        key = (ap, st.st_mtime_ns, st.st_size)
-    except OSError:
-        key = None
-    if key and key in _SHA_CACHE:
-        return _SHA_CACHE[key]
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    digest = h.hexdigest()
-    if key:
-        _SHA_CACHE[key] = digest
-    return digest
 
 
 def sanitize_argv(argv, cwd=None):
@@ -169,6 +147,18 @@ def make_header(suite, target, request=None, fixture_path=None, argv=None, selec
 _SLUG_RE = re.compile(r"[^A-Za-z0-9._]+")
 
 
+def _fixture_part(suite, fixture_path):
+    """The `@<fixture-stem>` part of an automatic state name: only when `fixture_path` is not the suite's own
+    fixture, so a run of a second fixture stays apart from the runs of the first, and a run on the default fixture
+    keeps exactly the file name it has always had. The decision itself is `presets.is_default_fixture`, the one this
+    file's `fixture_is_default` and `tools/triage_states.py` ask the same way."""
+    if not fixture_path:
+        return ""
+    if is_default_fixture(suite, fixture_path):
+        return ""
+    return "@" + slug(replay_cases.fixture_stem(fixture_path), 40)
+
+
 def slug(text, limit=80):
     """Filesystem-safe form of a name: letters, digits, '.', '_', other runs become '-'."""
     s = _SLUG_RE.sub("-", str(text or "")).strip("-.")
@@ -207,11 +197,13 @@ def model_file_slug(model, model_info=None):
 
 
 def default_path(states_dir, info, model, suite, when=None, request=None, dev=None, preset=None, note=None,
-                 model_info=None, repeat_index=None):
+                 model_info=None, repeat_index=None, fixture=None):
     """Automatic JSONL path under `states_dir`:
     `<backend>-<version>[_<device>]_<model-slug>_<suite>[_t<temp>][_e-<effort>][_think-on|off][_s<seed>]`
-    followed by `[_<note>]_<YYYYmmdd-HHMMSS>[_r<pass>].jsonl` (never overwrites an existing file). Presets use
-    `<suite>-<preset>` unless the preset shares the suite name; sampling parts appear only when set.
+    followed by `[_<fixture>][_<note>]_<YYYYmmdd-HHMMSS>[_r<pass>].jsonl` (never overwrites an existing file).
+    Presets use `<suite>-<preset>` unless the preset shares the suite name; sampling parts appear only when set.
+    `fixture` (the fixture of the run) adds an `@<fixture-stem>` part when it is not the suite's own fixture, so runs
+    of several fixtures stay apart; a run on the default fixture keeps the name it always had.
     """
     info = info or {}
     note = note or (model_info.get("mode") if isinstance(model_info, dict) else None)  # mlx-dspark: _dflash_ / _dspark_
@@ -227,6 +219,7 @@ def default_path(states_dir, info, model, suite, when=None, request=None, dev=No
         sampling += "_think-%s" % slug(request["thinking"])
     if request.get("seed") is not None:
         sampling += "_s%d" % request["seed"]
+    fixture_part = _fixture_part(suite, fixture)
     if note:
         sampling += "_%s" % slug(note).lower()
     short = device.short(dev.get("name")) if dev else None
@@ -235,7 +228,8 @@ def default_path(states_dir, info, model, suite, when=None, request=None, dev=No
     m_slug = model_file_slug(model, model_info)
     suite_part = slug("%s-%s" % (suite, preset) if preset and preset != suite else suite)
     rep_part = "_r%d" % repeat_index if repeat_index else ""
-    base = os.path.join(states_dir, "%s_%s_%s%s_%s%s" % (prefix, m_slug, suite_part, sampling, stamp, rep_part))
+    base = os.path.join(states_dir, "%s_%s_%s%s%s_%s%s" % (prefix, m_slug, suite_part, fixture_part, sampling,
+                                                          stamp, rep_part))
     path, n = base + ".jsonl", 1
     while os.path.exists(path):
         n += 1
@@ -469,6 +463,14 @@ def _fixture_candidates(name, state_path=None):
     return out
 
 
+def find_fixture(name, state_path=None):
+    """The first file _fixture_candidates offers for a fixture a state header records by name (the `--fixture` file,
+    then the shipped folder, the state file's folder, the current directory), or None when there is no such file.
+    The recorded sha256 is not checked here: the caller read it from the same header."""
+    found = _fixture_candidates(name, state_path)
+    return found[0] if found else None
+
+
 def fixture_lookup(header, state_path=None):
     """Look up the fixture a header records, among the candidates of _fixture_candidates: the `--fixture` file, then
     the folders. Returns (status, name, found):
@@ -488,7 +490,6 @@ def fixture_lookup(header, state_path=None):
         return "missing", name, None
     if not sha:
         return "changed", name, None
-    from .cases import replay as replay_cases
     for path in candidates:
         if file_sha256(path) != sha:
             continue
@@ -515,6 +516,26 @@ def fixture_missing(header, state_path=None):
         return None
     status, name, _ = fixture_lookup(header, state_path=state_path)
     return name if status == "missing" else None
+
+
+def fixture_is_default(header, state_path=None):
+    """Whether the fixture a state header records is the suite's own default fixture: the recorded name is looked for
+    among `_fixture_candidates`, the file whose sha256 the header agrees with is the one the run was on, and
+    `presets.is_default_fixture` compares that file with the suite's own. So a same-named fixture kept elsewhere, or
+    one whose bytes are not the header's, is a second fixture however its name reads, and a header that records no
+    fixture (a case suite) is not a run of a second one. `tools/triage_states.py` labels a run by this, so it says
+    the same thing as the `@<fixture>` part of the run's state name."""
+    fx = (header or {}).get("fixture")
+    if not isinstance(fx, dict) or not fx.get("file"):
+        return True
+    name, sha = fx["file"], fx.get("sha256")
+    for path in _fixture_candidates(name, state_path):
+        if sha and file_sha256(path) != sha:
+            continue
+        return is_default_fixture((header or {}).get("suite"), path)
+    # Nothing with the recorded sha is here: another file of that name, or none at all; either way it is not the
+    # fixture the suite replays today.
+    return False
 
 
 def check_explicit_fixture(blocks, path):
@@ -589,7 +610,6 @@ def regrade(block, state_path=None):
     if not found:
         _fill_fallback_notes(results)
         return 0, None, "none", None
-    from .cases import replay as replay_cases
     fixture, cases = found
     failed_count = 0
     first_error = None

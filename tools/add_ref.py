@@ -1,10 +1,11 @@
 """Add runs to the reference set (or, with --sample, to the shipped samples): scrub host names, scan for personal
 data, copy to fixtures/refs, rebuild checks.
 
-Usage: add_ref.py [--sample] [--dry-run] [--force] [--hosts FILE] STATE ...
+Usage: add_ref.py [--sample] [--dry-run] [--force] [--hosts FILE] [--fixture NAME|FILE] STATE ...
   STATE ...   state files (JSONL, from states/)
   --sample    a sample, not a reference: the same scrub and scan, the copy goes to fixtures/samples/ and the checks are
               not rebuilt (samples are never graded against or used for grading); same states/ symlink convention
+  --fixture   rebuild the sidecar of this fixture instead of the one the added runs were made on
 
 Per file: host names (the header's endpoint, backend and argv URLs other than localhost, plus any NAME.local / .lan /
 .home / .localdomain token) are replaced everywhere, with or without a trailing dot, by a placeholder. The alias table
@@ -12,7 +13,8 @@ Per file: host names (the header's endpoint, backend and argv URLs other than lo
 committed); without it a placeholder is host-<first 8 hex of sha1(host)>. With a table, a new host gets host-<n>, the
 next free number, and is added to it. The scrubbed text is scanned with tools/pii_patterns.py; only ALLOWED hits pass,
 anything else is printed and the file is not added (exit 1). Then the file is copied to fixtures/refs/ (refused when it
-is already there, unless --force) and fixtures/conv-3.checks.json is rebuilt (tools/build_checks.py). --dry-run stops
+is already there, unless --force) and the checks sidecar of its fixture is rebuilt (tools/build_checks.py): the fixture
+the added runs record in their header, found by that name, so a second fixture gets its own sidecar. --dry-run stops
 after the scan and prints what would be replaced.
 
 Afterwards a regular source file under states/ is replaced by a relative symlink to its fixtures/refs (or samples) copy and the
@@ -31,6 +33,9 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import build_checks  # noqa: E402
 import pii_patterns  # noqa: E402
+
+from bench import state  # noqa: E402 the repo root is put on sys.path above
+from bench.cases import replay  # noqa: E402 the repo root is put on sys.path above
 
 REFS_DIR = os.path.join(ROOT, "fixtures", "refs")
 SAMPLES_DIR = os.path.join(ROOT, "fixtures", "samples")
@@ -135,6 +140,69 @@ def accepted_of(checks_path):
         return {}
 
 
+def header_fixture_path(text):
+    """The fixture file a state's header says it ran on, found by its recorded name (`state.find_fixture`: the
+    shipped folder first), or None: a run of no fixture, or of one that is not to be found here."""
+    try:
+        header = json.loads(text.split("\n", 1)[0])
+    except ValueError:
+        return None
+    fx = header.get("fixture")
+    if not isinstance(fx, dict) or not fx.get("file"):
+        return None
+    return state.find_fixture(fx["file"])
+
+
+def ref_paths_after(refs_dir, dests):
+    """The state files in `refs_dir` that are still there once `dests` are written: what is added now, plus the ones
+    a plan does not replace. The folder need not exist yet (`--sample` into a fresh one, a first run ever)."""
+    try:
+        names = {f for f in os.listdir(refs_dir) if f.endswith(".jsonl")}
+    except FileNotFoundError:
+        names = set()
+    return sorted([os.path.join(refs_dir, f) for f in names - {os.path.basename(d) for d in dests}] +
+                  sorted(d for d in dests if d.endswith(".jsonl")))
+
+
+def known_refs(ref_paths, plans):
+    """[(path, header, blocks)] of the runs in `ref_paths` (from `ref_paths_after`), read the way
+    `tools/build_checks.py` reads them, with the pending ones (a plan's own destination, not on disk yet) taken from
+    the text they will be written with instead. The same files the rebuild is asked to use after the copy, so the
+    count before the copy and the one build_checks makes after it cannot disagree."""
+    pending = {dest: text for dest, text, _ in plans}
+    out = build_checks.read_refs([p for p in ref_paths if p not in pending])
+    for path in ref_paths:
+        text = pending.get(path)
+        if text is None:
+            continue
+        try:
+            header = json.loads(text.split("\n", 1)[0])
+        except ValueError:
+            header = {}
+        out.append((path, header if isinstance(header, dict) else {}, []))
+    return out
+
+
+def fixtures_of_runs(plans, fixture_arg):
+    """(fixtures, None): the fixtures the sidecars to rebuild stand for - `fixture_arg` when the command line names
+    one, else the fixture each added run was made on (several of them: several sidecars). (None, message) when that
+    is not to be known."""
+    if fixture_arg:
+        fixture = replay.resolve_fixture_arg(fixture_arg)
+        if not os.path.isfile(fixture):
+            return None, "fixture file not found: %s" % fixture
+        return [fixture], None
+    out = []
+    for _, text, src in plans:
+        fixture = header_fixture_path(text)
+        if fixture is None:
+            return None, ("%s records no fixture that can be found, so it is not to be known which checks to "
+                          "rebuild (pass --fixture NAME|FILE)" % os.path.basename(src))
+        if fixture not in out:
+            out.append(fixture)
+    return out, None
+
+
 def link_source(src, dest, states_dir):
     """Replace the regular file src (under states_dir) by a relative symlink to dest; the original goes to
     states_dir/review/refs-originals/. Returns the new location of the original, or None when src is skipped."""
@@ -179,7 +247,8 @@ def main(argv=None):
                     help="allow state files that contain stored reasoning text (still PII-scanned)")
     ap.add_argument("--refs-dir", default=None, help=argparse.SUPPRESS)
     ap.add_argument("--states-dir", default=STATES_DIR, help=argparse.SUPPRESS)
-    ap.add_argument("--fixture", default=build_checks.DEFAULT_FIXTURE)
+    ap.add_argument("--fixture", metavar="NAME|FILE",
+                    help="rebuild the checks sidecar of this fixture; default: the fixture the added runs were made on")
     ap.add_argument("--checks", help="sidecar to rebuild (default: next to the fixture)")
     args = ap.parse_args(argv)
     if args.refs_dir is None:   # --refs-dir names the target directory, whichever kind it is
@@ -224,9 +293,42 @@ def main(argv=None):
     if args.dry_run:
         return 0
 
-    from bench.cases import replay  # noqa: E402
-    checks_path = args.checks or replay.checks_path(args.fixture)
-    before = accepted_of(checks_path)
+    # Which sidecars to rebuild: one per fixture the added runs were made on (their header says), unless --fixture
+    # names it. A sample is never graded against, so its checks are not rebuilt.
+    rebuilds = []
+    if not args.sample:
+        fixtures, problem = fixtures_of_runs(plans, args.fixture)
+        if problem:
+            print("BLOCKED %s" % problem, file=sys.stderr)
+            print("not added: %s" % " ".join(args.states), file=sys.stderr)
+            return 1
+        if len(fixtures) > 1 and args.checks:
+            print("BLOCKED --checks names one sidecar, but the added runs are on %d fixtures "
+                  "(%s): rebuild them one fixture at a time, or pass --checks with --fixture"
+                  % (len(fixtures), ", ".join(replay.fixture_stem(f) for f in fixtures)), file=sys.stderr)
+            print("not added: %s" % " ".join(args.states), file=sys.stderr)
+            return 1
+        for fixture in fixtures:
+            rebuilds.append((fixture, args.checks or replay.checks_path(fixture)))
+
+        # A fixture's sidecar is rebuilt from at least two reference runs of its own (tools/build_checks.py); asked
+        # here, before anything is written, because adding the first reference run of a new fixture is the ordinary
+        # case: refusing after the copy leaves the run in fixtures/refs/ with its source never symlinked, and the
+        # next try answers "already exists".
+        ref_paths = ref_paths_after(args.refs_dir, [dest for dest, _, _ in plans])
+        try:
+            known = known_refs(ref_paths, plans)
+        except ValueError as e:  # a reference run already in the folder cannot be read
+            print("BLOCKED %s" % e, file=sys.stderr)
+            print("not added: %s" % " ".join(args.states), file=sys.stderr)
+            return 2
+        for fixture in fixtures:
+            shortfall = build_checks.refs_of_fixture(fixture, known)[1]
+            if shortfall:
+                print("BLOCKED %s" % shortfall, file=sys.stderr)
+                print("not added: %s" % " ".join(args.states), file=sys.stderr)
+                return 2
+
     os.makedirs(args.refs_dir, exist_ok=True)
     for dest, text, _ in plans:
         with open(dest, "w", encoding="utf-8") as f:
@@ -238,8 +340,14 @@ def main(argv=None):
         print("added %s%s" % (dest, " (note: %s)" % note if note else ""))
     if aliases is not None:
         save_aliases(args.hosts, aliases)
-    rc = 0 if args.sample else build_checks.main(["--fixture", args.fixture, "--checks", checks_path] + sorted(
-        os.path.join(args.refs_dir, f) for f in os.listdir(args.refs_dir) if f.endswith(".jsonl")))
+    rc = 0
+    for fixture, checks_path in rebuilds:
+        before = accepted_of(checks_path)
+        rc = build_checks.main(["--fixture", fixture, "--checks", checks_path] + ref_paths) or rc
+        after = accepted_of(checks_path)
+        changed = sum(1 for k in set(before) | set(after) if before.get(k) != after.get(k))
+        print("%d accepted entries changed (of %d)%s"
+              % (changed, len(after), " for %s" % checks_path if len(rebuilds) > 1 else ""))
     if rc == 0:
         for dest, _, src in plans:
             kept = link_source(os.path.abspath(src), dest, args.states_dir)
@@ -248,9 +356,6 @@ def main(argv=None):
     if args.sample:
         print("sample added, checks not rebuilt")
         return rc
-    after = accepted_of(checks_path)
-    changed = sum(1 for k in set(before) | set(after) if before.get(k) != after.get(k))
-    print("%d accepted entries changed (of %d)" % (changed, len(after)))
     return rc
 
 

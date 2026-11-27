@@ -1,6 +1,7 @@
 """Parsing and error helpers shared across the benchmark."""
 
 import collections
+import hashlib
 import json
 import os
 import re
@@ -209,3 +210,26 @@ def is_case_suite(suite):
     temperature 0, and takes the selection options presets.CASE_SUITE_FLAGS lists for it (none, except --max-context
     for depth)."""
     return any(same_suite(suite, name) for name in CASE_SUITES)
+
+
+_SHA_CACHE = {}
+
+
+def file_sha256(path):
+    """The sha256 hex digest of a file, cached by (resolved path, mtime, size)."""
+    try:
+        ap = os.path.abspath(path)
+        st = os.stat(ap)
+        key = (ap, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    if key and key in _SHA_CACHE:
+        return _SHA_CACHE[key]
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    digest = h.hexdigest()
+    if key:
+        _SHA_CACHE[key] = digest
+    return digest

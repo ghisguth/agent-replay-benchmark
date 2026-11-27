@@ -116,6 +116,12 @@ python3 replay_bench.py --endpoint http://localhost:8080/v1
 | `toolcall` | 16 tool-call cases (exact arguments, schema, restraint, results) | 16 | – | does the tool path work |
 | `depth` | 18 generated needle cases, 8k–192k nominal, one cold prefill each | 18 | – | recall at depth, cold prefill speed |
 
+Requests and Max prompt are what `conv-3` gives. A preset is a selection rule, not a request count: on another
+fixture the same preset replays however many requests that fixture has where the rule says to stop (`--dry-run`
+prints that count, and the size presets apply to any fixture). `compaction` counts to the fixture's own first
+compaction call and 60 requests past it, so it is the same shape of run on a session captured at another depth; a
+fixture without a compaction says so and suggests `--preset main` instead.
+
 ### Custom selection flags
 
 Custom selection options apply to replay suites (`coding` and `judge`); the case suites (`smoke`, `sanity`,
@@ -766,11 +772,15 @@ by 0.1.0 under `./states` are still found by `--state NAME` from that directory.
 
 By default, files are named:
 ```text
-states/<backend>-<version>[_<device>]_<model-slug>_<preset or suite>
+states/<backend>-<version>[_<device>]_<model-slug>_<preset or suite>[@<fixture-slug>]
       [_t<temp>][_e-<effort>][_think-on|off][_s<seed>][_<run note>]_<timestamp>[_r<pass>].jsonl
 ```
 Example:
 `states/splash-1.6.0-m1_MBP-M2Max-64GB_qwen3.8-27b_coding-large_t0.6_20261108-161443.jsonl`
+
+The `@<fixture-slug>` part is there only when the run was not on its suite's own fixture, so two fixtures' runs of
+one model and preset never look like the same run (`..._coding-large@py-refactor-1_t0.6_...`); it never appears on a
+run of `conv-3` or `judge`, so `--state <name>` finds the shipped runs as before.
 
 ### State file options
 
@@ -954,6 +964,18 @@ run per engine to check that the needle is neither found trivially nor missed fo
   temperature-0 `large` runs of the 4-bit Qwen3.8-27B quants (UD-Q4_K_M, Q4_0, mlx 4bit, GPTQ; with thinking and with
   `--thinking off`) to judge with `--reference`, and a second UD-Q8_K_XL run of each, identical to the reference.
 - `docs/capture-traces.md`: how to capture a session and build a fixture (needs raw session sources).
+
+A fixture is a file, but you rarely type its path. `--fixture` takes a name or a path: `--fixture judge` replays
+`fixtures/judge.json.gz`, `--fixture conv-3` replays the coding fixture, and `--fixture /tmp/builds/scratch-1.json.gz`
+replays a fixture you built. A name is a file in `fixtures/` without its suffix; a name that is not shipped and does not
+look like a path is refused with the names that are shipped. `python3 replay_bench.py --list-fixtures` prints the
+fixtures `fixtures/` holds — name, what it is, request count, biggest prompt, stream count, and the model the session
+was recorded on — which is where a second fixture shows up the moment it is installed there.
+
+A reference or a sample says which fixture it ran on with that fixture's sha256, so the same folders serve all
+fixtures: `tools/build_checks.py` takes only the runs whose recorded sha256 matches the fixture it is rebuilding,
+and needs two of them. A second fixture gets its own `fixtures/<name>.checks.json` once it has two reference runs
+of its own; nothing about `conv-3` moves because of it.
 
 ```bash
 # your run against the quickstart run of Splash with the GGUF model, no server needed for the sample

@@ -121,7 +121,9 @@ class FixturesDirTest(unittest.TestCase):
             seen = []
             with mock.patch.object(replay, "load_fixture", side_effect=lambda p: seen.append(p) or {}):
                 presets._FIXTURE_CACHE.clear()
-                presets._get_fixture("coding")
+                # The accessor pair a preset run uses: resolve the fixture path, then load it. Only through
+                # _fixture_path does the patched paths.FIXTURES_DIR get into the path load_fixture is called with.
+                presets._get_fixture(presets._fixture_path("large"))
                 presets._FIXTURE_CACHE.clear()
             self.assertEqual(seen, [os.path.join(d, "conv-3.json.gz")])
 

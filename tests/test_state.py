@@ -25,7 +25,7 @@ from test_backend import SPLASH  # noqa: E402
 from test_replay import synthetic_fixture, write_fixture  # noqa: E402
 
 import replay_bench  # noqa: E402
-from bench import baseline, compare, state  # noqa: E402
+from bench import baseline, compare, state, utils  # noqa: E402 the repo root is put on sys.path above
 from bench import results as R  # noqa: E402
 from bench.display import display_state  # noqa: E402
 from bench.utils import UserError  # noqa: E402
@@ -309,7 +309,8 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("Splash 1a2b3c4d", out)  # discovery shows the backend
         files = os.listdir(self.states)
         self.assertEqual(len(files), 1)
-        self.assertRegex(files[0], r"^splash-1a2b3c4d_([A-Za-z0-9.+-]+_)?m_coding_t0\.5_\d{8}-\d{6}\.jsonl$")
+        # the run is on a fixture of the user's, not the suite's own, so its name says which (@fx)
+        self.assertRegex(files[0], r"^splash-1a2b3c4d_([A-Za-z0-9.+-]+_)?m_coding@fx_t0\.5_\d{8}-\d{6}\.jsonl$")
         recs = lines(os.path.join(self.states, files[0]))
         h, results, end = recs[0], recs[1:-1], recs[-1]
         self.assertEqual((h["type"], h["suite"], h["model"], h["endpoint"]), ("run", "coding", "m", srv.url))
@@ -719,7 +720,7 @@ class StateWriterTest(unittest.TestCase):
         h1 = state.file_sha256(fpath)
         h2 = state.file_sha256(fpath)
         self.assertEqual(h1, h2)
-        self.assertIn((os.path.abspath(fpath), os.stat(fpath).st_mtime_ns, os.stat(fpath).st_size), state._SHA_CACHE)
+        self.assertIn((os.path.abspath(fpath), os.stat(fpath).st_mtime_ns, os.stat(fpath).st_size), utils._SHA_CACHE)
 
 
 class SanityRegrade(unittest.TestCase):
