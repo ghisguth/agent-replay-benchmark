@@ -1,0 +1,476 @@
+"""The depth suite (--suite depth), offline: determinism, nominal size, needle depth, cold-prefix properties,
+validators, lazy registry, the warm-prefill flag and the report block. Never builds a 128k or 192k prompt."""
+
+import argparse
+import subprocess
+import sys
+import unittest
+
+ROOT = __file__.rsplit("/", 2)[0] + "/"
+sys.path.insert(0, ROOT + "bench")
+sys.path.insert(0, ROOT)
+
+from bench import depth as depth_report  # noqa: E402 the repo root is put on sys.path above
+from bench import fmt as F  # noqa: E402 the repo root is put on sys.path above
+from bench import presets, state  # noqa: E402 the repo root is put on sys.path above
+from bench.cases import depth, smoke  # noqa: E402 the repo root is put on sys.path above
+from bench.utils import CHARS_PER_TOKEN  # noqa: E402 the repo root is put on sys.path above
+
+SMALL = (8192, 16384, 32768)  # sizes these tests build; the two large ones are checked by arithmetic only
+
+
+class Naming(unittest.TestCase):
+    def test_family_is_18_cases_and_ids_parse_back(self):
+        ids = depth.case_ids()
+        self.assertEqual(len(ids), 18)
+        self.assertEqual(len(set(ids)), 18)
+        for tid in ids:
+            parsed = depth.parse_case_id(tid)
+            self.assertIsNotNone(parsed, tid)
+            size, position, warm = parsed
+            self.assertFalse(warm, tid)
+            self.assertEqual(depth.case_id(size, position), tid)
+        self.assertEqual(depth.case_count(), 18)
+        self.assertEqual(depth.case_count(warm=True), 36)
+
+    def test_unknown_ids_are_not_mine(self):
+        for bad in ("DP_064K_P77", "DP_256K_P50", "XX_008K_P10", "TC01_GIT_COMMIT", "", None):
+            self.assertIsNone(depth.parse_case_id(bad), bad)
+            self.assertFalse(depth.is_case_id(bad), bad)
+        self.assertTrue(depth.is_case_id("DW_008K_P10"))
+        self.assertTrue(depth.is_warm_id("DW_008K_P10"))
+        self.assertFalse(depth.is_warm_id("DP_008K_P10"))
+
+    def test_warm_ids_are_the_same_prompt_family(self):
+        for tid in depth.case_ids():
+            self.assertEqual(depth.warm_id(tid), "D" + "W" + tid[2:])
+            self.assertEqual(depth.warm_id(depth.warm_id(tid)), depth.warm_id(tid))
+            self.assertEqual(depth.parse_case_id(depth.warm_id(tid)), depth.parse_case_id(tid)[:2] + (True,))
+
+
+class Generation(unittest.TestCase):
+    def test_the_same_id_builds_byte_identical_text(self):
+        a = depth.build_case("DP_016K_P50")["prompt"]
+        b = depth.build_case("DP_016K_P50")["prompt"]
+        self.assertIs(a, b)  # memoised: one object, not a copy
+        self.assertEqual(a.encode(), b.encode())
+        # a fresh generator of the same case is identical too, which is what makes the suite re-runnable
+        text, code, offset = depth.generate("DP_016K_P50", 16384, 50)
+        again, code_again, offset_again = depth.generate("DP_016K_P50", 16384, 50)
+        self.assertEqual((text, code, offset), (again, code_again, offset_again))
+
+    def test_different_ids_do_not_share_a_prefix(self):
+        openings = set()
+        for size in SMALL:
+            for position in depth.POSITIONS:
+                tid = depth.case_id(size, position)
+                openings.add(depth.build_case(tid)["prompt"][:200])
+        self.assertEqual(len(openings), len(SMALL) * len(depth.POSITIONS))
+        self.assertEqual(len(depth.OPENINGS), 18)
+        self.assertEqual(len(set(depth.OPENINGS)), 18)
+        # the other sizes open with the other sentences, so no two cases in the suite start alike
+        first = [o[:200] for o in depth.OPENINGS]
+        self.assertEqual(len(set(first)), 18)
+
+    def test_size_is_under_the_nominal_and_within_margin(self):
+        for size in SMALL:
+            tid = depth.case_id(size, 50)
+            case = depth.build_case(tid)
+            ratio = len(case["prompt"]) / (size * CHARS_PER_TOKEN)
+            self.assertGreaterEqual(ratio, 0.8, "%s too small (%.2f)" % (tid, ratio))
+            self.assertLessEqual(ratio, 1.0, "%s over the nominal size (%.2f)" % (tid, ratio))
+            self.assertEqual(case["prompt_tokens_est"], depth.estimate_tokens(size))
+            self.assertEqual(case["prompt_tokens_est"], int(size * depth.SIZE_MARGIN))
+            self.assertLess(case["prompt_tokens_est"], size)
+        # the sizes the tests do not build follow the same arithmetic
+        for size in depth.SIZES[3:]:
+            self.assertLess(depth.estimate_tokens(size), size)
+            self.assertGreater(depth.target_chars(size), 0)
+
+    def test_needle_sits_at_the_asked_depth(self):
+        # the haystack is what has a depth: the opening line and the question are outside it. The plant happens at
+        # the first line that reaches the nominal depth, so the needle is never early and at most a line late --
+        # against the nominal fraction, at most 4.3% (8k P10, 4.0% at 16k, 2.0% at 32k, and shrinking with the
+        # size). The old bound of 10% of the whole prompt was about twice a line at 8k and could never bind.
+        for size in SMALL:
+            for position in depth.POSITIONS:
+                tid = depth.case_id(size, position)
+                case = depth.build_case(tid)
+                haystack = "\n".join(case["prompt"].split("\n")[1:-1])
+                offset = haystack.index(case["needle"])
+                want = len(haystack) * position / 100.0
+                self.assertGreaterEqual(offset, want, "%s needle planted before its depth" % tid)
+                self.assertLess((offset - want) / want, 0.05,
+                                "%s needle at %.4f not %.2f of the haystack" % (tid, offset / len(haystack),
+                                                                                position / 100.0))
+
+    def test_one_code_in_the_whole_prompt(self):
+        for size in SMALL:
+            tid = depth.case_id(size, 10)
+            case = depth.build_case(tid)
+            self.assertEqual(len(depth.CODE_RE.findall(case["prompt"])), 1, tid)
+            self.assertEqual(depth.CODE_RE.search(case["prompt"]).group(0), case["needle"])
+
+    def test_warm_probe_shares_the_haystack(self):
+        cold = depth.build_case("DP_016K_P10")
+        warm = depth.build_case("DW_016K_P10")
+        self.assertTrue(cold["cold_prefill"])
+        self.assertFalse(warm["cold_prefill"])
+        self.assertEqual(warm["needle"], cold["needle"])
+        body = cold["prompt"].split("\n")[1:]
+        self.assertEqual(body[:len(cold["prompt"].split("\n")) - 2],
+                         warm["prompt"].split("\n")[1:-1])
+        self.assertTrue(cold["prompt"].endswith(depth.COLD_QUESTION.strip()))
+        self.assertTrue(warm["prompt"].endswith(depth.WARM_QUESTION.strip()))
+
+
+class Grading(unittest.TestCase):
+    def test_the_validator_passes_the_code_and_fails_without_it(self):
+        case = depth.build_case("DP_008K_P50")
+        ok, reason = case["validator"](case["needle"])
+        self.assertTrue(ok, reason)
+        self.assertIn("nominal 8k haystack", reason)
+        self.assertIn("needle at 50%", reason)
+        bad, reason = case["validator"]("I could not find it")
+        self.assertFalse(bad)
+        self.assertIn(case["needle"], reason)
+        self.assertIn("nominal 8k haystack, needle at 50%", reason)
+        empty, reason = case["validator"]("")
+        self.assertFalse(empty)
+
+    def test_smoke_evaluation_runs_the_validator(self):
+        case = depth.build_case("DP_008K_P90")
+        verdict, reason = smoke.evaluate_response(case, case["needle"])
+        self.assertEqual(verdict, "PASS")
+        self.assertEqual(reason, "")  # smoke discards a validator's PASS message, as it does for every suite
+        verdict, reason = smoke.evaluate_response(case, "no code here")
+        self.assertEqual(verdict, "FAIL")
+        self.assertIn(case["needle"], reason)
+        self.assertIn("nominal 8k haystack, needle at 90%", reason)
+        metrics = {}
+        smoke.grade_into(case, metrics, case["needle"])
+        self.assertEqual(metrics["eval_result"], "PASS")
+
+    def test_a_case_carries_its_generation_limits(self):
+        case = depth.build_case("DP_008K_P10")
+        self.assertEqual(case["max_tokens"], depth.MAX_OUTPUT_TOKENS)
+        self.assertEqual(case["max_tokens"], 64)
+        self.assertIs(False, case["is_json"])
+        self.assertNotIn("messages", case)  # build_messages must not deep-copy the haystack
+
+    def test_a_stored_verdict_is_graded_again(self):
+        # a state written under older grading keeps the stored verdict: --state regrades it through state.regrade,
+        # which dispatches to depth.regrade, so a stale FAIL on an answer that carries the code comes back PASS
+        case = depth.build_case("DP_008K_P50")
+        results = {
+            "DP_008K_P50": {"id": "DP_008K_P50", "text": case["needle"], "eval_result": "FAIL",
+                            "fail_reason": "stale: the validator of an older build did not know this code"},
+            "DP_016K_P10": {"id": "DP_016K_P10", "text": "nothing", "eval_result": "FAIL",
+                            "fail_reason": "stale, and still a FAIL: the code is not in there"},
+            "DW_008K_P50": {"id": "DW_008K_P50", "text": "nothing", "eval_result": "FAIL", "fail_reason": "stale"},
+            "DP_032K_P50": {"id": "DP_032K_P50", "eval_result": "SKIP", "fail_reason": "--max-context 16384"},
+            "DP_064K_P10": {"id": "DP_064K_P10", "eval_result": "FAIL", "error": "timeout", "fail_reason": "timeout"},
+            "ZZ_NOT_A_CASE": {"id": "ZZ_NOT_A_CASE", "eval_result": "FAIL", "fail_reason": "another suite"},
+        }
+        self.assertEqual(state.regrade({"header": {"suite": "depth"}, "results": results}),
+                         (0, None, "none", None))
+        self.assertEqual(results["DP_008K_P50"]["eval_result"], "PASS")
+        self.assertNotIn("stale", results["DP_008K_P50"]["fail_reason"])
+        self.assertEqual(results["DP_008K_P50"]["notes"], [])  # grade_into fills the notes as the live run does
+        still_bad = results["DP_016K_P10"]
+        self.assertEqual(still_bad["eval_result"], "FAIL")
+        self.assertIn("nominal 16k haystack, needle at 10%", still_bad["fail_reason"])  # today's reason, not the stale
+        self.assertNotIn("stale", still_bad["fail_reason"])
+        for tid, reason in (("DP_032K_P50", "--max-context 16384"), ("DP_064K_P10", "timeout"),
+                            ("ZZ_NOT_A_CASE", "another suite")):
+            self.assertEqual(results[tid]["fail_reason"], reason, tid)  # SKIP, errors and other suites stay
+
+    def test_a_regrade_keeps_the_warm_prefill_flag(self):
+        # the flag is applied after the validator, so a regrade has to re-apply it or the state loses it
+        results = {"DP_008K_P50": {"id": "DP_008K_P50", "text": depth.build_case("DP_008K_P50")["needle"],
+                                   "eval_result": "FAIL", "fail_reason": "stale verdict",
+                                   "prompt_tokens": 6624, "cached_tokens": 5961}}
+        depth.regrade(results)
+        m = results["DP_008K_P50"]
+        self.assertEqual(m["eval_result"], "PASS")
+        self.assertEqual(m["fail_reason"], "cache hit, not a cold prefill (cached 5961 of 6624 prompt tokens)")
+
+
+class WarmPrefillFlag(unittest.TestCase):
+    def test_a_warm_prefix_is_flagged_without_changing_the_verdict(self):
+        case = depth.build_case("DP_008K_P50")
+        metrics = {"eval_result": "PASS", "fail_reason": "", "prompt_tokens": 6624, "cached_tokens": 5961}
+        depth.flag_warm_prefill(case, metrics)
+        self.assertEqual(metrics["eval_result"], "PASS")
+        self.assertEqual(metrics["fail_reason"], "cache hit, not a cold prefill (cached 5961 of 6624 prompt tokens)")
+
+    def test_a_cold_request_is_left_alone(self):
+        case = depth.build_case("DP_016K_P50")
+        for cached in (None, 0, 600):
+            metrics = {"eval_result": "FAIL", "fail_reason": "Failed: code not found.", "prompt_tokens": 13133,
+                       "cached_tokens": cached}
+            depth.flag_warm_prefill(case, metrics)
+            self.assertEqual(metrics["fail_reason"], "Failed: code not found.")
+
+    def test_the_cache_share_boundary_is_pinned(self):
+        # the rule is "more than WARM_CACHE_RATIO of the own prompt", so a hair under it is a cold request, at it is
+        # still a cold request, and a hair over it is a cache hit that makes the prefill figure meaningless
+        case = depth.build_case("DP_008K_P50")
+        for cached, want in ((990, False), (1000, False), (1010, True)):
+            metrics = {"eval_result": "PASS", "fail_reason": "", "prompt_tokens": 10000, "cached_tokens": cached}
+            self.assertEqual(depth.warm_prefill_hit(metrics) is not None, want, cached)
+            depth.flag_warm_prefill(case, metrics)
+            self.assertEqual(bool(metrics["fail_reason"]), want, cached)
+
+    def test_a_reason_is_appended_not_overwritten(self):
+        case = depth.build_case("DP_016K_P50")
+        metrics = {"eval_result": "FAIL", "fail_reason": "Failed: code X not found.",
+                   "prompt_tokens": 13133, "cached_tokens": 13133}
+        depth.flag_warm_prefill(case, metrics)
+        self.assertTrue(metrics["fail_reason"].startswith("Failed: code X not found.; "))
+        self.assertIn("cache hit, not a cold prefill", metrics["fail_reason"])
+
+    def test_probes_errors_and_skips_are_never_flagged(self):
+        probe = depth.build_case("DW_008K_P10")
+        metrics = {"eval_result": "PASS", "fail_reason": "", "prompt_tokens": 6624, "cached_tokens": 6624}
+        depth.flag_warm_prefill(probe, metrics)
+        self.assertEqual(metrics["fail_reason"], "")
+        cold = depth.build_case("DP_008K_P10")
+        for bad in ({"error": "timeout", "prompt_tokens": 6624, "cached_tokens": 6624},
+                    {"eval_result": "SKIP", "prompt_tokens": 6624, "cached_tokens": 6624}):
+            metrics = dict(bad, fail_reason="")
+            depth.flag_warm_prefill(cold, metrics)
+            self.assertEqual(metrics["fail_reason"], "")
+
+
+class LazyRegistry(unittest.TestCase):
+    def test_import_builds_nothing(self):
+        code = ("import sys; sys.path.insert(0, %r); "
+                "import bench.cases as reg; from bench.cases import depth; "
+                "print(len(reg.SUITE_CASES['depth']), len(depth.built()))" % ROOT)
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+        self.assertEqual(out.stdout.split(), ["18", "0"])
+
+    def test_only_the_asked_case_is_built(self):
+        depth.built().clear()
+        from bench.cases import select_cases
+        picked = select_cases(["DP_032K_P50"])
+        self.assertEqual([c["id"] for c in picked], ["DP_032K_P50"])
+        self.assertEqual(sorted(depth.built()), ["DP_032K_P50"])
+
+    def test_unknown_case_ids_still_raise(self):
+        from bench.cases import select_cases
+        with self.assertRaises(ValueError):
+            select_cases(["DP_064K_P77"])
+
+    def test_warm_family_is_the_interleaved_run(self):
+        depth.built().clear()
+        from bench.cases import select_cases
+        picked = select_cases(suite="depth", warm=True)
+        self.assertEqual(len(picked), 36)
+        self.assertEqual(depth.built(), {})  # counting the family lists it, it does not generate it
+        ids = [c["id"] for c in picked]
+        self.assertEqual(ids[:6], ["DP_008K_P10", "DW_008K_P10", "DP_008K_P50", "DW_008K_P50",
+                                   "DP_008K_P90", "DW_008K_P90"])
+
+    def test_a_test_selection_with_the_probes_interleaves_them(self):
+        # a probe measures the cache its own prompt just filled, so it must run right after that prompt and never
+        # at the end of the run, where every request in between would have evicted it
+        depth.built().clear()
+        from bench.cases import select_cases
+        picked = select_cases(["DP_016K_P10", "DP_008K_P50"], suite="depth", warm=True)
+        self.assertEqual([c["id"] for c in picked],
+                         ["DP_016K_P10", "DW_016K_P10", "DP_008K_P50", "DW_008K_P50"])
+        # a cold id gets its probe even when a probe of another case is given directly, and a cold id given twice
+        # runs once
+        picked = select_cases(["DW_008K_P50", "DP_016K_P10", "DP_016K_P10"], suite="depth", warm=True)
+        self.assertEqual([c["id"] for c in picked], ["DW_008K_P50", "DP_016K_P10", "DW_016K_P10"])
+        # a probe given directly after its own cold case is not run a second time
+        picked = select_cases(["DP_008K_P50", "DW_008K_P50"], suite="depth", warm=True)
+        self.assertEqual([c["id"] for c in picked], ["DP_008K_P50", "DW_008K_P50"])
+        # without --depth-warm the ids are exactly what was asked for, in that order, no probes
+        picked = select_cases(["DP_016K_P10", "DP_008K_P50"], suite="depth")
+        self.assertEqual([c["id"] for c in picked], ["DP_016K_P10", "DP_008K_P50"])
+
+    def test_a_whole_suite_still_listed_lazily(self):
+        depth.built().clear()
+        from bench.cases import select_cases
+        picked = select_cases(suite="depth")
+        self.assertEqual(len(picked), 18)
+        self.assertEqual(depth.built(), {})
+
+    def test_other_suites_and_the_warmup_are_unchanged(self):
+        from bench.cases import ALL_TEST_CASES, case_count, get_warmup_case, select_cases
+        self.assertEqual(case_count("smoke"), 4)
+        self.assertEqual(case_count("sanity"), 10)
+        self.assertEqual(case_count("toolcall"), 16)
+        self.assertEqual(select_cases(suite="toolcall")[0]["id"], "TL01_WRITE_EXACT")
+        self.assertEqual(get_warmup_case()["id"], "TC01_GIT_COMMIT")
+        self.assertTrue(all(not depth.is_case_id(tc["id"]) for tc in ALL_TEST_CASES))
+
+    def test_a_warmup_case_can_be_a_depth_case(self):
+        from bench.cases import get_warmup_case
+        self.assertEqual(get_warmup_case("DP_008K_P50")["id"], "DP_008K_P50")
+
+
+class PresetGate(unittest.TestCase):
+    def test_depth_is_a_case_suite_and_takes_only_max_context(self):
+        self.assertIn("depth", presets.CASE_SUITES)
+        self.assertEqual(presets.SUITES["depth"], None)
+        self.assertTrue(presets.is_case_suite("depth"))
+        self.assertEqual(presets.CASE_SUITE_FLAGS["depth"], ("--max-context",))
+        self.assertTrue(presets.suite_accepts_flag("depth", "--max-context"))
+        self.assertFalse(presets.suite_accepts_flag("depth", "--turns"))
+        self.assertFalse(presets.suite_accepts_flag("depth", "--no-subagents"))
+        self.assertFalse(presets.suite_accepts_flag("depth", "--dry-run"))
+        self.assertTrue(presets.suite_accepts_flag("coding", "--turns"))
+        self.assertEqual(presets.case_suites_refusing("--max-context"), "smoke, sanity and toolcall")
+        self.assertEqual(presets.case_suites_refusing("--turns"), "smoke, sanity, toolcall and depth")
+
+    def test_depth_preset_size_comes_from_the_case_count(self):
+        depth.built().clear()
+        n, maxp = presets.preset_size("depth")
+        self.assertEqual((n, maxp), (18, None))
+        self.assertEqual(depth.case_count(warm=True), 36)  # --depth-warm doubles it
+        self.assertEqual(depth.built(), {})  # counting does not build a prompt
+
+    def test_resolve_lays_an_explicit_limit_under_the_depth_preset_only(self):
+        def ns(**kw):
+            base = {"preset": None, "suite": None, "max_context": None, "no_subagents": False, "turns": None}
+            base.update(kw)
+            return argparse.Namespace(**base)
+
+        preset, suite, mc, _ns, _turns = presets.resolve_selection(ns(preset="depth", max_context=32768))
+        self.assertEqual((preset, suite, mc), ("depth", "depth", 32768))
+        # a replay preset has a limit of its own, so an explicit one that differs still clashes with it
+        with self.assertRaises(Exception) as cm:
+            presets.resolve_selection(ns(preset="large", max_context=32768))
+        self.assertIn("--max-context 32k conflicts with --preset large", str(cm.exception))
+        _preset, _suite, mc, _ns, _turns = presets.resolve_selection(ns(preset="large", max_context=131072))
+        self.assertEqual(mc, 131072)  # the same value the preset already means is not a clash
+        _preset, suite, mc, _ns, _turns = presets.resolve_selection(ns(suite="depth", max_context=16384))
+        self.assertEqual((suite, mc), ("depth", 16384))
+
+
+class ReportBlock(unittest.TestCase):
+    @staticmethod
+    def result(tid, verdict="PASS", **kw):
+        out = {"id": tid, "eval_result": verdict, "prompt_tokens": 14745, "ttft_ms": 1000.0,
+               "native_prefill_tps": 12000.0, "cached_tokens": 0, "fail_reason": ""}
+        out.update(kw)
+        return out
+
+    def test_no_depth_cases_means_no_block(self):
+        self.assertIsNone(depth_report.block([]))
+        self.assertIsNone(depth_report.block([self.result("S01_JSON"), self.result("TC01_GIT_COMMIT", "PASS")]))
+        self.assertFalse(depth_report.is_depth_suite("coding"))
+        self.assertTrue(depth_report.is_depth_suite("depth"))
+
+    def test_found_at_is_the_verdict_and_skips_say_nothing(self):
+        res = [self.result("DP_016K_P10", "PASS"), self.result("DP_016K_P50", "WARN"),
+               self.result("DP_016K_P90", "FAIL"), self.result("DP_032K_P50", "SKIP")]
+        block = depth_report.block(res)
+        self.assertIsNotNone(block)
+        table = block[0]
+        rows = {str(r[0]): r for r in table.rows}
+        self.assertEqual([str(c) for c in rows["16k"][1:4]], ["\u2713", "\u2713", "\u2717"])
+        self.assertEqual([str(c) for c in rows["32k"][1:4]], ["\u2013"] * 3)
+
+    def test_warm_probes_are_never_in_the_recall_columns(self):
+        res = [self.result("DP_016K_P50", "FAIL"), self.result("DW_016K_P50", "PASS", ttft_ms=40.0)]
+        table = depth_report.block(res)[0]
+        row = table.rows[0]
+        self.assertEqual(str(row[2]), "\u2717")  # the cold case failed; the probe's PASS is not counted
+        header = [str(c) for c in table.header]
+        self.assertIn("Cached TTFT p50", header)
+        self.assertEqual(str(row[header.index("Cached TTFT p50")]), F.ms(40.0))
+
+    def test_a_cache_hit_marks_the_prefill(self):
+        res = [self.result("DP_016K_P10", "PASS", cached_tokens=14000),
+               self.result("DP_016K_P50", "PASS", cached_tokens=14000)]
+        block = depth_report.block(res)
+        prefill = str(block[0].rows[0][6])
+        self.assertIn("!", prefill)
+        self.assertIn("cache hit", str(block[1]))
+        self.assertIn("16k", str(block[1]))
+
+    def test_a_client_clock_prefill_is_marked(self):
+        res = [self.result("DP_016K_P10", "PASS", native_prefill_tps=None, ttft_ms=1000.0)]
+        block = depth_report.block(res)
+        self.assertTrue(str(block[0].rows[0][6]).startswith("~"))
+        self.assertIn("client clock", str(block[1]))
+
+    def test_a_baseline_adds_its_prefill_and_the_change(self):
+        res = [self.result("DP_016K_P10", "PASS", native_prefill_tps=6000.0)]
+        base = [self.result("DP_016K_P10", "PASS", native_prefill_tps=12000.0)]
+        table = depth_report.block(res, base)[0]
+        self.assertIn("Base prefill", [str(c) for c in table.header])
+        self.assertEqual(str(table.rows[0][7]), "12000")
+        self.assertIn("%", str(table.rows[0][8]))
+        self.assertFalse(str(table.rows[0][8]).startswith("~"))  # two server-native figures: a real comparison
+
+    def test_a_baseline_cache_hit_marks_base_prefill(self):
+        res = [self.result("DP_016K_P10", "PASS", native_prefill_tps=6000.0, cached_tokens=0)]
+        base = [self.result("DP_016K_P10", "PASS", native_prefill_tps=12000.0, cached_tokens=14000)]
+        table, note = depth_report.block(res, base)
+        self.assertEqual(str(table.rows[0][7]), "12000 !")
+        self.assertEqual(table.rows[0][7].style, "bad")
+        self.assertIn("cache hit", str(note))
+        self.assertIn("16k", str(note))
+        # when both sides hit on the same size, the size label appears once in the note
+        both_res = [self.result("DP_016K_P10", "PASS", native_prefill_tps=6000.0, cached_tokens=14000)]
+        both_table, both_note = depth_report.block(both_res, base)
+        self.assertEqual(str(both_table.rows[0][6]), "6000 !")
+        self.assertEqual(str(both_table.rows[0][7]), "12000 !")
+        self.assertEqual(str(both_note).count("16k"), 1)
+
+    def test_a_mixed_prefill_comparison_is_marked(self):
+        # a client-clock figure against the baseline's server-native one (or the other way round) compares two
+        # kinds of measurement, so the change is marked, never coloured: the same rule as the per-case ΔPrefill
+        ours, theirs = self.result("DP_016K_P10", "PASS"), self.result("DP_016K_P10", "PASS", native_prefill_tps=None)
+        cell = str(depth_report.block([ours], [theirs])[0].rows[0][8])
+        self.assertTrue(cell.startswith("~"), cell)
+        cell = str(depth_report.block([theirs], [ours])[0].rows[0][8])
+        self.assertTrue(cell.startswith("~"), cell)
+
+    def test_a_list_of_results_is_accepted_as_well_as_a_mapping(self):
+        res = [self.result("DP_008K_P10", "PASS")]
+        self.assertIsNotNone(depth_report.block(res))
+        self.assertIsNotNone(depth_report.block({"DP_008K_P10": res[0]}))
+
+    def test_the_note_names_the_nominal_size_rule(self):
+        text = str(depth_report.block([self.result("DP_008K_P10", "PASS")])[1])
+        self.assertIn("nominal", text)
+        self.assertIn("cases/depth.py", text)
+
+
+class MockAnswers(unittest.TestCase):
+    """The mock server must answer the depth question with the code it can see, so an integration run grades
+    honestly rather than on a per-case table that could disagree with the validator."""
+
+    @staticmethod
+    def payload(case):
+        return {"messages": [{"role": "system", "content": case["system"]},
+                             {"role": "user", "content": case["prompt"]}], "tools": []}
+
+    def test_the_mock_answers_both_question_families(self):
+        from tools import mock_server
+        for tid in ("DP_008K_P10", "DW_008K_P10"):
+            case = depth.build_case(tid)
+            content, calls = mock_server._answer(self.payload(case))
+            self.assertEqual(calls, [], tid)
+            self.assertEqual(content, case["needle"], tid)
+            verdict, reason = smoke.evaluate_response(case, content)
+            self.assertEqual(verdict, "PASS", "%s: %s" % (tid, reason))
+
+    def test_a_prompt_that_is_not_a_depth_question_is_left_alone(self):
+        from tools import mock_server
+        payload = {"messages": [{"role": "user",
+                                 "content": "Here is OCHRE-6703-MARLIN in some replay prompt. Summarise it."}],
+                   "tools": []}
+        content, _calls = mock_server._answer(payload)
+        self.assertNotEqual(content, "OCHRE-6703-MARLIN")
+
+
+if __name__ == "__main__":
+    unittest.main()

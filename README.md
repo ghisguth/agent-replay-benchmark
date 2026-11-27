@@ -114,24 +114,33 @@ python3 replay_bench.py --endpoint http://localhost:8080/v1
 | `smoke` | 4 generic cases | 4 | – | quick server check |
 | `sanity` | 10 generic cases (format, JSON, tools, math, recall) | 10 | – | does the model work at all |
 | `toolcall` | 16 tool-call cases (exact arguments, schema, restraint, results) | 16 | – | does the tool path work |
+| `depth` | 18 generated needle cases, 8k–192k nominal, one cold prefill each | 18 | – | recall at depth, cold prefill speed |
 
 ### Custom selection flags
 
 Custom selection options apply to replay suites (`coding` and `judge`); the case suites (`smoke`, `sanity`,
-`toolcall`) take none. Passing selection options that contradict an explicit preset produces an error.
+`toolcall`, `depth`) take none of them except that `depth` takes `--max-context` (its sizes are generated, so the
+limit decides which of them run). Passing selection options that contradict an explicit preset produces an error.
 
-- `--max-context LIMIT`: Filter turns that fit within this context limit (choices: `32k`, `64k`, `128k`, `236k`, `full`, or an integer token count; k = 1024). Requests needing more prompt tokens plus a 4096-token reserve are omitted.
+- `--max-context LIMIT`: Filter turns that fit within this context limit (choices: `32k`, `64k`, `128k`, `236k`, `full`,
+  or an integer token count; k = 1024). Requests needing more prompt tokens plus a 4096-token reserve are omitted. With
+  `--suite depth` it skips the generated sizes above the limit the same way.
 - `--no-subagents`: Replay only main agent requests, skipping subagent turns.
 - `--turns A-B`: Replay requests A through B (inclusive, 1-based index).
-- `--test ID`: Run a specific case of a case suite by id (not with replay suites).
+- `--test ID`: Run a specific case of a case suite by id (not with replay suites). A selection of only `DP_`/`DW_` ids
+  is a depth run by itself; ids from several suites run as the suite the selection resolved to.
 - `--warmup-first-test`: Warm up with the suite's first scored case instead of a generic one (not with replay suites).
+- `--depth-warm`: With the depth suite only (or a `--test` selection of depth ids): after each case, ask a second
+  question about the same prompt (the `DW_` family) to measure the cached time to first token at that depth (off by
+  default, because it doubles the run).
 
 ### Sampling and repeat options
 
-- `--temperature T` / `--no-temperature`: Sampling temperature to send (`0.0` by default for `smoke`, `sanity` and
-  `toolcall`, not sent by default for replay suites so the server default applies).
+- `--temperature T` / `--no-temperature`: Sampling temperature to send (`0.0` by default for the case suites
+  (`smoke`, `sanity`, `toolcall`, `depth`), not sent by default for replay suites so the server default applies).
 - `--reasoning-effort LEVEL`: `reasoning_effort` value to send (default: not sent).
-- `--thinking on|off`: Sets `chat_template_kwargs.enable_thinking` (default: as recorded).
+- `--thinking on|off`: Sets `chat_template_kwargs.enable_thinking` (default: as recorded; `off` for `depth`, so its
+  time to first token measures the prefill and not a thinking phase).
 - `--seed N`: Sampling seed sent as `seed` (servers that ignore it give unseeded sampling). With `--repeat N`, pass
   `i` sends `S + i - 1`.
 - `--repeat N`: Run the whole selection `N` times per model into separate state files (`_r1`, `_r2`, ...). Warms up
@@ -878,6 +887,55 @@ failing verdicts are covered offline too.
 Temperature defaults to 0 as for `smoke`, and a saved toolcall state is regraded with the current validators when shown
 again. The suite has only ever been run against the mock server: it wants one real run per engine to shake out
 validator strictness, and `TL10_NO_TOOL_NEEDED` and `TL12_SEQUENTIAL_DEPENDENCY` are the likely over-strict ones.
+
+---
+
+## Depth suite
+
+`--suite depth` (or `--preset depth`) answers two questions a replay can only answer indirectly — the replay
+prefills are about 97% cache hits — with generated prompts and no fixture: **does the model still find things at
+depth**, and **how fast is cold prefill**.
+
+The 18 cases are one generated operations log at each of six nominal sizes (8k, 16k, 32k, 64k, 128k, 192k tokens),
+with a handover code planted in a single line at 10%, 50% or 90% of the text, and a question that asks for that code
+and nothing else. `--test DP_064K_P50` runs one case, as a depth run: a selection of only depth ids is this suite
+without `--suite depth`. Temperature defaults to 0 as for the other case suites, `max_tokens` is capped at 64 and
+`enable_thinking` is sent false (unless `--thinking on`), so time to first token measures the prefill.
+
+**The sizes are nominal.** There is no tokenizer in the standard library, so a prompt is sized by characters at
+about 3.5 characters per token, 10% under the nominal size, and the table reports the prompt tokens the server
+actually sent back. The size label in the report is nominal; the token column is the truth.
+
+**Each case is a cold prefill on purpose.** Consecutive prompts share no prefix: every case opens with a different
+sentence and is generated from a different seed, so the server's prefix cache cannot hide the prefill. If the server
+does report a warm prefix — more than 10% of the prompt cached — the reason says
+`cache hit, not a cold prefill (cached N of M prompt tokens)`, the verdict stays as graded, and the depth table marks
+that size's prefill with `!`: the number measures nothing. `--max-context` and the server's own context window skip the
+sizes that do not fit, with the same prompt + 4096-token reserve rule as a replay turn.
+
+The time the suite needs at each size is not a number to write down: it is prompt tokens ÷ your prefill speed —
+measure it on the machine you run it on, then compare the two answers against the recall columns.
+
+| Size     | Found 10% | Found 50% | Found 90% | Prompt | TTFT p50 | Cold prefill tok/s | Cached TTFT p50 |
+|----------|-----------|-----------|-----------|-------:|---------:|-------------------:|----------------:|
+| **8k**   | ✓         | ✓         | ✓         |  7,362 |   0.61s |             12060 |         0.04s |
+| **16k**  | ✓         | ✓         | ✓         | 14,729 |   1.18s |             12480 |         0.05s |
+| **32k**  | ✓         | ✓         | ✗         | 29,461 |   2.46s |             11980 |         0.06s |
+| **64k**  | ✓         | ✓         | ✗         | 58,926 |   5.05s |             11660 |         0.08s |
+| **128k** | –         | –         | –         |      – |        – |                  – |               – |
+| **192k** | –         | –         | –         |      – |        – |                  – |               – |
+
+*sizes are nominal (the prompt is generated by character count, cases/depth.py); Prompt is what the server reported,*
+*and a prefill marked ~ is the client clock, not the server's number.*
+
+`✓` / `✗` are the verdicts of the three needle positions, `–` is a SKIP. `Cached TTFT p50` appears only with
+`--depth-warm`, which sends a second question about the same prompt right after each case (the `DW_` family): that
+request is a full cache hit, so its time to first token is the floor the cold number above it is measured against.
+Warm probes are never counted in the recall or prefill columns. With `--compare-state` the table gains the
+baseline's prefill and the change per size.
+
+Like the tool-call suite, `depth` has only ever been run against the mock server; the haystack style wants one real
+run per engine to check that the needle is neither found trivially nor missed for formatting reasons.
 
 ---
 

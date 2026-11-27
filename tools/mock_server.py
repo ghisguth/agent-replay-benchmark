@@ -6,8 +6,10 @@
                                 [--drop-stream-end] [--no-usage] [--loop-reasoning] [--break NAME]...
 
 Prints `listening on http://127.0.0.1:PORT/v1` and serves until killed. Answers are deterministic: the right answer to
-a recognised smoke, sanity or toolcall prompt (bench/cases/smoke.py, bench/cases/sanity.py, bench/cases/toolcall.py),
-else a tool call (the first tool offered, empty arguments) when the request has tools, else a short text. --break NAME
+a recognised smoke, sanity, toolcall or depth prompt (bench/cases/smoke.py, bench/cases/sanity.py,
+bench/cases/toolcall.py; for depth the needle code is read out of the prompt, so the whole generated family is right
+without a case table), else a tool call (the first tool offered, empty arguments) when the request has tools, else a
+short text. --break NAME
 (repeatable) makes the answer to one named case wrong in a named way: see BREAK_NAMES. Streaming responses carry
 usage and llama.cpp-style timings; --no-usage sends no usage block, so the client has to estimate the output tokens
 from the streamed characters; flavor llamacpp also answers /props (so the CLI detects llama.cpp) and honours
@@ -37,6 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
+from bench.cases import depth as depth_cases  # noqa: E402  its needle-code shape, so an answer matches the validator
 from bench.cases import toolcall  # noqa: E402  the case suite's own constants, so a canned answer is what it expects
 
 MODEL = "mock-model"
@@ -233,6 +236,15 @@ def _toolcall_result_answer(user, names, breaks):
         if "markup" in breaks:
             return ('<tool_call>\n<function=get_weather>\n{"location": "Rome"}\n</function>\n</tool_call>', [])
         return "", [_call(0, "get_weather", {"location": "Rome"})]
+    # The depth suite (bench/cases/depth.py): a generated haystack whose one needle line carries a code. Only its
+    # two questions are answered this way, so a replay prompt that happens to hold a code-shaped word is not
+    # mistaken for one; the code itself is read out of the prompt with the suite's own pattern, so the 18 cold
+    # cases and the --depth-warm probes of them (same text, another question) all get the right answer, and no case
+    # table is kept here.
+    if user.rstrip().endswith((depth_cases.COLD_QUESTION.strip(), depth_cases.WARM_QUESTION.strip())):
+        code = depth_cases.CODE_RE.search(user)
+        if code:
+            return code.group(0), []
     return None
 
 
@@ -445,9 +457,15 @@ def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0,
                 last["usage"] = usage
             if flavor == "llamacpp":
                 last["timings"] = timings
+            # MTPLX: the share of the prompt the request says is cached (--cached-ratio, overridden per request by a
+            # "mock_cached_ratio" field), which is both what the snapshot shows it prefilled from and what the final
+            # chunk's mtplx_stats reports, so a client can tell a warm request from a cold one.
+            mtplx_cached = 0
             if mtplx_stream:
+                ratio = payload.get("mock_cached_ratio", cached_ratio)
+                mtplx_cached = min(p_tok - 1, int(p_tok * ratio)) if p_tok > 1 else 0
                 last["mtplx_stats"] = {"ttft_s": max(delay, 0.01), "prefill_tok_s": p_tok / max(delay, 0.01),
-                                       "decode_tok_s": 150.0, "cached_tokens": 0, "prompt_tokens": p_tok,
+                                       "decode_tok_s": 150.0, "cached_tokens": mtplx_cached, "prompt_tokens": p_tok,
                                        "completion_tokens": c_tok}
             if flavor == "lmstudio":  # a stream carries only the draft counters (no speeds, no cache count)
                 last["stats"] = {"total_draft_tokens_count": 49, "accepted_draft_tokens_count": 21,
@@ -467,8 +485,7 @@ def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0,
                 if mtplx_stream:
                     hint = self.headers.get("x-mtplx-request-id") or uuid.uuid4().hex
                     rid = hint if hint.startswith("chatcmpl-") else "chatcmpl-" + hint
-                    ratio = payload.get("mock_cached_ratio", cached_ratio)
-                    self._mtplx_prefill(rid, p_tok, min(p_tok - 1, int(p_tok * ratio)) if p_tok > 1 else 0)
+                    self._mtplx_prefill(rid, p_tok, mtplx_cached)
                 for idx, c in enumerate(chunks):
                     if stall_at is not None and idx == stall_at:
                         time.sleep(stall_ms / 1000.0)

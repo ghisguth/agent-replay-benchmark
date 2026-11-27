@@ -191,6 +191,117 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn("replicas", warn["fail_reason"])
         self.assertEqual([k for k, v in by_id.items() if v["eval_result"] != "PASS"], ["TL08_NO_INVENTED_KEYS"], by_id)
 
+    def test_depth_runs_the_sizes_that_fit_and_skips_the_rest(self):
+        # The mock reports one token per four characters, so with --max-context 32k the 8k and 16k nominal sizes fit
+        # (3+3 cases) and 32k and up do not. --max-context is the only selection option the depth suite takes.
+        srv = self.server()
+        state = self.path("depth.jsonl")
+        r = self.run_ok(srv, "--preset", "depth", "--max-context", "32k", "--report-format", "markdown",
+                        "--state-file", state)
+        recs = read_state(state)
+        header = recs[0]
+        self.assertEqual(header["suite"], "depth")
+        self.assertEqual(header["request"]["max_tokens"], 64)
+        self.assertEqual(header["request"]["thinking"], "off")
+        self.assertEqual(header["request"]["temperature"], 0.0)
+        results = of_type(recs, "result")
+        self.assertEqual(len(results), 18)  # the whole family is selected, sizes that do not fit are SKIPped
+        ran = [x for x in results if x["eval_result"] != "SKIP"]
+        self.assertEqual([x["id"] for x in ran],
+                         ["DP_008K_P10", "DP_008K_P50", "DP_008K_P90",
+                          "DP_016K_P10", "DP_016K_P50", "DP_016K_P90"], ran)
+        # the mock reads the code out of the prompt
+        self.assertEqual([x["eval_result"] for x in ran], ["PASS"] * 6, ran)
+        self.assertTrue(all(x["prompt_tokens"] > 6000 for x in ran), [x["prompt_tokens"] for x in ran])
+        skipped = {x["id"]: x["fail_reason"] for x in results if x["eval_result"] == "SKIP"}
+        self.assertEqual(len(skipped), 12)
+        for size in ("032", "064"):
+            for pos in ("10", "50", "90"):
+                self.assertIn("--max-context 32768", skipped["DP_%sK_P%s" % (size, pos)], skipped)
+        for size in ("128", "192"):
+            for pos in ("10", "50", "90"):
+                self.assertIn("ctx 65536", skipped["DP_%sK_P%s" % (size, pos)], skipped)
+        self.assertIn("### Depth", r.stdout)
+        self.assertIn("Found 50%", r.stdout)
+        self.assertIn("\u2713", r.stdout)  # 8k and 16k were found
+        self.assertNotIn("DW_", r.stdout)  # no probes without --depth-warm
+        asked = [q for q in srv.all_requests() if (q.get("messages") or [{}])[-1].get("content", "").endswith(
+            "Which handover code appears in the log above? Answer with the code and nothing else.")]
+        self.assertEqual(len(asked), 6)  # the six cases that fit; the warm-up asks something else
+        for q in asked:
+            self.assertEqual(q.get("max_tokens"), 64, q)
+            self.assertIs(False, (q.get("chat_template_kwargs") or {}).get("enable_thinking"), q)
+
+    def test_depth_warm_adds_the_cached_probe_of_each_case(self):
+        srv = self.server()
+        state = self.path("depth-warm.jsonl")
+        r = self.run_ok(srv, "--suite", "depth", "--max-context", "16k", "--depth-warm", "--report-format", "markdown",
+                        "--state-file", state)
+        results = of_type(read_state(state), "result")
+        ids = [x["id"] for x in results]
+        self.assertEqual(len(ids), 36)  # both families are selected; the sizes that do not fit are SKIPped
+        self.assertEqual(ids[:6], ["DP_008K_P10", "DW_008K_P10", "DP_008K_P50", "DW_008K_P50",
+                                   "DP_008K_P90", "DW_008K_P90"])  # each probe runs right after its cold case
+        by_id = {x["id"]: x for x in results}
+        self.assertEqual([x["id"] for x in results if x["eval_result"] != "SKIP"],
+                         ["DP_008K_P10", "DW_008K_P10", "DP_008K_P50", "DW_008K_P50",
+                          "DP_008K_P90", "DW_008K_P90"])
+        for pos in ("10", "50", "90"):
+            cold, warm = by_id["DP_008K_P%s" % pos], by_id["DW_008K_P%s" % pos]
+            self.assertEqual((cold["eval_result"], warm["eval_result"]), ("PASS", "PASS"), pos)
+            # same haystack, other question
+            self.assertLess(abs(cold["prompt_tokens"] - warm["prompt_tokens"]), 16, pos)
+        self.assertIn("### Depth", r.stdout)
+        self.assertIn("Cached TTFT p50", r.stdout)
+
+    def test_depth_test_ids_run_as_the_depth_suite(self):
+        # A bare --test resolved to the smoke suite, so a `--test DP_...` run recorded suite smoke, sent no
+        # enable_thinking (a thinking-on server was measured on its thinking phase) and printed no Depth table.
+        srv = self.server()
+        state = self.path("depth-test.jsonl")
+        r = self.run_ok(srv, "--test", "DP_008K_P10", "--test", "DP_016K_P10", "--depth-warm",
+                        "--report-format", "markdown", "--state-file", state)
+        recs = read_state(state)
+        self.assertEqual(recs[0]["suite"], "depth")
+        self.assertEqual(recs[0]["request"]["thinking"], "off")
+        self.assertEqual(recs[0]["request"]["max_tokens"], 64)
+        self.assertEqual(recs[0]["request"]["temperature"], 0.0)
+        results = of_type(recs, "result")
+        self.assertEqual([x["id"] for x in results],
+                         ["DP_008K_P10", "DW_008K_P10", "DP_016K_P10", "DW_016K_P10"])  # probe after its own case
+        self.assertEqual([x["eval_result"] for x in results], ["PASS"] * 4, results)
+        self.assertIn("### Depth", r.stdout)
+        self.assertIn("Cached TTFT p50", r.stdout)
+        sent = [q for q in srv.all_requests() if q.get("max_tokens") == 64]  # the warm-up asks with 256
+        self.assertEqual(len(sent), 4, sent)
+        for q in sent:
+            self.assertIs(False, (q.get("chat_template_kwargs") or {}).get("enable_thinking"), q)
+
+    def test_depth_warm_cache_hit_is_flagged_without_changing_the_verdict(self):
+        # The mtplx mock reports most of the prompt cached: a cold depth case measured on it is a bad prefill
+        # measurement, which the reason says and the report marks, while the needle is still found.
+        srv = self.server(flavor="mtplx")
+        state = self.path("depth-mtplx.jsonl")
+        r = self.run_ok(srv, "--suite", "depth", "--max-context", "16k", "--report-format", "markdown",
+                        "--state-file", state)
+        ran = [x for x in of_type(read_state(state), "result") if x["eval_result"] != "SKIP"]
+        self.assertEqual(len(ran), 3, ran)
+        for x in ran:
+            self.assertEqual(x["eval_result"], "PASS", x)
+            self.assertGreater(x["cached_tokens"], 0.1 * x["prompt_tokens"], x)
+            self.assertIn("cache hit, not a cold prefill (cached", x["fail_reason"], x)
+            self.assertIn(" of %d prompt tokens" % x["prompt_tokens"], x["fail_reason"])
+        self.assertIn("### Depth", r.stdout)
+        self.assertIn("!", r.stdout)
+        self.assertIn("cache hit", r.stdout)
+
+    def test_depth_rejects_the_replay_selection_options(self):
+        srv = self.server()
+        for argv in (("--turns", "1-3"), ("--no-subagents",), ("--fixture", "x.json.gz")):
+            r = cli("--endpoint", srv.url, "--suite", "depth", *argv)
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn("not with the smoke, sanity, toolcall and depth suites", r.stderr, r.stderr)
+
     def test_judge_and_replay_in_report_formats(self):
         srv = self.server()
         judge = self.run_ok(srv, "--suite", "judge", "--report-format", "markdown", "--state-file", self.path("j.jsonl"))

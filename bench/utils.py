@@ -197,14 +197,15 @@ def same_suite(a, b):
 
 
 # Suites of generic cases that need no replay fixture (their key is also the run's mode).
-CASE_SUITES = ("smoke", "sanity", "toolcall")
+CASE_SUITES = ("smoke", "sanity", "toolcall", "depth")
 
-# The same list the way a help string or a usage error says it: "smoke, sanity and toolcall".
+# The same list the way a help string or a usage error says it: "smoke, sanity, toolcall and depth".
 CASE_SUITES_TEXT = ", ".join(CASE_SUITES[:-1]) + (" and " if len(CASE_SUITES) > 1 else "") + CASE_SUITES[-1]
 
 
 def is_case_suite(suite):
     """Whether `suite` names one of CASE_SUITES (a suite of generic validator-graded cases with no replay fixture,
-    of an old name for one included): such a run takes no selection options, no --fixture, no --reference and no
-    --noise-floor, and defaults to temperature 0."""
+    of an old name for one included): such a run takes no --fixture, no --reference and no --noise-floor, defaults to
+    temperature 0, and takes the selection options presets.CASE_SUITE_FLAGS lists for it (none, except --max-context
+    for depth)."""
     return any(same_suite(suite, name) for name in CASE_SUITES)

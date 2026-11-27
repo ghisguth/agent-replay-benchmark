@@ -12,6 +12,7 @@ import sys
 import textwrap
 
 from bench import auth, device, gate, leaderboard, paths, reference, report, state
+from bench.cases import depth as depth_cases
 from bench.cases import replay as replay_cases
 from bench.cli_args import parse_max_context, parse_repeat, parse_run_note, parse_server_version, parse_turns_range
 from bench.colors import Clr
@@ -23,11 +24,13 @@ from bench.presets import (
     PRESETS,  # noqa: F401
     SUITES,
     UNSET,
+    case_suites_refusing,
     parse_preset,
     preset_line,
     preset_size,
     presets_help,
     resolve_selection,
+    suite_accepts_flag,
 )
 from bench.progress import ProgressAnimation
 from bench.resume import apply_resume, resolve_state
@@ -254,8 +257,11 @@ def build_parser():
                         "  sanity   ten generic cases: format, JSON, tools, math, recall (no replay)\n"
                         "  toolcall %d tool-call stress cases: exact arguments, schema, restraint, tool results"
                         " (no replay)\n"
+                        "  depth    %d generated needle cases at 8k to 192k nominal: recall at depth and cold prefill"
+                        " (no replay)\n"
                         "  coding   the recorded coding session (%d requests)\n"
-                        "  judge    one recorded match-judge case" % (toolcall_n, coding_n))
+                        "  judge    one recorded match-judge case"
+                        % (toolcall_n, preset_size("depth")[0] or 18, coding_n))
     g.add_argument("--fixture", metavar="FILE", default=None,
                    help="Replay this fixture instead of the suite's own\ndefault: the suite's fixture\n"
                         "with --state: the fixture the saved run was made on\n(its sha256 must match the run's)\n"
@@ -263,7 +269,9 @@ def build_parser():
     g.add_argument("--max-context", type=parse_max_context, default=UNSET, metavar="LIMIT",
                    dest="max_context",
                    help="Only turns that fit a server with this much context\ndefault: full (no limit; k=1024)\n"
-                        "choices: 32k, 64k, 128k, 236k, full, or a token count\n" + case_suites_not_with)
+                        "choices: 32k, 64k, 128k, 236k, full, or a token count\n"
+                        "with --suite depth: SKIP the sizes that do not fit\n"
+                        "not with: %s suites" % case_suites_refusing("--max-context"))
     g.add_argument("--no-subagents", action="store_true", dest="no_subagents",
                    help="Skip subagent sessions (replay only the main agent)\n" + case_suites_not_with)
     g.add_argument("--turns", type=parse_turns_range, default=None, metavar="A-B",
@@ -274,6 +282,10 @@ def build_parser():
     g.add_argument("--warmup-first-test", action="store_true",
                    help="Warm up with the first scored case of the suite instead of a generic one\n"
                         "not with: replay suites")
+    g.add_argument("--depth-warm", action="store_true", dest="depth_warm",
+                   help="With --suite depth: after each case, ask a second question about the same prompt (the DW_\n"
+                        "family) to measure the cached time to first token at that depth\n"
+                        "default: off (the run stays short)")
 
     g = parser.add_argument_group("Sampling")
     g.add_argument("--temperature", type=float, default=None, metavar="T",
@@ -503,19 +515,31 @@ def _main(argv=None):
     # No suite, preset or fixture: the default preset (the smoke suite for --test, --state, --list, which need no replay).
     preset, suite_key, max_context, no_subagents, turns = resolve_selection(
         args, default=not (args.load_state or args.list))
+    # A --test selection of only depth ids is the depth suite: what a bare --test resolves to ("smoke") says nothing
+    # about what is being measured, and the mode is what the thinking default, the recorded request block, the Depth
+    # table, the --compare-state grouping and --max-context all follow from. A mixed selection (depth ids plus a
+    # smoke, sanity or toolcall id) keeps today's behaviour: it runs as the suite the selection resolved to.
+    if args.test and SUITES[suite_key] is None and suite_key != depth_cases.SUITE and \
+            all(depth_cases.is_case_id(tid) for tid in args.test):
+        suite_key = depth_cases.SUITE
     suite = SUITES[suite_key]  # None: smoke
 
+    # A flag a case suite does not take (presets.suite_accepts_flag says which ones it does: --max-context for depth).
     selection_given = [flag for flag, given in (
         ("--max-context", args.max_context is not UNSET), ("--no-subagents", args.no_subagents),
         ("--turns", args.turns is not None),
         ("--fixture", args.fixture is not None and not args.load_state),  # with --state it names the run's fixture
-        ("--dry-run", args.dry_run)) if given]
-    if not suite and selection_given:
+        ("--dry-run", args.dry_run)) if given and not suite_accepts_flag(suite_key, flag)]
+    if selection_given:
         parser.error("%s can only be used with a replay suite (--suite coding or judge, or a replay preset), "
-                     "not with the %s suites / --test." % (", ".join(selection_given), CASE_SUITES_TEXT))
+                     "not with the %s suites / --test." % (
+                         ", ".join(selection_given),
+                         case_suites_refusing(selection_given[0]) if len(selection_given) == 1 else CASE_SUITES_TEXT))
     if suite and args.test:
         parser.error("--test selects %s cases and cannot be combined with --suite %s (use --turns)."
                      % (CASE_SUITES_TEXT, suite_key))
+    if args.depth_warm and suite_key != "depth" and not args.test:
+        parser.error("--depth-warm only applies to the depth suite (--suite depth, or --preset depth)")
     args.max_context, args.no_subagents, args.turns = max_context, no_subagents, turns
 
     replay = None
@@ -556,6 +580,12 @@ def _main(argv=None):
         temperature = args.temperature
     else:
         temperature = None if replay else 0.0
+    # The depth suite measures cold prefill, and its number is time to first token: a thinking phase would sit in
+    # front of it and measure the wrong thing, so enable_thinking is sent false unless --thinking on asks for it.
+    # The value chosen here is what the header's `request` records, as for the other request options. The answer is
+    # one code, so the cases cap the generation themselves (cases/depth.py, MAX_OUTPUT_TOKENS).
+    if mode == "depth" and args.thinking is None:
+        args.thinking = "off"
 
     gate_failed = run_benchmark(
         mode,
@@ -581,6 +611,8 @@ def _main(argv=None):
         repeat=args.repeat or 1,
         save_reasoning=args.save_reasoning,
         replay=replay,
+        max_context=args.max_context if args.max_context is not UNSET else None,
+        depth_warm=args.depth_warm,
         preset=preset,
         report_format=args.report_format,
         export_cases_path=args.export_cases,

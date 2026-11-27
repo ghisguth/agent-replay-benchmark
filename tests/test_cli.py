@@ -137,6 +137,34 @@ class CliFlags(unittest.TestCase):
         code, _, rb = run_main("--test", "TC01_GIT_COMMIT")  # --test needs the smoke cases, not a preset
         self.assertEqual(rb.call_args[0][0], "smoke")
 
+    def test_a_depth_only_test_is_a_depth_run(self):
+        # the mode is what the state header records as the suite, and what the thinking default, the recorded
+        # request block, the Depth table, the --compare-state grouping and --max-context all follow from
+        code, err, rb = run_main("--test", "DP_016K_P50")
+        self.assertIsNone(code, err)
+        self.assertEqual(rb.call_args[0][0], "depth")
+        self.assertEqual(rb.call_args[1]["thinking"], "off")  # recorded as thinking: off in the header
+        self.assertEqual(rb.call_args[1]["temperature"], 0.0)
+        self.assertIsNone(rb.call_args[1]["replay"])
+        _, _, rb = run_main("--test", "DP_016K_P50", "--thinking", "on")  # asked for, so not the default
+        self.assertEqual(rb.call_args[1]["thinking"], "on")
+        code, err, rb = run_main("--test", "DP_016K_P50", "--depth-warm")
+        self.assertIsNone(code, err)  # --depth-warm needs no extra words with depth ids
+        self.assertTrue(rb.call_args[1]["depth_warm"])
+        code, err, rb = run_main("--test", "DP_016K_P50", "--max-context", "16k")  # the flag this suite takes
+        self.assertIsNone(code, err)
+        self.assertEqual(rb.call_args[1]["max_context"], 16384)
+        # a mixed selection runs as the suite the selection resolved to, exactly as before: with a smoke case in
+        # the list the run is a smoke run, depth ids and all
+        code, err, rb = run_main("--test", "DP_016K_P50", "--test", "TC01_GIT_COMMIT")
+        self.assertIsNone(code, err)
+        self.assertEqual(rb.call_args[0][0], "smoke")
+        self.assertIsNone(rb.call_args[1]["thinking"])
+        code, err, rb = run_main("--suite", "coding", "--test", "DP_016K_P50")  # a replay suite still refuses --test
+        self.assertEqual(code, 2)
+        self.assertIn("--test selects", err)
+        rb.assert_not_called()
+
     def test_smoke(self):
         for argv in (("--suite", "smoke"), ("--suite", "SMOKE")):
             code, _, rb = run_main(*argv)
@@ -177,6 +205,18 @@ class CliFlags(unittest.TestCase):
             self.assertEqual(code, 2, extra)
             rb.assert_not_called()
 
+    def test_max_context_error_omits_depth(self):
+        code, err, rb = run_main("--suite", "sanity", "--max-context", "32k")
+        self.assertEqual(code, 2)
+        rb.assert_not_called()
+        self.assertIn("not with the smoke, sanity and toolcall suites / --test.", err)
+        self.assertNotIn("depth", err)
+        for extra in (["--turns", "1-3"], ["--fixture", "x"], ["--dry-run"]):
+            code, err, rb = run_main("--suite", "sanity", *extra)
+            self.assertEqual(code, 2, extra)
+            rb.assert_not_called()
+            self.assertIn("not with the smoke, sanity, toolcall and depth suites / --test.", err, extra)
+
     def test_ultrafast_rejected(self):
         code, err, rb = run_main("--ultrafast")
         self.assertEqual(code, 2)
@@ -203,7 +243,7 @@ class CliFlags(unittest.TestCase):
         self.assertTrue(rb.call_args[1]["replay"]["no_subagents"])
         code, err, rb = run_main("--suite", "coding", "--test", "TC01_GIT_COMMIT")
         self.assertEqual(code, 2)
-        self.assertIn("--test selects smoke, sanity and toolcall cases", err)
+        self.assertIn("--test selects smoke, sanity, toolcall and depth cases", err)
 
     def test_new_options_parse(self):
         code, _, rb = run_main("--suite", "coding", "--max-context", "96k", "--no-subagents", "--turns", "3-9")

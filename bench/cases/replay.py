@@ -179,16 +179,31 @@ def build_payload(case, model_name, reasoning_effort=None, temperature=None, thi
 
 
 def need_tokens(case):
-    """The prompt token count of a replay case, known before it is sent."""
-    return case["entry"].get("prompt_tokens") or case["recorded_prompt_tokens"]
+    """The prompt token count of a case, known before it is sent: the fixture's count for a replay case, the
+    generation estimate (`prompt_tokens_est`, see cases/depth.py) for a generated one, 0 when nothing is known."""
+    if case.get("fixture") is not None:
+        return case["entry"].get("prompt_tokens") or case["recorded_prompt_tokens"]
+    return case.get("prompt_tokens_est") or 0
 
 
-def skip_reason(case, target):
-    """A SKIP reason when the prompt cannot fit the target's known context window, else None."""
+def skip_reason(case, target, limit=None):
+    """A SKIP reason when the prompt cannot fit the target's known context window, else None.
+
+    A generated case (no fixture) carries an estimate instead of a count, which the message marks `~`, and takes
+    `limit` (--max-context, in tokens): a generated size above the limit is skipped the way a turn that does not fit
+    the server's context is."""
     n_ctx = target.get("n_ctx")
     need = need_tokens(case)
+    if case.get("fixture") is None:
+        if not need:
+            return None  # smoke, sanity, toolcall: no size known beforehand, so never skipped
+        mark = "~"
+    else:
+        mark = ""
     if n_ctx is not None and need + SKIP_RESERVE > n_ctx:
-        return "prompt %d + %d reserve > ctx %d" % (need, SKIP_RESERVE, n_ctx)
+        return "prompt %s%d + %d reserve > ctx %d" % (mark, need, SKIP_RESERVE, n_ctx)
+    if mark and limit is not None and need + SKIP_RESERVE > limit:
+        return "prompt ~%d + %d reserve > --max-context %d" % (need, SKIP_RESERVE, limit)
     return None
 
 

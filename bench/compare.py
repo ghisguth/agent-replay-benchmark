@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 from . import backend, noise, perf, report
+from . import depth as depth_block
 from . import fmt as F
 from . import reference as ref
 from . import results as R
@@ -915,6 +916,10 @@ def run_blocks(e, comparison=None, cases=None, titles=True, interrupted=None):
     ref_stats = ref.stats(all_res, floor=floor)
     out = _result_head_blocks(e, all_res, ref_stats, titles, interrupted)
     out += _case_blocks(cases, cmp_note)
+    if depth_block.is_depth_suite(e.get("suite")):  # the suite decides, so a smoke run never grows this table
+        dblock = depth_block.block(all_res, comparison.base["results"] if comparison else None)
+        if dblock:
+            out += ["### Depth"] + dblock
     bd = R.breakdown_table(all_res, base_results=bres)
     if bd is not None:
         out += ["### By context", bd, report.wider_terminals_note(bd)]

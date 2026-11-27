@@ -6,16 +6,18 @@ notes: layout, rules and the design decisions below. User documentation is `READ
 
 ## Layout
 - `replay_bench.py`: the CLI. `--suite NAME`: `smoke` (the first four sanity cases), `sanity` (ten generic cases graded
-  by validators, no replay), `toolcall` (sixteen generic tool-call cases graded by validators, no replay), `coding`
-  (replay `fixtures/conv-3.json.gz`, 470 requests), `judge` (one recorded match-judge case, `fixtures/judge.json.gz`);
+  by validators, no replay), `toolcall` (sixteen generic tool-call cases graded by validators, no replay), `depth`
+  (eighteen generated needle prompts from 8k to 192k nominal tokens, graded on the planted code, no replay; sizes are
+  character-count estimates and `--max-context` skips the ones that do not fit), `coding` (replay
+  `fixtures/conv-3.json.gz`, 470 requests), `judge` (one recorded match-judge case, `fixtures/judge.json.gz`);
   `--fixture FILE` overrides the suite's fixture, and with `--state` names the saved run's fixture. `--preset NAME`
   (quickstart = coding turns 1-5, small, medium, large = the default, xlarge, compaction, main, full, judge, smoke,
-  sanity, toolcall) is a named set of suite and selection options (`bench/presets.py`). One send per case, results keyed
-  by case id. Servers: `--endpoint URL` (repeatable, `http(s)://host:port/v1`, default `http://localhost:8080/v1`),
-  `--model SUBSTRING` filter, `--first-model`, `--api-key KEY`. `--discover` (alias `--list`) probes servers and prints
-  models, quant, context, version, device and prefill-progress support without a chat request (exit 1 when nothing
-  matched). Results go to stdout; state files are written by default to the states folder (`bench/paths.py`
-  `user_states_dir()`: `REPLAY_BENCH_STATES_DIR`, else the checkout's `states/`, else
+  sanity, toolcall, depth) is a named set of suite and selection options (`bench/presets.py`). One send per case,
+  results keyed by case id. Servers: `--endpoint URL` (repeatable, `http(s)://host:port/v1`, default
+  `http://localhost:8080/v1`), `--model SUBSTRING` filter, `--first-model`, `--api-key KEY`. `--discover` (alias
+  `--list`) probes servers and prints models, quant, context, version, device and prefill-progress support without a
+  chat request (exit 1 when nothing matched). Results go to stdout; state files are written by default to the states
+  folder (`bench/paths.py` `user_states_dir()`: `REPLAY_BENCH_STATES_DIR`, else the checkout's `states/`, else
   `$XDG_DATA_HOME/replay-bench/states` / `~/.local/share/replay-bench/states` / `%LOCALAPPDATA%\replay-bench\states`;
   created on first write) (or `--state-file FILE`, `--no-save-state`). Read back with `--state FILE` and compare with
   `--compare-state FILE` or `tools/replay_divergence.py`; both take a path or a name found in the states folder,
@@ -28,9 +30,10 @@ notes: layout, rules and the design decisions below. User documentation is `READ
   `stats.py` (Wilson intervals, paired significance tests, logistic depth trends), `report.py` (markdown & TUI
   tables), `perf.py` (context, append breakdown, cache efficiency / miss tables), `export.py` (`--report-format json`
   document and `--export-cases` CSV writer), `leaderboard.py` (`--leaderboard` multi-run grouped rankings and
-  `--by-band` tables);
-  `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `toolcall.py`, `replay.py`, `grading.py`, `compaction.py`,
-  `context_checks.py`, `tools.py`, `judge.py`).
+  `--by-band` tables), `depth.py` (the depth suite's report block: found-at per size and position, the cold prefill
+  speed and the cached probe's time to first token, called from `compare.run_blocks` for a depth suite);
+  `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `toolcall.py`, `depth.py`, `replay.py`, `grading.py`,
+  `compaction.py`, `context_checks.py`, `tools.py`, `judge.py`).
 - `tools/`: maintainer tools.
   - Results: `triage_states.py` (incremental triage of states/), `add_ref.py` (scrubs and adds a reference run, or a
     sample with `--sample`; refuses stored reasoning unless `--allow-reasoning`), `build_checks.py` (rebuilds the
@@ -70,14 +73,19 @@ reference models did. One run gives hundreds of paired samples instead of one en
 is realistic, so speed and cache behaviour at depth are measured too.
 
 ### CLI decisions
-- `--suite smoke|sanity|toolcall|coding|judge`; `--preset NAME` is a named set of suite and selection options
+- `--suite smoke|sanity|toolcall|depth|coding|judge`; `--preset NAME` is a named set of suite and selection options
   (`bench/presets.py`; the default is `large`); `--fixture FILE` replaces the suite's fixture. `utils.CASE_SUITES`
-  (`smoke`, `sanity`, `toolcall`) are the suites of generic validator-graded cases: they take no fixture and no
-  selection options, default to temperature 0, and `utils.is_case_suite` is the one predicate the regrade, fixture,
-  `--test`, `--reference` and `--noise-floor` paths use.
+  (`smoke`, `sanity`, `toolcall`, `depth`) are the suites of generic validator-graded cases: they take no fixture and
+  default to temperature 0, and `utils.is_case_suite` is the one predicate the regrade, fixture, `--test`, `--reference`
+  and `--noise-floor` paths use. `--turns`/`--fixture`/`--dry-run` still refuse all of them; `depth` is the exception on
+  `--max-context`, which is how its generated sizes get cut off (`presets.CASE_SUITE_FLAGS` and `suite_accepts_flag` /
+  `case_suites_refusing` carry that, so the help text stays right per flag).
 - Selection: `--max-context LIMIT` keeps turns whose recorded prompt plus the 4096-token output reserve fits (k = 1024;
   below the first compaction a stream simply ends at the limit), `--no-subagents`, `--turns A-B` (1-based).
-  Subagents run interleaved in the recorded order, so prefix-cache behaviour matches the real run.
+  Subagents run interleaved in the recorded order, so prefix-cache behaviour matches the real run. The same
+  prompt-plus-reserve test skips the depth sizes that do not fit (`replay_cases.skip_reason` takes the limit for the
+  generated suites, where the prompt size is estimated, not recorded). `--depth-warm` (depth only) adds the `DW_`
+  family: a second question about each size's prompt, to measure the cached time to first token (its own column).
 - One send per case; to see run-to-run drift, compare two saved states or use `--repeat N` (N >= 1), which runs the
   whole selection N times per model into separate state files (`_r1`, `_r2`, ...; with `--state-file run.jsonl`:
   `run_r1.jsonl`, ...) with header `repeat: {"index": i, "of": N}`. Warmup runs once per model; passes after the first

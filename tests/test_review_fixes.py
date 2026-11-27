@@ -201,7 +201,7 @@ class CliWordingTest(unittest.TestCase):
     def test_sanity_with_turns_names_both_suites(self):
         _, err, code = self.run_cli("--suite", "sanity", "--turns", "1-2")
         self.assertEqual(code, 2)
-        self.assertIn("smoke, sanity and toolcall", err)
+        self.assertIn("smoke, sanity, toolcall and depth", err)
 
     def test_version(self):
         from bench.utils import version_string

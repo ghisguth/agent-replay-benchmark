@@ -2,17 +2,24 @@
 
 import argparse
 
+from .cases import case_count
 from .cases import replay as replay_cases
 from .cli_args import parse_max_context
-from .utils import CASE_SUITES, UserError
+from .utils import CASE_SUITES, UserError, is_case_suite, same_suite
 
 SUITES = {
     "smoke": None,
     "sanity": None,
     "toolcall": None,
+    "depth": None,
     "coding": "coding",
     "judge": "judge",
 }
+
+# The selection options a case suite takes: none of them by default, because its cases are fixed. `depth` is the one
+# that takes --max-context, since its prompts are generated and a size above the limit has to be skipped like a turn
+# that does not fit the server's context.
+CASE_SUITE_FLAGS = {"depth": ("--max-context",)}
 
 DEFAULT_PRESET = "large"
 PRESET_ALIASES = {"128k": "large", "236k": "xlarge"}
@@ -116,9 +123,35 @@ PRESETS = {
         "what": "16 tool-call cases (exact arguments, schema, restraint, tool results)",
         "use": "does the tool-call path work",
     },
+    "depth": {
+        "suite": "depth",
+        "max_context": "full",
+        "no_subagents": False,
+        "turns": None,
+        "what": "18 generated needle cases, 8k to 192k nominal, one cold prefill each",
+        "use": "recall at depth and the cold prefill speed curve",
+    },
 }
 
 _FIXTURE_CACHE = {}
+
+
+def suite_accepts_flag(suite, flag):
+    """Whether `flag` ("--max-context", "--turns", ...) may be given with `suite`: a replay suite takes every
+    selection option, a case suite only the ones it lists in CASE_SUITE_FLAGS."""
+    if not is_case_suite(suite):
+        return True
+    for name, flags in CASE_SUITE_FLAGS.items():
+        if same_suite(suite, name) and flag in flags:
+            return True
+    return False
+
+
+def case_suites_refusing(flag):
+    """The case suites that do not take `flag`, as CASE_SUITES_TEXT says them: for a help string or a usage error,
+    so --max-context can say that the depth suite does take it."""
+    out = [s for s in CASE_SUITES if not suite_accepts_flag(s, flag)]
+    return ", ".join(out[:-1]) + (" and " if len(out) > 1 else "") + out[-1]
 
 
 def _get_fixture(suite):
@@ -137,8 +170,7 @@ def preset_size(name):
     """(n, top) request count and largest prompt (formatted string, or None) for preset `name`."""
     p = PRESETS[name]
     if p["suite"] in CASE_SUITES:
-        from .cases import select_cases
-        return len(select_cases(suite=p["suite"])), None
+        return case_count(p["suite"]), None  # not select_cases: a depth suite builds its prompts on use
     fx = _get_fixture(p["suite"])
     if fx is not None:
         mc = parse_max_context(p["max_context"])
@@ -210,10 +242,13 @@ def resolve_selection(ns, default=True):
         return None, suite or "smoke", mc, ns.no_subagents, ns.turns
     p = PRESETS[preset]
     pmc = parse_max_context(p["max_context"])
+    # A case suite has no limit of its own for --max-context (the only selection option it takes), so there the
+    # explicit option is the limit instead of a clash; a replay preset sets one and still refuses to be contradicted.
+    lays_under = is_case_suite(p["suite"]) and suite_accepts_flag(p["suite"], "--max-context")
     clashes = []
     if suite is not None and (SUITES[suite] or suite) != p["suite"]:
         clashes.append("--suite %s" % suite)
-    if mc_given and mc != pmc:
+    if mc_given and mc != pmc and not lays_under:
         clashes.append("--max-context %s" % (("%dk" % (mc // 1024) if mc % 1024 == 0 else str(mc)) if mc else "full"))
     if ns.no_subagents and not p["no_subagents"]:
         clashes.append("--no-subagents")
@@ -225,4 +260,5 @@ def resolve_selection(ns, default=True):
                             % (", ".join(clashes), preset, preset_line(preset)[len("preset %s: " % preset):], p["suite"]))
         raise UserError("%s conflicts with --preset %s (%s); drop one of them, or use --suite %s with the options"
                         % (", ".join(clashes), preset, preset_line(preset)[len("preset %s: " % preset):], p["suite"]))
-    return preset, p["suite"], pmc, p["no_subagents"], p["turns"]
+    # A case suite that takes --max-context has no limit of its own to lay the option under: the option is the limit.
+    return preset, p["suite"], (mc if lays_under else pmc), p["no_subagents"], p["turns"]

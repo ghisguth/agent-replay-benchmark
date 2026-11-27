@@ -17,6 +17,7 @@ from . import results as R
 from . import state as state_mod
 from .baseline import check_baseline, load_baseline
 from .cases import context_checks, get_warmup_case, grading, select_cases, smoke
+from .cases import depth as depth_cases
 from .cases import replay as replay_cases
 from .colors import Clr
 from .discovery import discover_and_report
@@ -105,7 +106,10 @@ def query_model(endpoint_url, model_name, tc, max_tokens=None, reasoning_effort=
                 prompt_progress=False, thinking=None, seed=None, save_reasoning=False):
     """prompt_progress: ask the server for prefill progress on streaming requests: True adds return_progress to the
     body, "header" sends the Kapitsa opt-in header instead, "snapshot" (MTPLX) sends x-mtplx-request-id and polls the
-    snapshot endpoint meanwhile."""
+    snapshot endpoint meanwhile. A caller that passes no cap gets the case's own `max_tokens`, which is how the depth
+    suite caps an answer that is one code; the warmup still passes its own 256."""
+    if max_tokens is None:
+        max_tokens = tc.get("max_tokens")
     if tc.get("fixture") is not None:
         # Replay case: the recorded request, built now and dropped when this call returns.
         payload = replay_cases.build_payload(tc, model_name, reasoning_effort=reasoning_effort, temperature=temperature,
@@ -399,7 +403,7 @@ def _start_target(ctx, tr):
 def _case_metrics(ctx, tr, tc, idx, hist, prog, results):
     """Send one case (or skip it) and grade the answer."""
     target = tr.target
-    skip = replay_cases.skip_reason(tc, target) if tc.get("fixture") is not None else None
+    skip = replay_cases.skip_reason(tc, target, ctx.max_context)
     if skip:
         return _skip_metrics(tc, skip)
     live = live_state(tc, hist, ctx.progress_policy, target)
@@ -410,6 +414,7 @@ def _case_metrics(ctx, tr, tc, idx, hist, prog, results):
     metrics["id"] = tc["id"]
     metrics.update(_replay_fields(tc))
     _grade(tc, metrics)
+    depth_cases.flag_warm_prefill(tc, metrics)  # a warm prefix is a bad prefill measurement: the reason says so
     prev = None if tc.get("kind") == "compaction" else hist.get("last", {}).get((tc.get("stream"), tc.get("epoch")))
     if prev:  # new tokens are estimated from it when the server reports no cache (results.new_tokens)
         metrics["prev_prompt_tokens"] = prev
@@ -481,11 +486,11 @@ def _run_target(ctx, tr, rules=None):
     return gate_block
 
 
-def _select_cases(mode, target_test_ids, replay, out):
+def _select_cases(mode, target_test_ids, replay, out, warm=False):
     """(test cases, one-line summary of a replay selection or None) of the run; a UserError for an empty or unknown one."""
     if replay is None:
         try:
-            return select_cases(target_test_ids, suite=mode), None
+            return select_cases(target_test_ids, suite=mode, warm=warm), None
         except ValueError as missing:
             raise UserError("test ID(s) not found: %s" % missing)
     try:
@@ -513,9 +518,12 @@ def run_benchmark(mode, target_test_ids=None,
                   seed=None, repeat=1, save_reasoning=False,
                   mdcat=True, replay=None, report_format="tui", prompt_progress=True, resume=None,
                   preset=None, run_note=None, server_version=None, reference_path=None, match="step",
-                  noise_floor_path=None, export_cases_path=None, rules=None):
+                  noise_floor_path=None, export_cases_path=None, rules=None, max_context=None, depth_warm=False):
     """Run a suite. ``replay`` ({"fixture": path, "max_context", "no_subagents", "turns"}) selects the
     replay suite named by ``mode`` (e.g. "coding") instead of the smoke cases.
+
+    ``max_context`` (--max-context) is the token limit a generated case suite skips its sizes against: the replay
+    suites apply it to the fixture selection themselves, ``depth_warm`` runs the depth suite's cached-probe family too.
 
     Every live run saves one JSONL state per model (bench/state.py) under ``states_dir``; ``state_file`` names the file
     (with several models: one file per model, `_<model>` added to the name), ``save_state=False`` saves nothing.
@@ -554,7 +562,7 @@ def run_benchmark(mode, target_test_ids=None,
         if not reference_path:
             raise UserError("--noise-floor needs --reference")
         floor = noise.load_floor(noise_floor_path, mode, fixture_sha)
-    test_cases, selection_summary = _select_cases(mode, target_test_ids, replay, out)
+    test_cases, selection_summary = _select_cases(mode, target_test_ids, replay, out, warm=depth_warm)
 
     spinner = ProgressAnimation()
     chatter = _chatter()
@@ -572,6 +580,8 @@ def run_benchmark(mode, target_test_ids=None,
                         "thinking": thinking, "seed": seed}
     if save_reasoning:
         request_settings["save_reasoning"] = True
+    if mode == depth_cases.SUITE:  # the suite's own cap: every request sends max_tokens (see cases/depth.py)
+        request_settings["max_tokens"] = depth_cases.MAX_OUTPUT_TOKENS
     selection = None
     if replay is not None:
         selection = {"max_context": replay.get("max_context"), "no_subagents": replay.get("no_subagents", False),
@@ -591,7 +601,7 @@ def run_benchmark(mode, target_test_ids=None,
         selection=selection, request_settings=request_settings, cmdline=cmdline, run_started=datetime.now(),
         save_state=save_state, state_file=state_file, states_dir=states_dir or paths.default_states_dir(),
         reasoning_effort=reasoning_effort, thinking=thinking, temperature=temperature, seed=seed, repeat=repeat,
-        save_reasoning=save_reasoning, warmup_first_test=warmup_first_test, mdcat=mdcat,
+        save_reasoning=save_reasoning, warmup_first_test=warmup_first_test, mdcat=mdcat, max_context=max_context,
         targets=[], raw_results={}, state_paths=[], base_runs={}, n_targets=len(targets))
 
     interrupted = None  # why the run stopped early: "Ctrl+C" or "error: ..."

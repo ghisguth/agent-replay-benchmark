@@ -44,7 +44,7 @@ from datetime import datetime, timezone
 
 from . import device, paths, telemetry, utils
 from . import results as R
-from .cases import context_checks, grading, smoke, toolcall
+from .cases import context_checks, depth, grading, smoke, toolcall
 from .utils import CASE_SUITES_TEXT, UserError, is_case_suite
 
 SCHEMA = 1
@@ -576,6 +576,7 @@ def regrade(block, state_path=None):
     if is_case_suite(suite):
         smoke.regrade(results)  # the smoke and sanity cases live in one list; toolcall ids are not in it
         toolcall.regrade(results)
+        depth.regrade(results)  # a depth verdict is the case's own validator, so only its id is rebuilt
         _fill_fallback_notes(results, validator=True)
         return 0, None, "none", None
     status, name, found = fixture_lookup(header, state_path=state_path)
