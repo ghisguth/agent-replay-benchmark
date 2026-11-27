@@ -11,7 +11,7 @@ from . import state as state_mod
 from .baseline import Comparison, check_baseline, load_baseline
 from .outputs import output
 from .state import load_state
-from .utils import UserError
+from .utils import CASE_SUITES_TEXT, UserError, is_case_suite
 
 
 def finish_target(out, target, ordered_targets, raw_results, base_run, has_stats, mdcat, interrupted=None,
@@ -112,13 +112,13 @@ def print_final(out, ordered_targets, raw_results, base_runs, mdcat, state_paths
 
 
 def _narrow_and_check(load_state_path, raw_results, targets, target_test_ids, baseline):
-    """Narrow each block to the --test ids (smoke or sanity only) and check the baseline matches its suite."""
+    """Narrow each block to the --test ids (case suites only) and check the baseline matches its suite."""
     for t in targets:
         h = t.get("header") or {}
         if target_test_ids:
-            if not (state_mod.same_suite(h.get("suite"), "smoke") or state_mod.same_suite(h.get("suite"), "sanity")):
-                raise UserError("--test selects smoke or sanity cases; %s is a %s state (use --turns with a replay)"
-                                % (load_state_path, h.get("suite") or "replay"))
+            if not is_case_suite(h.get("suite")):
+                raise UserError("--test selects %s cases; %s is a %s state (use --turns with a replay)"
+                                % (CASE_SUITES_TEXT, load_state_path, h.get("suite") or "replay"))
             missing = [i for i in target_test_ids if i not in raw_results[t["key"]]]
             if missing:
                 raise UserError("test ID(s) not found in %s: %s" % (load_state_path, ", ".join(missing)))
@@ -168,8 +168,8 @@ def _judge_baseline(base_run, reference, floor, match, warned_floor):
 def display_state(load_state_path, target_test_ids=None, compare_state_path=None, mdcat=True, reference_path=None,
                   match="step", noise_floor_path=None, export_cases_path=None, rules=None):
     """Show a saved run again (no server): each model block of the file as a finished run, compared case by case with
-    the --compare-state file when given. `target_test_ids` narrows a smoke state to those cases. With `reference_path`
-    (--reference) the run and its baseline are both judged against that run by `match`."""
+    the --compare-state file when given. `target_test_ids` narrows a case-suite state (smoke, sanity, toolcall) to those
+    cases. With `reference_path` (--reference) the run and its baseline are both judged against that run by `match`."""
     if noise_floor_path and not reference_path:
         raise UserError("--noise-floor needs --reference")
     raw_results, targets = load_state(load_state_path)

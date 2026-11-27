@@ -25,7 +25,7 @@ from .endpoints import resolve_endpoints
 from .outputs import _chatter, output
 from .progress import ProgressAnimation
 from .transport import PromptProgress, post_with_fallback, query_with_retry, send_progress, send_with_progress_fallback
-from .utils import UserError, git_commit
+from .utils import UserError, git_commit, same_suite
 
 # What a case that sent nothing, or failed, has instead of measurements.
 NO_METRICS = {"ttft_ms": 0, "total_ms": 0, "tokens": 0, "native_ttft_ms": None, "native_prefill_tps": None,
@@ -194,7 +194,7 @@ def _resume_plan(path, mode, replay, targets, test_cases):
     if target["name"] != header["model"]:
         raise UserError("--resume: %s was run on model %s, the server now offers %s"
                         % (path, header["model"], target["name"]))
-    if not state_mod.same_suite(header.get("suite") or mode, mode):
+    if not same_suite(header.get("suite") or mode, mode):
         raise UserError("--resume: %s is suite %s, this run is %s" % (path, header.get("suite"), mode))
     sha = (header.get("fixture") or {}).get("sha256")
     if replay is not None and sha:

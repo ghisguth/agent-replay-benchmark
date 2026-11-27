@@ -184,3 +184,27 @@ def normalize_target_path(path, cwd=""):
     if p != "/":
         p = p.rstrip("/")
     return p or "."
+
+
+# Suite names that were renamed: the header of an older state says the old one. "conv-3" (the recorded omp coding
+# session) is now "coding"; both are the same suite and the same fixture, so states of either compare and resume.
+SUITE_ALIASES = {"conv-3": "coding", "single": "smoke", "3": "coding", "4": "judge"}
+
+
+def same_suite(a, b):
+    """Whether two header suite names are the same suite (renames and the smoke/single pair included)."""
+    return SUITE_ALIASES.get(a, a) == SUITE_ALIASES.get(b, b)
+
+
+# Suites of generic cases that need no replay fixture (their key is also the run's mode).
+CASE_SUITES = ("smoke", "sanity", "toolcall")
+
+# The same list the way a help string or a usage error says it: "smoke, sanity and toolcall".
+CASE_SUITES_TEXT = ", ".join(CASE_SUITES[:-1]) + (" and " if len(CASE_SUITES) > 1 else "") + CASE_SUITES[-1]
+
+
+def is_case_suite(suite):
+    """Whether `suite` names one of CASE_SUITES (a suite of generic validator-graded cases with no replay fixture,
+    of an old name for one included): such a run takes no selection options, no --fixture, no --reference and no
+    --noise-floor, and defaults to temperature 0."""
+    return any(same_suite(suite, name) for name in CASE_SUITES)

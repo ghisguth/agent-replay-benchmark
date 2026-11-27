@@ -33,7 +33,7 @@ from bench.progress import ProgressAnimation
 from bench.resume import apply_resume, resolve_state
 from bench.runner import run_benchmark
 from bench.tls import configure as configure_tls
-from bench.utils import UserError, version_string
+from bench.utils import CASE_SUITES_TEXT, UserError, version_string
 
 
 def parse_suite(value):
@@ -243,33 +243,42 @@ def build_parser():
                    help="A short note on the run, e.g. MTP or DFlash2\ndefault: none")
 
     g = parser.add_argument_group("Suite & selection")
+    # One string for all the options that a case suite (bench/presets.CASE_SUITES) takes none of.
+    case_suites_not_with = "not with: %s suites" % CASE_SUITES_TEXT
+    toolcall_n = preset_size("toolcall")[0] or 16
     g.add_argument("--preset", default=None, metavar="NAME", type=parse_preset,
                    help="Named suite + selection (table under \"Presets\" below)\ndefault: %s\nAn explicit option that contradicts the preset is an error" % DEFAULT_PRESET)
     coding_n = preset_size("full")[0] or 470
     g.add_argument("--suite", default=None, metavar="NAME", type=parse_suite,
-                   help="What to replay:\n  smoke   the first four sanity cases\n"
-                        "  sanity  ten generic cases: format, JSON, tools, math, recall (no replay)\n"
-                        "  coding  the recorded coding session (%d requests)\n"
-                        "  judge   one recorded match-judge case" % coding_n)
+                   help="What to replay:\n  smoke    the first four sanity cases\n"
+                        "  sanity   ten generic cases: format, JSON, tools, math, recall (no replay)\n"
+                        "  toolcall %d tool-call stress cases: exact arguments, schema, restraint, tool results"
+                        " (no replay)\n"
+                        "  coding   the recorded coding session (%d requests)\n"
+                        "  judge    one recorded match-judge case" % (toolcall_n, coding_n))
     g.add_argument("--fixture", metavar="FILE", default=None,
                    help="Replay this fixture instead of the suite's own\ndefault: the suite's fixture\n"
                         "with --state: the fixture the saved run was made on\n(its sha256 must match the run's)\n"
-                        "not with: smoke and sanity suites")
+                        + case_suites_not_with)
     g.add_argument("--max-context", type=parse_max_context, default=UNSET, metavar="LIMIT",
                    dest="max_context",
-                   help="Only turns that fit a server with this much context\ndefault: full (no limit; k=1024)\nchoices: 32k, 64k, 128k, 236k, full, or a token count\nnot with: smoke and sanity suites")
+                   help="Only turns that fit a server with this much context\ndefault: full (no limit; k=1024)\n"
+                        "choices: 32k, 64k, 128k, 236k, full, or a token count\n" + case_suites_not_with)
     g.add_argument("--no-subagents", action="store_true", dest="no_subagents",
-                   help="Skip subagent sessions (replay only the main agent)\nnot with: smoke and sanity suites")
+                   help="Skip subagent sessions (replay only the main agent)\n" + case_suites_not_with)
     g.add_argument("--turns", type=parse_turns_range, default=None, metavar="A-B",
-                   help="Only requests A through B of the selection (inclusive, 1-based)\ndefault: all requests of the selection\nnot with: smoke and sanity suites")
+                   help="Only requests A through B of the selection (inclusive, 1-based)\n"
+                        "default: all requests of the selection\n" + case_suites_not_with)
     g.add_argument("--test", action="append", metavar="ID",
-                   help="Run a specific smoke or sanity case by id (repeatable)\nnot with: replay suites")
+                   help="Run a specific %s case by id (repeatable)\nnot with: replay suites" % CASE_SUITES_TEXT)
     g.add_argument("--warmup-first-test", action="store_true",
-                   help="Warm up with the first scored smoke or sanity test instead of a generic one\nnot with: replay suites")
+                   help="Warm up with the first scored case of the suite instead of a generic one\n"
+                        "not with: replay suites")
 
     g = parser.add_argument_group("Sampling")
     g.add_argument("--temperature", type=float, default=None, metavar="T",
-                   help="Sampling temperature to send\ndefault: 0.0 for smoke and sanity, none for replay suites\nnot with: --no-temperature")
+                   help="Sampling temperature to send\ndefault: 0.0 for %s, none for replay suites\n"
+                        "not with: --no-temperature" % CASE_SUITES_TEXT)
     g.add_argument("--no-temperature", action="store_true",
                    help="Send no temperature field (server default applies)\ndefault for replay suites\nnot with: --temperature")
     g.add_argument("--reasoning-effort", metavar="LEVEL", dest="reasoning_effort", default=None,
@@ -503,9 +512,10 @@ def _main(argv=None):
         ("--dry-run", args.dry_run)) if given]
     if not suite and selection_given:
         parser.error("%s can only be used with a replay suite (--suite coding or judge, or a replay preset), "
-                     "not with the smoke or sanity suites / --test." % ", ".join(selection_given))
+                     "not with the %s suites / --test." % (", ".join(selection_given), CASE_SUITES_TEXT))
     if suite and args.test:
-        parser.error("--test selects smoke or sanity cases and cannot be combined with --suite %s (use --turns)." % suite_key)
+        parser.error("--test selects %s cases and cannot be combined with --suite %s (use --turns)."
+                     % (CASE_SUITES_TEXT, suite_key))
     args.max_context, args.no_subagents, args.turns = max_context, no_subagents, turns
 
     replay = None

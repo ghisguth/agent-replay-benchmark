@@ -113,21 +113,23 @@ python3 replay_bench.py --endpoint http://localhost:8080/v1
 | `judge` | one recorded match-judge case | 6 | 12.6k | match-judge case |
 | `smoke` | 4 generic cases | 4 | – | quick server check |
 | `sanity` | 10 generic cases (format, JSON, tools, math, recall) | 10 | – | does the model work at all |
+| `toolcall` | 16 tool-call cases (exact arguments, schema, restraint, results) | 16 | – | does the tool path work |
 
 ### Custom selection flags
 
-Custom selection options apply to replay suites (`coding` and `judge`); `smoke` and `sanity` take none. Passing selection options that contradict an explicit preset produces an error.
+Custom selection options apply to replay suites (`coding` and `judge`); the case suites (`smoke`, `sanity`,
+`toolcall`) take none. Passing selection options that contradict an explicit preset produces an error.
 
 - `--max-context LIMIT`: Filter turns that fit within this context limit (choices: `32k`, `64k`, `128k`, `236k`, `full`, or an integer token count; k = 1024). Requests needing more prompt tokens plus a 4096-token reserve are omitted.
 - `--no-subagents`: Replay only main agent requests, skipping subagent turns.
 - `--turns A-B`: Replay requests A through B (inclusive, 1-based index).
-- `--test ID`: Run a specific smoke or sanity case by id (not with replay suites).
-- `--warmup-first-test`: Warm up with the first scored smoke test instead of a generic probe.
+- `--test ID`: Run a specific case of a case suite by id (not with replay suites).
+- `--warmup-first-test`: Warm up with the suite's first scored case instead of a generic one (not with replay suites).
 
 ### Sampling and repeat options
 
-- `--temperature T` / `--no-temperature`: Sampling temperature to send (`0.0` by default for `smoke` and `sanity`,
-  not sent by default for replay suites so the server default applies).
+- `--temperature T` / `--no-temperature`: Sampling temperature to send (`0.0` by default for `smoke`, `sanity` and
+  `toolcall`, not sent by default for replay suites so the server default applies).
 - `--reasoning-effort LEVEL`: `reasoning_effort` value to send (default: not sent).
 - `--thinking on|off`: Sets `chat_template_kwargs.enable_thinking` (default: as recorded).
 - `--seed N`: Sampling seed sent as `seed` (servers that ignore it give unseeded sampling). With `--repeat N`, pass
@@ -842,6 +844,40 @@ conventional-commit line, routed JSON, one tool call, a tool conversation, a cou
 one turn, tool choice among three, a word problem, a code hidden in about 8k tokens of notes, and a Unicode echo.
 `smoke` is the first four. `tools/mock_server.py` answers all ten correctly. A saved sanity or smoke state is regraded
 with the current validators when shown again.
+
+---
+
+## Tool-call suite
+
+`--suite toolcall` (or `--preset toolcall`) runs sixteen generic cases on the tool-call path only: the chat template,
+the server's call parser, JSON escaping of code inside arguments, restraint, parallel and dependent calls, and tool
+results. Validators grade them, with no judge model, and a failure names the argument and the character that was
+wrong (`content differs at char 173: expected '\\' got newline`). `tools/mock_server.py` answers all sixteen correctly;
+`--break escape`, `--break markup` or `--break extra-key` makes exactly one of them answer in a named wrong way, so the
+failing verdicts are covered offline too.
+
+| Case | Passes when |
+|---|---|
+| `TL01_WRITE_EXACT` | `write_file.content` equals the prompt's 40-line file (quotes, `\n` escapes, f-string, regex) |
+| `TL02_WRITE_WIN_JSON` | the same, at a Windows path, with a JSON snippet whose quotes and backslashes stay escaped |
+| `TL03_UNICODE_ARGS` | accents, CJK, emoji, a zero-width joiner and a skin-tone modifier come back identical |
+| `TL04_LONG_ARGUMENT` | a 300-line file arrives complete in one argument, not cut |
+| `TL05_NESTED_SCHEMA` | an array of objects with an enum, an integer and an optional null, with the asked values |
+| `TL06_ENUM_BY_DESCRIPTION` | the enum member whose description fits the ask, not free text in its place |
+| `TL07_INTEGER_FIELD` | "port 8080" arrives as a JSON number, not the string |
+| `TL08_NO_INVENTED_KEYS` | a boolean and omitted optionals, with no invented keys (any extra key is a WARN) |
+| `TL09_TOOL_CHOICE_24` | one of 24 similarly named tools, with the right status |
+| `TL10_NO_TOOL_NEEDED` | no tool call, and the answer right |
+| `TL11_THREE_PARALLEL` | exactly three calls in one turn, with the three asked arguments |
+| `TL12_SEQUENTIAL_DEPENDENCY` | one call only: the second call needs the first result, so a guessed argument fails |
+| `TL13_TOOL_RESULT_VALUE` | the value from the tool result is in the answer and the call is not repeated |
+| `TL14_TOOL_ERROR_CORRECTION` | "file not found: did you mean b.py?" gives the corrected call, not a repeat |
+| `TL15_LARGE_RESULT_ANSWER` | one line out of about 6k tokens of tool result is quoted, with no new call for it |
+| `TL16_NO_MARKUP_LEAK` | the call comes through natively, with no `<tool_call>` markup in the content |
+
+Temperature defaults to 0 as for `smoke`, and a saved toolcall state is regraded with the current validators when shown
+again. The suite has only ever been run against the mock server: it wants one real run per engine to shake out
+validator strictness, and `TL10_NO_TOOL_NEEDED` and `TL12_SEQUENTIAL_DEPENDENCY` are the likely over-strict ones.
 
 ---
 

@@ -181,9 +181,9 @@ def load_runs(state_paths):
 
 
 def canonical_suite(header):
-    """Return canonical suite name for a state header via ``state.SUITE_ALIASES``."""
+    """Return canonical suite name for a state header via ``utils.SUITE_ALIASES``."""
     suite = (header or {}).get("suite")
-    return state.SUITE_ALIASES.get(suite, suite)
+    return utils.SUITE_ALIASES.get(suite, suite)
 
 
 def _preset_norm_selection(preset_name):
@@ -226,11 +226,11 @@ def matching_preset(suite, norm_sel, runs):
     for r in runs:
         p = r["header"].get("preset")
         if p in presets.PRESETS:
-            psuite = state.SUITE_ALIASES.get(presets.PRESETS[p]["suite"], presets.PRESETS[p]["suite"])
+            psuite = utils.SUITE_ALIASES.get(presets.PRESETS[p]["suite"], presets.PRESETS[p]["suite"])
             if psuite == suite and _preset_norm_selection(p) == norm_sel:
                 return p
     for name, p in presets.PRESETS.items():
-        psuite = state.SUITE_ALIASES.get(p["suite"], p["suite"])
+        psuite = utils.SUITE_ALIASES.get(p["suite"], p["suite"])
         if psuite == suite and _preset_norm_selection(name) == norm_sel:
             return name
     return None

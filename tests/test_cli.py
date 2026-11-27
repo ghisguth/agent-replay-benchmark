@@ -203,7 +203,7 @@ class CliFlags(unittest.TestCase):
         self.assertTrue(rb.call_args[1]["replay"]["no_subagents"])
         code, err, rb = run_main("--suite", "coding", "--test", "TC01_GIT_COMMIT")
         self.assertEqual(code, 2)
-        self.assertIn("--test selects smoke or sanity cases", err)
+        self.assertIn("--test selects smoke, sanity and toolcall cases", err)
 
     def test_new_options_parse(self):
         code, _, rb = run_main("--suite", "coding", "--max-context", "96k", "--no-subagents", "--turns", "3-9")

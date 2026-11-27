@@ -2,10 +2,11 @@
 
 from .sanity import SANITY_CASES
 from .smoke import SMOKE_CASES
+from .toolcall import TOOLCALL_CASES
 
 # SMOKE_CASES are the first four of SANITY_CASES: one definition of each case.
-ALL_TEST_CASES = list(SANITY_CASES)
-SUITE_CASES = {"smoke": SMOKE_CASES, "sanity": SANITY_CASES}
+ALL_TEST_CASES = list(SANITY_CASES) + TOOLCALL_CASES
+SUITE_CASES = {"smoke": SMOKE_CASES, "sanity": SANITY_CASES, "toolcall": TOOLCALL_CASES}
 
 # Default warmup case: small and generic on purpose. Warming up with the real
 # first scored test would prime its exact prompt into the KV cache, so that
@@ -22,8 +23,8 @@ def get_warmup_case(test_id=None):
 
 
 def select_cases(test_ids=None, suite="smoke"):
-    """The cases of `suite` (smoke or sanity) in order, or only the given ids (in that order, from any suite); unknown
-    ids raise ValueError naming them."""
+    """The cases of `suite` (one of SUITE_CASES) in order, or only the given ids (in that order, from any suite);
+    unknown ids raise ValueError naming them."""
     if test_ids:
         missing = [tid for tid in test_ids if tid not in _BY_ID]
         if missing:

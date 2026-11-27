@@ -5,20 +5,21 @@ by turn, to compare models, quants and engines at long context. This file is the
 notes: layout, rules and the design decisions below. User documentation is `README.md` and `docs/`.
 
 ## Layout
-- `replay_bench.py`: the CLI. `--suite NAME`: `smoke` (the first four sanity cases), `sanity` (ten generic cases
-  graded by validators, no replay), `coding` (replay `fixtures/conv-3.json.gz`, 470 requests), `judge` (one recorded
-  match-judge case, `fixtures/judge.json.gz`); `--fixture FILE` overrides the suite's fixture, and with `--state`
-  names the saved run's fixture. `--preset NAME` (quickstart = coding turns 1-5, small, medium, large = the default,
-  xlarge, compaction, main, full, judge, smoke, sanity) is a named set of suite and selection options
-  (`bench/presets.py`). One send per case, results keyed by case id. Servers: `--endpoint URL` (repeatable,
-  `http(s)://host:port/v1`, default `http://localhost:8080/v1`), `--model SUBSTRING` filter, `--first-model`,
-  `--api-key KEY`. `--discover` (alias `--list`) probes servers and prints models, quant, context, version, device and
-  prefill-progress support without a chat request (exit 1 when nothing matched). Results go to stdout; state files are
-  written by default to the states folder (`bench/paths.py` `user_states_dir()`: `REPLAY_BENCH_STATES_DIR`, else the
-  checkout's `states/`, else `$XDG_DATA_HOME/replay-bench/states` / `~/.local/share/replay-bench/states` /
-  `%LOCALAPPDATA%\replay-bench\states`; created on first write) (or `--state-file FILE`, `--no-save-state`). Read back
-  with `--state FILE` and compare with `--compare-state FILE` or `tools/replay_divergence.py`; both take a path or a
-  name found in the states folder, `./states` (0.1.0 back-compat), `fixtures/refs/`, `fixtures/samples/`.
+- `replay_bench.py`: the CLI. `--suite NAME`: `smoke` (the first four sanity cases), `sanity` (ten generic cases graded
+  by validators, no replay), `toolcall` (sixteen generic tool-call cases graded by validators, no replay), `coding`
+  (replay `fixtures/conv-3.json.gz`, 470 requests), `judge` (one recorded match-judge case, `fixtures/judge.json.gz`);
+  `--fixture FILE` overrides the suite's fixture, and with `--state` names the saved run's fixture. `--preset NAME`
+  (quickstart = coding turns 1-5, small, medium, large = the default, xlarge, compaction, main, full, judge, smoke,
+  sanity, toolcall) is a named set of suite and selection options (`bench/presets.py`). One send per case, results keyed
+  by case id. Servers: `--endpoint URL` (repeatable, `http(s)://host:port/v1`, default `http://localhost:8080/v1`),
+  `--model SUBSTRING` filter, `--first-model`, `--api-key KEY`. `--discover` (alias `--list`) probes servers and prints
+  models, quant, context, version, device and prefill-progress support without a chat request (exit 1 when nothing
+  matched). Results go to stdout; state files are written by default to the states folder (`bench/paths.py`
+  `user_states_dir()`: `REPLAY_BENCH_STATES_DIR`, else the checkout's `states/`, else
+  `$XDG_DATA_HOME/replay-bench/states` / `~/.local/share/replay-bench/states` / `%LOCALAPPDATA%\replay-bench\states`;
+  created on first write) (or `--state-file FILE`, `--no-save-state`). Read back with `--state FILE` and compare with
+  `--compare-state FILE` or `tools/replay_divergence.py`; both take a path or a name found in the states folder,
+  `./states` (0.1.0 back-compat), `fixtures/refs/`, `fixtures/samples/`.
 - `replay-bench`: POSIX sh launcher (finds the checkout through symlinks and a Python 3.9+, `.venv` first); same as `python3 replay_bench.py`. `pip install -e .` installs the same entry point as `replay-bench`.
 - `bench/`: runner, transport, outputs, live line, display, telemetry, state (JSONL; a `route` line records an
   LM Studio /api/v0 to /v1 switch after the header), endpoint parsing, `backend.py` (server and model probes),
@@ -28,14 +29,15 @@ notes: layout, rules and the design decisions below. User documentation is `READ
   tables), `perf.py` (context, append breakdown, cache efficiency / miss tables), `export.py` (`--report-format json`
   document and `--export-cases` CSV writer), `leaderboard.py` (`--leaderboard` multi-run grouped rankings and
   `--by-band` tables);
-  `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `replay.py`, `grading.py`, `compaction.py`,
+  `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `toolcall.py`, `replay.py`, `grading.py`, `compaction.py`,
   `context_checks.py`, `tools.py`, `judge.py`).
 - `tools/`: maintainer tools.
   - Results: `triage_states.py` (incremental triage of states/), `add_ref.py` (scrubs and adds a reference run, or a
     sample with `--sample`; refuses stored reasoning unless `--allow-reasoning`), `build_checks.py` (rebuilds the
     sidecar from the reference states; counts distinct models), `replay_divergence.py` (divergence matrix and split
     turns), `noise_floor.py` (pairwise noise floor across repeated runs of one configuration).
-  - Testing: `mock_server.py` (llamacpp, mtplx, generic, ollama, lmstudio, mlx-dspark, mlx_lm flavours on 127.0.0.1, used by `make integration`).
+  - Testing: `mock_server.py` (llamacpp, mtplx, generic, ollama, lmstudio, mlx-dspark, mlx_lm flavours on 127.0.0.1,
+    used by `make integration`; `--break escape|markup|extra-key` makes one named `toolcall` case answer wrongly).
   - Capture and fixture build (`docs/capture-traces.md`): `proxy.py` (records request/response pairs), `omp_session.py`, `omp_requests.py`, `omp_tokens.py`, `omp_fixture.py` (session to fixture), `judge_fixture.py` (the `judge` fixture), `omp_session_pii_scan.py` with `pii_patterns.py` (PII scan), `omp-prompt-digest.ts` (independent check of omp's prompt digest).
 - `fixtures/`: built replay fixtures (`conv-3.json.gz` for `coding`, `judge.json.gz` for `judge`), redacted, committed. `fixtures/refs/`: reference runs of high-fidelity models, the expected answers (host names scrubbed before adding; only these feed `conv-3.checks.json`). `fixtures/samples/`: shipped runs of other models and engines, among them the quickstart run of every engine on an M2 Max 64GB, to compare with `--compare-state`, never used for grading. `sources/` is gitignored scratch for raw inputs.
 - `tests/`: offline unit tests (`make test`), `tests/integration/` runs the CLI against the mock server (`make integration`), `tests/data/` holds recorded server responses.
@@ -68,8 +70,11 @@ reference models did. One run gives hundreds of paired samples instead of one en
 is realistic, so speed and cache behaviour at depth are measured too.
 
 ### CLI decisions
-- `--suite smoke|sanity|coding|judge`; `--preset NAME` is a named set of suite and selection options
-  (`bench/presets.py`; the default is `large`); `--fixture FILE` replaces the suite's fixture.
+- `--suite smoke|sanity|toolcall|coding|judge`; `--preset NAME` is a named set of suite and selection options
+  (`bench/presets.py`; the default is `large`); `--fixture FILE` replaces the suite's fixture. `utils.CASE_SUITES`
+  (`smoke`, `sanity`, `toolcall`) are the suites of generic validator-graded cases: they take no fixture and no
+  selection options, default to temperature 0, and `utils.is_case_suite` is the one predicate the regrade, fixture,
+  `--test`, `--reference` and `--noise-floor` paths use.
 - Selection: `--max-context LIMIT` keeps turns whose recorded prompt plus the 4096-token output reserve fits (k = 1024;
   below the first compaction a stream simply ends at the limit), `--no-subagents`, `--turns A-B` (1-based).
   Subagents run interleaved in the recorded order, so prefix-cache behaviour matches the real run.
@@ -173,7 +178,7 @@ gitignored `--names` file. The user decides what session content may be publishe
     `thinking_repeat`, `reported_early`*, `stopped`*, `text_for_call`*, `report_parts`, `off_pattern`*,
     `compaction_heading`, `compaction_preamble`, `compaction_long`, `compaction_facts`, `edit_no_match`,
     `edit_unseen_file`, `path_unknown` (count only, no note), `edit_noop`, `ref_diff` (`--reference`).
-  - FAIL/WARN: `validator` (smoke/sanity).
+  - FAIL/WARN: `validator` (smoke/sanity/toolcall).
   - Codes marked `*` have `compares_with_recording=True`; `reference._kept_notes` filters by this flag while
     `build_checks.broken()` keeps only `off_pattern` WARNs usable (`code != "off_pattern"`). Legacy state files
     without `notes` fall back via `grading.notes_from_reason()`; it derives `items` from the joined text, so a problem

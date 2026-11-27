@@ -2,6 +2,7 @@
 the one grading routine (evaluate_response) that live runs and saved states both use."""
 
 import copy
+import inspect
 import json
 import re
 
@@ -97,12 +98,35 @@ def build_messages(tc):
     return copy.deepcopy(tc["messages"])
 
 
-def evaluate_response(tc, text):
-    """Grade an answer to a smoke case: (PASS | WARN | FAIL, reason). JSON cases recover a markdown-fenced answer as WARN."""
+# validator -> whether it takes the metrics dict as a second argument; cached, so the signature is read once per
+# validator and not once per request.
+_METRICS_ARITY = {}
+
+
+def _takes_metrics(validator):
+    """Whether `validator` accepts a second argument for the metrics (the assembled tool_calls, the pure content). One
+    argument means text only, as every validator of smoke and sanity does."""
+    try:
+        return _METRICS_ARITY[validator]
+    except KeyError:
+        pass
+    try:
+        arity = len(inspect.signature(validator).parameters)
+    except (TypeError, ValueError):
+        arity = 1  # a callable with no readable signature gets the text only, as before
+    _METRICS_ARITY[validator] = arity >= 2
+    return _METRICS_ARITY[validator]
+
+
+def evaluate_response(tc, text, metrics=None):
+    """Grade an answer to a smoke case: (PASS | WARN | FAIL, reason). JSON cases recover a markdown-fenced answer
+    as WARN. `metrics` is the request's metrics dict; a validator that takes a second argument gets it, for the
+    assembled tool calls and the content without them."""
 
     def run_val(t):
+        val = tc["validator"]
         try:
-            return verdict(tc["validator"](t))
+            return verdict(val(t, metrics) if _takes_metrics(val) else val(t))
         except Exception as e:
             return "FAIL", f"Validator crash: {str(e)}"
 
@@ -136,9 +160,17 @@ def evaluate_response(tc, text):
 
 def grade_into(tc, metrics, text=None):
     """Run evaluate_response and set eval_result, fail_reason, and structured notes on metrics."""
-    status, reason = evaluate_response(tc, (metrics.get("text") or "") if text is None else text)
+    status, reason = evaluate_response(tc, (metrics.get("text") or "") if text is None else text, metrics)
     metrics["eval_result"], metrics["fail_reason"] = status, reason
     metrics["notes"] = [grading.make_note("validator", reason)] if status in ("FAIL", "WARN") and reason else []
+
+
+def regrade_cases(cases_by_id, results):
+    """Grade the stored results of `cases_by_id` again with evaluate_response, as the live run did (results of other
+    cases, errors and SKIPs keep their verdicts). `results` {case id: metrics} is changed in place."""
+    for cid, m in results.items():
+        if cid in cases_by_id and not m.get("error") and m.get("eval_result") != "SKIP":
+            grade_into(cases_by_id[cid], m)
 
 
 def regrade(results):
@@ -146,6 +178,4 @@ def regrade(results):
     cases, errors and SKIPs keep their verdicts). `results` {case id: metrics} is changed in place."""
     from .sanity import SANITY_CASES  # smoke cases are the first of them
     cases = {tc["id"]: tc for tc in SANITY_CASES}
-    for cid, m in results.items():
-        if cid in cases and not m.get("error") and m.get("eval_result") != "SKIP":
-            grade_into(cases[cid], m)
+    regrade_cases(cases, results)

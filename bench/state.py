@@ -44,8 +44,8 @@ from datetime import datetime, timezone
 
 from . import device, paths, telemetry, utils
 from . import results as R
-from .cases import context_checks, grading
-from .utils import UserError
+from .cases import context_checks, grading, smoke, toolcall
+from .utils import CASE_SUITES_TEXT, UserError, is_case_suite
 
 SCHEMA = 1
 
@@ -472,10 +472,10 @@ def _fixture_candidates(name, state_path=None):
 def fixture_lookup(header, state_path=None):
     """Look up the fixture a header records, among the candidates of _fixture_candidates: the `--fixture` file, then
     the folders. Returns (status, name, found):
-      - status: 'none' (the header names no fixture: a smoke or sanity run), 'ok' (a file with the recorded sha256 was
-        found and loaded), 'missing' (no file by that name, and no explicit `--fixture`, in any search folder) or
-        'changed' (a file by that name is there, but not with that sha256, or the header recorded no sha256 so nothing
-        can match it, or the only file with that sha256 would not load).
+      - status: 'none' (the header names no fixture: a case-suite run: smoke, sanity or toolcall), 'ok' (a file with
+        the recorded sha256 was found and loaded), 'missing' (no file by that name, and no explicit `--fixture`, in
+        any search folder) or 'changed' (a file by that name is there, but not with that sha256, or the header
+        recorded no sha256 so nothing can match it, or the only file with that sha256 would not load).
       - name: the fixture file name recorded in header, or None.
       - found: (fixture, cases) if status == 'ok', else None.
     """
@@ -508,9 +508,10 @@ def fixture_lookup(header, state_path=None):
 
 def fixture_missing(header, state_path=None):
     """The file name of the fixture a state header records when no file of that name is to be found anywhere (else
-    None, also for smoke states and headers that record no fixture). A fixture that is there with another sha256 is not
-    missing: the run was made on a different file, which is not this function's to report."""
-    if same_suite((header or {}).get("suite"), "smoke"):
+    None, also for a case suite (smoke, sanity, toolcall) and for headers that record no fixture). A fixture that is
+    there with another sha256 is not missing: the run was made on a different file, which is not this function's to
+    report."""
+    if is_case_suite((header or {}).get("suite")):
         return None
     status, name, _ = fixture_lookup(header, state_path=state_path)
     return name if status == "missing" else None
@@ -528,10 +529,8 @@ def check_explicit_fixture(blocks, path):
         if isinstance(fx, dict) and fx.get("file"):
             recorded.append(fx)
     if not recorded:
-        raise UserError(
-            "--fixture %s does not apply: the run in %s records no fixture (smoke and sanity runs have none)"
-            % (label, path)
-        )
+        raise UserError("--fixture %s does not apply: the run in %s records no fixture (%s runs have none)"
+                        % (label, path, CASE_SUITES_TEXT))
     try:
         given = file_sha256(_explicit_fixture)
     except OSError as e:
@@ -565,8 +564,8 @@ def _is_accepted_ref(checks, state_path):
 def regrade(block, state_path=None):
     """Grade the results of a loaded block again with today's grading, so a state written under older grading shows
     current verdicts everywhere (report, --compare-state, comparison). A replay block needs the fixture it was run on
-    (same name and sha256, in one of the folders of _fixture_search_dirs), a smoke or sanity block their cases; SKIP and
-    error results keep their stored verdicts.
+    (same name and sha256, in one of the folders of _fixture_search_dirs), a case-suite block (smoke, sanity,
+    toolcall) their cases; SKIP and error results keep their stored verdicts.
     Returns (failed, first_error, fixture_status, fixture_name): how many results could not be graded and why, and what
     the fixture lookup said ('none' or 'ok' when the block was graded, else 'missing' or 'changed' with the recorded
     name, when it could not be: the stored verdicts stay). The name is None when the block held nothing to regrade, so
@@ -574,9 +573,9 @@ def regrade(block, state_path=None):
     header = block.get("header") or {}
     results = block.get("results", {})
     suite = header.get("suite")
-    if same_suite(suite, "smoke") or same_suite(suite, "sanity"):
-        from .cases import smoke
-        smoke.regrade(results)
+    if is_case_suite(suite):
+        smoke.regrade(results)  # the smoke and sanity cases live in one list; toolcall ids are not in it
+        toolcall.regrade(results)
         _fill_fallback_notes(results, validator=True)
         return 0, None, "none", None
     status, name, found = fixture_lookup(header, state_path=state_path)
@@ -719,13 +718,3 @@ def load_state(state_path: str):
         ordered_keys.append(t)
         raw_results[key] = b["results"]
     return raw_results, ordered_keys
-
-
-# Suite names that were renamed: the header of an older state says the old one. "conv-3" (the recorded omp coding
-# session) is now "coding"; both are the same suite and the same fixture, so states of either compare and resume.
-SUITE_ALIASES = {"conv-3": "coding", "single": "smoke", "3": "coding", "4": "judge"}
-
-
-def same_suite(a, b):
-    """Whether two header suite names are the same suite (renames and the smoke/single pair included)."""
-    return SUITE_ALIASES.get(a, a) == SUITE_ALIASES.get(b, b)

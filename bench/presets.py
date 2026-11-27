@@ -4,17 +4,15 @@ import argparse
 
 from .cases import replay as replay_cases
 from .cli_args import parse_max_context
-from .utils import UserError
+from .utils import CASE_SUITES, UserError
 
 SUITES = {
     "smoke": None,
     "sanity": None,
+    "toolcall": None,
     "coding": "coding",
     "judge": "judge",
 }
-
-# Suites of generic cases that need no replay fixture (their key is also the run's mode).
-CASE_SUITES = ("smoke", "sanity")
 
 DEFAULT_PRESET = "large"
 PRESET_ALIASES = {"128k": "large", "236k": "xlarge"}
@@ -109,6 +107,14 @@ PRESETS = {
         "turns": None,
         "what": "10 generic cases (format, JSON, tools, math, recall)",
         "use": "does the model work at all",
+    },
+    "toolcall": {
+        "suite": "toolcall",
+        "max_context": "full",
+        "no_subagents": False,
+        "turns": None,
+        "what": "16 tool-call cases (exact arguments, schema, restraint, tool results)",
+        "use": "does the tool-call path work",
     },
 }
 

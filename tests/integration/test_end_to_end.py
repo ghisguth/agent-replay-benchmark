@@ -139,6 +139,58 @@ class EndToEnd(unittest.TestCase):
         shown = self.run_ok(srv, "--state", state)  # a saved sanity state shows again
         self.assertIn("SC10_UNICODE_ECHO", shown.stdout)
 
+    def test_toolcall_runs_to_verdicts(self):
+        # The mock answers all sixteen toolcall prompts right (tools/mock_server.py _sanity_answer), so --preset
+        # toolcall is a fast all-PASS check of the tool-call grading path.
+        srv = self.server()
+        state = self.path("toolcall.jsonl")
+        r = self.run_ok(srv, "--preset", "toolcall", "--state-file", state)
+        recs = read_state(state)
+        self.assertEqual(recs[0]["suite"], "toolcall")
+        self.assertEqual(recs[-1]["type"], "end")
+        results = of_type(recs, "result")
+        self.assertEqual(len(results), 16)
+        self.assertEqual(len({x["id"] for x in results}), 16)
+        by_id = {x["id"]: x["eval_result"] for x in results}
+        self.assertEqual(list(by_id.values()), ["PASS"] * 16, by_id)
+        self.assertIn("TL04_LONG_ARGUMENT", r.stdout)
+        shown = self.run_ok(srv, "--state", state)  # a saved toolcall state regrades with the current validators
+        self.assertIn("TL16_NO_MARKUP_LEAK", shown.stdout)
+
+    def test_toolcall_break_escape_fails_the_exact_content_case(self):
+        srv = self.server(extra=("--break", "escape"))
+        state = self.path("toolcall-escape.jsonl")
+        self.run_ok(srv, "--suite", "toolcall", "--state-file", state)
+        by_id = {x["id"]: x for x in of_type(read_state(state), "result")}
+        bad = by_id["TL01_WRITE_EXACT"]
+        self.assertEqual(bad["eval_result"], "FAIL")
+        self.assertRegex(bad["fail_reason"], r"content differs at char \d+: expected '\\\\' got newline")
+        self.assertEqual(bad["notes"], [{"code": "validator", "text": bad["fail_reason"]}])
+        self.assertEqual([k for k, v in by_id.items() if v["eval_result"] != "PASS"], ["TL01_WRITE_EXACT"], by_id)
+
+    def test_toolcall_break_markup_fails_the_leak_case(self):
+        srv = self.server(extra=("--break", "markup"))
+        state = self.path("toolcall-markup.jsonl")
+        self.run_ok(srv, "--suite", "toolcall", "--state-file", state)
+        by_id = {x["id"]: x for x in of_type(read_state(state), "result")}
+        bad = by_id["TL16_NO_MARKUP_LEAK"]
+        self.assertEqual(bad["eval_result"], "FAIL")
+        self.assertIn("markup leaked into the content", bad["fail_reason"])
+        self.assertIn("<tool_call>", bad["fail_reason"])
+        self.assertEqual([k for k, v in by_id.items() if v["eval_result"] != "PASS"], ["TL16_NO_MARKUP_LEAK"], by_id)
+
+    def test_toolcall_break_extra_key_warns_on_the_optional_key_case(self):
+        srv = self.server(extra=("--break", "extra-key"))
+        state = self.path("toolcall-extra-key.jsonl")
+        self.run_ok(srv, "--suite", "toolcall", "--state-file", state)
+        by_id = {x["id"]: x for x in of_type(read_state(state), "result")}
+        warn = by_id["TL08_NO_INVENTED_KEYS"]
+        self.assertEqual(warn["eval_result"], "WARN")  # the right call, plus the optional key the prompt forbids
+        self.assertIn("invented key", warn["fail_reason"])
+        self.assertIn("tag", warn["fail_reason"])
+        self.assertNotIn("replicas", warn["fail_reason"])
+        self.assertEqual([k for k, v in by_id.items() if v["eval_result"] != "PASS"], ["TL08_NO_INVENTED_KEYS"], by_id)
+
     def test_judge_and_replay_in_report_formats(self):
         srv = self.server()
         judge = self.run_ok(srv, "--suite", "judge", "--report-format", "markdown", "--state-file", self.path("j.jsonl"))

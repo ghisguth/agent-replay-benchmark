@@ -22,7 +22,7 @@ from test_resume import run_code  # noqa: E402
 from test_state import SplashLike, behaviour  # noqa: E402
 
 import replay_bench  # noqa: E402
-from bench import baseline, report, state  # noqa: E402
+from bench import baseline, report, state, utils  # noqa: E402 the repo root is put on sys.path above
 from bench.cases import replay as replay_cases  # noqa: E402
 
 FIXTURE = os.path.join(ROOT, "fixtures", "conv-3.json.gz")
@@ -55,7 +55,7 @@ class Counts(unittest.TestCase):
     def test_every_replay_preset_selects_what_the_help_says(self):
         help_text = replay_bench.presets_help()
         for name, p in replay_bench.PRESETS.items():
-            if p["suite"] in ("smoke", "sanity"):
+            if utils.is_case_suite(p["suite"]):
                 continue
             sel, top = selection(name)
             n = len(sel)
@@ -116,7 +116,7 @@ class Counts(unittest.TestCase):
 class Cli(unittest.TestCase):
     def test_presets_set_their_options(self):
         for name, p in replay_bench.PRESETS.items():
-            if p["suite"] in ("smoke", "sanity"):
+            if utils.is_case_suite(p["suite"]):
                 continue
             code, err, rb = run_main("--preset", name)
             self.assertIsNone(code, (name, err))
@@ -269,13 +269,13 @@ class States(unittest.TestCase):
         self.assertNotIn("preset", state.make_header("coding", t))
 
     def test_old_conv_3_states_are_the_coding_suite(self):
-        self.assertTrue(state.same_suite("conv-3", "coding"))
-        self.assertTrue(state.same_suite("3", "coding"))
-        self.assertTrue(state.same_suite("4", "judge"))
-        self.assertTrue(state.same_suite("single", "smoke"))
-        self.assertTrue(state.same_suite("coding", "coding"))
-        self.assertFalse(state.same_suite("conv-3", "judge"))
-        self.assertFalse(state.same_suite("smoke", "coding"))
+        self.assertTrue(utils.same_suite("conv-3", "coding"))
+        self.assertTrue(utils.same_suite("3", "coding"))
+        self.assertTrue(utils.same_suite("4", "judge"))
+        self.assertTrue(utils.same_suite("single", "smoke"))
+        self.assertTrue(utils.same_suite("coding", "coding"))
+        self.assertFalse(utils.same_suite("conv-3", "judge"))
+        self.assertFalse(utils.same_suite("smoke", "coding"))
         with tempfile.TemporaryDirectory() as d:
             t = {"url": "http://x/v1/chat/completions", "backend": "b", "name": "m"}
             path = os.path.join(d, "old.jsonl")

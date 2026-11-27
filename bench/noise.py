@@ -9,7 +9,7 @@ from . import results as R
 from .cases import grading
 from .colors import Clr
 from .report import Cell, Line, Note, Table
-from .utils import UserError
+from .utils import UserError, is_case_suite, same_suite
 
 # Version of the noise-floor file format (`--noise-floor FILE`), independent of the state file schema.
 FLOOR_SCHEMA = 1
@@ -182,7 +182,7 @@ def check_config(runs):
     for r in runs[1:]:
         cfg = config_of(r["header"])
         who = os.path.basename(r["path"])
-        if base["suite"] and cfg["suite"] and not state.same_suite(base["suite"], cfg["suite"]):
+        if base["suite"] and cfg["suite"] and not same_suite(base["suite"], cfg["suite"]):
             mismatches.append("%s: suite %s vs %s" % (who, base["suite"], cfg["suite"]))
         if base["fixture_sha256"] != cfg["fixture_sha256"]:
             mismatches.append("%s: fixture sha256 %s vs %s" % (
@@ -719,7 +719,7 @@ class NoiseFloor:
 
 def load_floor(path, suite=None, sha=None):
     """Load and validate a noise-floor JSON file against the run's suite and fixture sha256."""
-    if suite in ("smoke", "sanity"):
+    if is_case_suite(suite):
         raise UserError("--noise-floor applies to replay suites; %s has none" % suite)
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -731,7 +731,7 @@ def load_floor(path, suite=None, sha=None):
     if not isinstance(data, dict) or not isinstance(data.get("cases"), dict):
         raise UserError("--noise-floor: %s is not a noise-floor JSON file (missing cases)" % path)
     floor = NoiseFloor(path, data)
-    if floor.suite and suite and not state.same_suite(floor.suite, suite):
+    if floor.suite and suite and not same_suite(floor.suite, suite):
         raise UserError("--noise-floor: %s is suite %s, this run is %s" % (path, floor.suite, suite))
     if floor.fixture_sha256 and sha and floor.fixture_sha256 != sha:
         raise UserError("--noise-floor: %s was measured on another fixture (%s, this run %s)"

@@ -285,6 +285,11 @@ def _json_type(v):
             else "array" if isinstance(v, list) else "object" if isinstance(v, dict) else "number")
 
 
+def markup_leak(text):
+    """The first tool-call markup fragment written into a text, or None."""
+    return _MARKUP_RE.search(text or "")
+
+
 def schema_problems(schema, value, path=""):
     """Plain-words problems of a JSON value against a (simple) JSON schema: missing required keys, unknown keys of
     closed objects, wrong types, values outside an enum. Unknown schema keywords are ignored."""
@@ -863,7 +868,7 @@ def grade(case, metrics):
         if name not in allowed:
             return finish("FAIL", [make_note("unknown_tool", "tool %r is not in the request's tool schemas" % name)])
         parsed.append((name, args))
-    if not calls and _MARKUP_RE.search(content):
+    if not calls and markup_leak(content):
         return finish("FAIL", [make_note("markup_text", "tool call written as text")])
     seen = collections.Counter((n, json.dumps(a, sort_keys=True)) for n, a in parsed)
     (top_key, top_n), = seen.most_common(1) if seen else [(("", ""), 0)]

@@ -192,7 +192,7 @@ class CliWordingTest(unittest.TestCase):
         out, _, code = self.run_cli("--help")
         self.assertEqual(code, 0)
         flat = " ".join(out.split())
-        self.assertIn("not with: smoke and sanity suites", flat)
+        self.assertIn("not with: smoke, sanity and toolcall suites", flat)
         self.assertNotIn("not with: smoke suite", flat)
         for name in ("REPLAY_BENCH_STALL_SECONDS", "REPLAY_BENCH_SERVER_WAIT", "log every request URL"):
             self.assertIn(name, flat)
@@ -201,7 +201,7 @@ class CliWordingTest(unittest.TestCase):
     def test_sanity_with_turns_names_both_suites(self):
         _, err, code = self.run_cli("--suite", "sanity", "--turns", "1-2")
         self.assertEqual(code, 2)
-        self.assertIn("smoke or sanity", err)
+        self.assertIn("smoke, sanity and toolcall", err)
 
     def test_version(self):
         from bench.utils import version_string

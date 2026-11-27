@@ -19,8 +19,8 @@ from . import fmt as F
 from . import noise
 from .baseline import check_baseline, load_baseline
 from .cases import grading
-from .state import file_sha256, model_label, same_suite, with_note
-from .utils import UserError
+from .state import file_sha256, model_label, with_note
+from .utils import UserError, is_case_suite
 
 MATCHES = ("step", "targets", "calls", "exact")
 INTENT = "i"  # omp's free-text intent argument, ignored unless --match exact
@@ -68,11 +68,11 @@ class Reference:
 
 
 def load_reference(path, suite=None, sha=None, match="step"):
-    """The Reference of a state file, checking suite and fixture when given; a UserError for smoke/sanity or an
-    empty file."""
+    """The Reference of a state file, checking suite and fixture when given; a UserError for a case suite (smoke,
+    sanity, toolcall) or an empty file."""
     baseline = load_baseline(path)
     target_suite = suite or baseline.identity[0]
-    if same_suite(target_suite, "smoke") or same_suite(target_suite, "sanity"):
+    if is_case_suite(target_suite):
         raise UserError(
             "--reference compares replay answers; the %s suite has none (use --suite coding or judge)" % target_suite
         )

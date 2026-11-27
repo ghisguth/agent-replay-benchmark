@@ -8,8 +8,8 @@ and its baseline over the requests both have; every number of the comparison is 
 import sys
 
 from . import backend
-from .state import model_label, read_blocks, same_suite
-from .utils import UserError
+from .state import model_label, read_blocks
+from .utils import UserError, same_suite
 
 
 class ModelResults(dict):

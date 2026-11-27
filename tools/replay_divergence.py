@@ -33,7 +33,7 @@ from bench import (  # noqa: E402
 )
 from bench.cases import grading, replay  # noqa: E402
 from bench.report import Cell, Note, Table  # noqa: E402
-from bench.state import same_suite  # noqa: E402 the repo root is put on sys.path above
+from bench.utils import same_suite  # noqa: E402 the repo root is put on sys.path above
 
 
 def run_first_step(r):

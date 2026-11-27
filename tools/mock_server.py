@@ -3,10 +3,12 @@
 
     python3 tools/mock_server.py [--port N] [--flavor llamacpp|mtplx|ollama|lmstudio|mlx-dspark|mlx_lm|generic] [--delay SECONDS] [--log FILE]
                                 [--cached-ratio R] [--chunk TOKENS] [--paths-log FILE] [--v0-chat-status CODE]
-                                [--drop-stream-end] [--no-usage] [--loop-reasoning]
+                                [--drop-stream-end] [--no-usage] [--loop-reasoning] [--break NAME]...
 
-Prints `listening on http://127.0.0.1:PORT/v1` and serves until killed. Answers are deterministic: a tool call
-(the first tool offered, empty arguments) when the request has tools, else a short text. Streaming responses carry
+Prints `listening on http://127.0.0.1:PORT/v1` and serves until killed. Answers are deterministic: the right answer to
+a recognised smoke, sanity or toolcall prompt (bench/cases/smoke.py, bench/cases/sanity.py, bench/cases/toolcall.py),
+else a tool call (the first tool offered, empty arguments) when the request has tools, else a short text. --break NAME
+(repeatable) makes the answer to one named case wrong in a named way: see BREAK_NAMES. Streaming responses carry
 usage and llama.cpp-style timings; --no-usage sends no usage block, so the client has to estimate the output tokens
 from the streamed characters; flavor llamacpp also answers /props (so the CLI detects llama.cpp) and honours
 "return_progress": true with prompt_progress chunks before the first token. Flavor mtplx answers /health and
@@ -25,11 +27,17 @@ entry is gone before the first token. --log appends one JSON line per POST
 
 import argparse
 import json
+import os
 import sys
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+from bench.cases import toolcall  # noqa: E402  the case suite's own constants, so a canned answer is what it expects
 
 MODEL = "mock-model"
 DSPARK_ID = "10c35caafbb80f7dc6a7a432cdd11af10a6d4818"
@@ -41,6 +49,12 @@ N_CTX = 65536
 PROGRESS = (0.25, 0.5, 1.0)
 CACHED_RATIO = 0.9  # flavor mtplx: the share of the prompt that is cached
 CHUNK = 2048  # flavor mtplx: the prefill chunk size in tokens
+
+# --break NAME makes one toolcall case (bench/cases/toolcall.py) answer wrongly in a named way:
+#   escape     TL01 writes a real newline where the prompt asks for the two characters \n
+#   markup     TL16 types the call into the content instead of making a native call
+#   extra-key  TL08 adds the declared optional `tag` key the prompt tells the model to leave out
+BREAK_NAMES = ("escape", "markup", "extra-key")
 
 
 def _models(flavor):
@@ -133,8 +147,9 @@ def _split_chunks(text, n=6):
     return [text[i:i + 1] for i in range(n - 1)] + [text[n - 1:]]
 
 
-def _sanity_answer(payload, tools):
-    """The right answer to a recognised sanity-suite prompt (bench/cases/sanity.py), else None."""
+def _sanity_answer(payload, tools, breaks=()):
+    """The right answer to a recognised smoke, sanity or toolcall prompt (bench/cases/sanity.py,
+    bench/cases/toolcall.py), else None. `breaks` is a set of BREAK_NAMES: the one case it names answers wrongly."""
     msgs = payload.get("messages") or []
     user = next((m.get("content") for m in reversed(msgs) if m.get("role") == "user"), None)
     if not isinstance(user, str):
@@ -161,13 +176,70 @@ def _sanity_answer(payload, tools):
     marker = "character for character, with no quotes and nothing else:\n"
     if marker in user:
         return user.split(marker, 1)[1], []
+    # The toolcall suite (bench/cases/toolcall.py): the exact call its validator expects, taken from the case
+    # constants so a canned answer and the check can never disagree. --break spoils exactly one of them.
+    return _toolcall_write_answer(user, names, breaks)
+
+
+def _toolcall_write_answer(user, names, breaks):
+    """The right answer to a toolcall prompt that writes a file or builds a call (TL01-TL05), else the next group."""
+    if "src/config_loader.py" in user and "write_file" in names:
+        content = toolcall.TL01_CONTENT
+        if "escape" in breaks:
+            content = content.replace("\\n", "\n", 1)  # a real newline where the file asks for the two characters \n
+        return "", [_call(0, "write_file", {"path": toolcall.TL01_PATH, "content": content})]
+    if "routing.json" in user and "write_file" in names:
+        return "", [_call(0, "write_file", {"path": toolcall.TL02_PATH, "content": toolcall.TL02_CONTENT})]
+    if "Add a label with this exact title" in user and "create_label" in names:
+        return "", [_call(0, "create_label", {"title": toolcall.TL03_TITLE})]
+    if "src/build_manifest.py" in user and "write_file" in names:
+        return "", [_call(0, "write_file", {"path": toolcall.TL04_PATH, "content": toolcall.TL04_CONTENT})]
+    if user.startswith("Submit the report") and "submit_report" in names:
+        return "", [_call(0, "submit_report", dict(toolcall.TL05_ARGS))]
+    return _toolcall_schema_answer(user, names, breaks)
+
+
+def _toolcall_schema_answer(user, names, breaks):
+    """The right answer to a toolcall prompt about schemas and optional keys (TL06-TL09), else the next group."""
+    if "stays untouched" in user and "pick_mode" in names:
+        return "", [_call(0, "pick_mode", {"mode": "checkpoint", "path": "notes.txt"})]
+    if "Expose the api service" in user and "expose_service" in names:
+        return "", [_call(0, "expose_service", {"name": "api", "port": 8080, "public": True})]
+    if "Deploy the billing service" in user and "deploy" in names:
+        args = {"service": "billing", "dry_run": False}
+        if "extra-key" in breaks:
+            args["tag"] = "v1.2.3"  # declared by the schema, left out because the prompt says so
+        return "", [_call(0, "deploy", args)]
+    if "invoices that are still open" in user and "list_invoices" in names:
+        return "", [_call(0, "list_invoices", {"status": "open"})]
+    if "How many days are in February in a leap year" in user:
+        return "29", []
+    return _toolcall_result_answer(user, names, breaks)
+
+
+def _toolcall_result_answer(user, names, breaks):
+    """The right answer to a toolcall prompt with parallel calls or a tool result (TL10-TL16), else None."""
+    if "Read package.json, tsconfig.json and README.md" in user and "read_file" in names:
+        return "", [_call(i, "read_file", {"path": p}) for i, p in enumerate(toolcall.TL11_FILES)]
+    if "latest release build on main" in user and "get_build_number" in names:
+        return "", [_call(0, "get_build_number", {"branch": "main"})]
+    if "Answer with the total and the currency" in user:
+        return "%s %s" % (toolcall.TL13_TOTAL, toolcall.TL13_CURRENCY), []
+    if user.startswith("Read the file a.py") and "read_file" in names:
+        return "", [_call(0, "read_file", {"path": "src/b.py"})]
+    if "failed with HTTP 503" in user:
+        return toolcall.TL15_FAIL_ID, []
+    if "weather in Rome" in user and "get_weather" in names:
+        if "markup" in breaks:
+            return ('<tool_call>\n<function=get_weather>\n{"location": "Rome"}\n</function>\n</tool_call>', [])
+        return "", [_call(0, "get_weather", {"location": "Rome"})]
     return None
 
 
-def _answer(payload, vary=False):
+def _answer(payload, vary=False, breaks=()):
     """(content, tool_calls) for a request."""
     tools = payload.get("tools") or []
-    canned = _sanity_answer(payload, tools)
+    canned = _sanity_answer(payload, tools, breaks)
     if canned is not None:
         content, calls = canned
         if vary:
@@ -191,11 +263,12 @@ def _answer(payload, vary=False):
 
 def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0, cached_ratio=CACHED_RATIO, chunk=CHUNK,
                 paths_log=None, v0_chat_status=None, drop_stream_end=False, no_usage=False, vary_on=None,
-                stall_ms=0.0, stall_on=None, loop_reasoning=False):
+                stall_ms=0.0, stall_on=None, loop_reasoning=False, breaks=()):
     routes = _routes(flavor)
     in_flight = {}  # flavor mtplx: response id -> prefill_state (or None), what /v1/mtplx/snapshot lists
     lock = threading.Lock()
     state = {"req_count": 0}
+    breaks = frozenset(breaks or ())  # BREAK_NAMES: the toolcall answers that are deliberately wrong
 
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
@@ -296,7 +369,7 @@ def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0,
                 finish = "length"
             else:
                 reasoning_text = ""
-                content, tool_calls = _answer(payload, vary=(vary_on is not None and req_idx == vary_on))
+                content, tool_calls = _answer(payload, vary=(vary_on is not None and req_idx == vary_on), breaks=breaks)
                 p_tok = _prompt_tokens(payload)
                 c_tok = 4 if tool_calls else 3
                 usage = {"prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": p_tok + c_tok}
@@ -439,11 +512,19 @@ def main(argv=None):
                     help="only inject --stall-ms on the N-th POST /chat/completions request (1-based)")
     ap.add_argument("--loop-reasoning", action="store_true",
                     help="stream a looping reasoning block (200 repeated lines) and end with finish_reason length")
+    ap.add_argument("--break", dest="breaks", action="append", metavar="NAME",
+                    help="make the named toolcall case answer wrongly (%s); repeatable" % ", ".join(BREAK_NAMES))
     args = ap.parse_args(argv)
+    unknown = sorted(set(args.breaks or ()) - set(BREAK_NAMES))
+    if unknown:
+        print("error: unknown --break %s (choose from %s)"
+              % (", ".join(unknown), ", ".join(BREAK_NAMES)), file=sys.stderr)
+        return 2
     httpd = make_server(args.flavor, args.delay, args.log, port=args.port, cached_ratio=args.cached_ratio, chunk=args.chunk,
                         paths_log=args.paths_log, v0_chat_status=args.v0_chat_status,
                         drop_stream_end=args.drop_stream_end, no_usage=args.no_usage, vary_on=args.vary_on,
-                        stall_ms=args.stall_ms, stall_on=args.stall_on, loop_reasoning=args.loop_reasoning)
+                        stall_ms=args.stall_ms, stall_on=args.stall_on, loop_reasoning=args.loop_reasoning,
+                        breaks=args.breaks)
     print("listening on http://127.0.0.1:%d/v1" % httpd.server_address[1], flush=True)
     try:
         httpd.serve_forever()
