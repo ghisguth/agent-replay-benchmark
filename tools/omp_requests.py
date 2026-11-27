@@ -44,26 +44,15 @@ import sys
 from datetime import datetime
 from typing import Any, Optional
 
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
 import omp_session  # noqa: E402
 
+from bench.prompt_format import JS_WS, js_is_blank, js_trim, prompt_format  # noqa: E402 sys.path is set above
+
 SNAPSHOT_FORMAT = "omp-request-snapshot/1"
-
-# --------------------------------------------------------------------------------------------- JS helpers
-
-# ECMAScript WhiteSpace + LineTerminator (String.prototype.trim, \s).
-_JS_WS = ("\u0009\u000a\u000b\u000c\u000d           "
-          "       　﻿")
-_JS_NON_WS = re.compile("[^" + re.escape(_JS_WS) + "]")
-
-
-def js_trim(s: str) -> str:
-    return s.strip(_JS_WS)
-
-
-def js_is_blank(s: str) -> bool:
-    return js_trim(s) == ""
-
 
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
@@ -206,135 +195,6 @@ def split_blocks_for_digest(text: str, digest: str, max_blocks: int = 3) -> Opti
                 if system_prompt_digest(blocks) == digest:
                     return blocks
     return None
-
-
-# --------------------------------------------------------------------------------------------- omp prompt format
-
-_TABLE_ROW = re.compile(r"^\|.*\|$", re.S)
-_TABLE_SEP = re.compile(r"^\|[-:" + re.escape(_JS_WS) + r"|]+\|$")
-_OPENING_XML = re.compile(r"^<([a-z_-]+)(?:[" + re.escape(_JS_WS) + r"]+[^>]*)?>$", re.S)
-
-
-def _closing_tag_name(s: str) -> Optional[str]:
-    n = len(s)
-    if n < 4 or s[-1] != ">":
-        return None
-    for c in s[2:n - 1]:
-        if not ("a" <= c <= "z" or c in "-_"):
-            return None
-    return s[2:n - 1]
-
-
-def _opening_tag_name(s: str) -> Optional[str]:
-    n = len(s)
-    if n < 3 or s[-1] != ">":
-        return None
-    j = 1
-    while j < n - 1 and ("a" <= s[j] <= "z" or s[j] in "-_"):
-        j += 1
-    if j == 1:
-        return None
-    if j == n - 1:
-        return s[1:j]
-    c = s[j]
-    if c not in " \t":
-        if ord(c) < 128:
-            return None
-        m = _OPENING_XML.match(s)
-        return m.group(1) if m else None
-    return s[1:j] if s.find(">", j + 1) == n - 1 else None
-
-
-def _compact_table_row(line: str) -> str:
-    return "|".join(js_trim(c) for c in line.split("|"))
-
-
-def _compact_table_sep(line: str) -> str:
-    out = []
-    for c in line.split("|"):
-        t = js_trim(c)
-        if not t:
-            continue
-        left, right = t.startswith(":"), t.endswith(":")
-        out.append(":---:" if left and right else ":---" if left else "---:" if right else "---")
-    return "|" + "|".join(out) + "|"
-
-
-def _js_ord0(s: str) -> float:
-    """charCodeAt(0) on a UTF-16 string: NaN for empty, surrogate for astral."""
-    if not s:
-        return float("nan")
-    o = ord(s[0])
-    return 0xD800 if o > 0xFFFF else o
-
-
-def prompt_format(content: str) -> str:
-    """pi-utils `prompt.format(content, {renderPhase: "post-render"})` (18.13 TS == 18.17 bundle)."""
-    lines = content.split("\n")
-    result: list = []
-    in_code = False
-    tags: list = []
-    i = 0
-    while i < len(lines):
-        raw = lines[i]
-        last = _js_ord0(raw[-1:]) if raw else float("nan")
-        line = raw.rstrip(_JS_WS) if (last <= 32 or last >= 128) else raw
-        s = 0
-        while s < len(line) and line[s] in " \t":
-            s += 1
-        first = _js_ord0(line[s:])
-        if first >= 128:
-            s = len(line) - len(line.lstrip(_JS_WS))
-            first = _js_ord0(line[s:])
-        if first in (96, 126) and (line.startswith("```", s) or line.startswith("~~~", s)):
-            in_code = not in_code
-            result.append(line)
-            i += 1
-            continue
-        if in_code:
-            result.append(line)
-            i += 1
-            continue
-        closing = False
-        if first == 60:
-            ts = line if s == 0 else line[s:]
-            if ts[1:2] == "/":
-                name = _closing_tag_name(ts)
-                if name is not None:
-                    closing = True
-                    if tags and tags[-1] == name:
-                        tags.pop()
-            elif s == 0 and not ts.endswith("/>"):
-                name = _opening_tag_name(ts)
-                if name is not None:
-                    tags.append(name)
-        elif first == 124:
-            ts = line if s == 0 else line[s:]
-            if _TABLE_SEP.match(ts):
-                line = line[:s] + _compact_table_sep(ts)
-            elif _TABLE_ROW.match(ts):
-                line = line[:s] + _compact_table_row(ts)
-        if s >= len(line):
-            nxt = lines[i + 1] if i + 1 < len(lines) else None
-            if nxt is None or len(nxt) == 0 or not _JS_NON_WS.search(nxt):
-                while result and len(result[-1]) == 0:
-                    result.pop()
-                j = i + 1
-                while j < len(lines) and (len(lines[j]) == 0 or not _JS_NON_WS.search(lines[j])):
-                    j += 1
-                i = j
-                continue
-            if not result or len(result[-1]) == 0:
-                i += 1
-                continue
-        if closing:
-            while result and len(result[-1]) == 0:
-                result.pop()
-        result.append(line)
-        i += 1
-    while result and len(result[-1]) == 0:
-        result.pop()
-    return "\n".join(result)
 
 
 # Templates as embedded in the omp 18.17.0 binary (identical to the 18.13 checkout).
@@ -957,7 +817,7 @@ def _render_running_wait(details: dict) -> Optional[str]:
     for j in jobs:
         intent = f"{j['intent']} — " if j.get("intent") else ""
         lines.append(f"- `{j['id']}` [{j['type']}] — {intent}{j.get('label', '')}")
-    return "\n".join(lines).rstrip(_JS_WS)
+    return "\n".join(lines).rstrip(JS_WS)
 
 
 WAIT_LADDER_MS = (5_000, 10_000, 30_000, 60_000, 300_000)

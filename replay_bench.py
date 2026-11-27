@@ -61,6 +61,9 @@ def dry_run(replay, suite="coding", mdcat=False):
         turns=replay["turns"])
     if not selected:
         raise UserError("the selection is empty (check --max-context, --turns and --no-subagents)")
+    if replay.get("own_compaction"):  # the checks a live run makes before it sends anything
+        replay_cases.OwnCompaction(fixture, [replay_cases.make_case(fixture, p, e) for p, e in selected],
+                                   name=replay_cases.fixture_stem(replay["fixture"]))
     output().dry_run(selected, "%s selection: %s" % (suite, replay_cases.summary_line(selected)), mdcat)
     return 0
 
@@ -175,6 +178,10 @@ Examples:
     replay_bench.py --state new.jsonl --compare-state base.jsonl
     replay_bench.py --endpoint http://localhost:8080/v1 --compare-state base.jsonl
 
+  What the model does once it works from its own compaction summary, not the recorded one:
+    replay_bench.py --endpoint http://localhost:8080/v1 --preset compaction --own-compaction
+    replay_bench.py --state run_owncomp.jsonl --compare-state run.jsonl
+
   Judge quants against one reference run (temperature 0 for both):
     replay_bench.py --endpoint http://localhost:8080/v1 --temperature 0 \\
         --reference ref_q8.jsonl --match targets
@@ -280,6 +287,12 @@ def build_parser():
     g.add_argument("--turns", type=parse_turns_range, default=None, metavar="A-B",
                    help="Only requests A through B of the selection (inclusive, 1-based)\n"
                         "default: all requests of the selection\n" + case_suites_not_with)
+    g.add_argument("--own-compaction", action="store_true", dest="own_compaction",
+                   help="Continue after the compaction on the summary the model wrote, not the recorded one:\n"
+                        "the one non-teacher-forced mode; needs a selection that holds a compaction request and\n"
+                        "requests after it (--preset compaction, main or full, or --turns covering both)\n"
+                        "a compaction that FAILs SKIPs the requests whose prompt would carry its summary\n"
+                        + case_suites_not_with + "\n(see README, Testing a model's own compaction)")
     g.add_argument("--test", action="append", metavar="ID",
                    help="Run a specific %s case by id (repeatable)\nnot with: replay suites" % CASE_SUITES_TEXT)
     g.add_argument("--warmup-first-test", action="store_true",
@@ -407,7 +420,8 @@ _LEADERBOARD_INCOMPATIBLE = (
     ("endpoint", "--endpoint"), ("api_key", "--api-key"), ("model", "--model"), ("first_model", "--first-model"),
     ("ca_file", "--ca-file"), ("insecure", "--insecure"), ("device", "--device"),
     ("server_version", "--server-version"), ("run_note", "--run-note"), ("preset", "--preset"),
-    ("suite", "--suite"), ("no_subagents", "--no-subagents"), ("turns", "--turns"), ("test", "--test"),
+    ("suite", "--suite"), ("no_subagents", "--no-subagents"), ("turns", "--turns"),
+    ("own_compaction", "--own-compaction"), ("test", "--test"),
     ("warmup_first_test", "--warmup-first-test"), ("temperature", "--temperature"),
     ("no_temperature", "--no-temperature"), ("reasoning_effort", "--reasoning-effort"), ("thinking", "--thinking"),
     ("seed", "--seed"), ("repeat", "--repeat"), ("load_state", "--state"), ("state_file", "--state-file"),
@@ -488,7 +502,7 @@ def _main(argv=None):
     if args.load_state:
         if (args.preset is not None or args.turns is not None
                 or args.max_context is not UNSET or args.no_subagents
-                or args.suite is not None):
+                or args.own_compaction or args.suite is not None):
             parser.error("selection options don't apply to --state; the saved run is shown as recorded")
         args.load_state = resolve_state(args.load_state[0], states_dir=STATES_DIR)
     if args.compare_state:
@@ -535,7 +549,7 @@ def _main(argv=None):
     # A flag a case suite does not take (presets.suite_accepts_flag says which ones it does: --max-context for depth).
     selection_given = [flag for flag, given in (
         ("--max-context", args.max_context is not UNSET), ("--no-subagents", args.no_subagents),
-        ("--turns", args.turns is not None),
+        ("--turns", args.turns is not None), ("--own-compaction", args.own_compaction),
         ("--fixture", args.fixture is not None and not args.load_state),  # with --state it names the run's fixture
         ("--dry-run", args.dry_run)) if given and not suite_accepts_flag(suite_key, flag)]
     if selection_given:
@@ -566,7 +580,7 @@ def _main(argv=None):
         fixture_path = args.fixture or replay_cases.default_fixture(suite)
         replay = {"fixture": fixture_path,
                   "max_context": args.max_context, "no_subagents": args.no_subagents,
-                  "turns": args.turns}
+                  "turns": args.turns, "own_compaction": args.own_compaction}
         if args.dry_run:
             report.configure(args.report_format)
             if preset:

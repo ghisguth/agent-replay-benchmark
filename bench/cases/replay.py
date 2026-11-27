@@ -13,7 +13,8 @@ import re
 import sys
 import zlib
 
-from .. import paths
+from .. import paths, transport
+from ..prompt_format import prompt_format
 from ..utils import UserError, file_sha256
 
 DEFAULT_FIXTURES = {"coding": "conv-3.json.gz", "judge": "judge.json.gz"}  # file names in paths.FIXTURES_DIR
@@ -346,17 +347,365 @@ def make_case(fixture, pos, entry):
     }
 
 
+# -- own compaction (--own-compaction) ---------------------------------------------------------------------
+
+# An omp summary frame: an open tag, a newline, the summary, a newline, the tag closed again. tools/omp_requests.py
+# renders COMPACTION_SUMMARY_TEMPLATE, HANDOFF_SUMMARY_TEMPLATE and BRANCH_SUMMARY_TEMPLATE exactly this way (a
+# `compactionSummary` whose method is "handoff" gets the handoff frame), so these two names are all --own-compaction
+# needs to recognise the span it replaces: the instruction text omp puts around the summary stays word for word.
+# tests/test_own_compaction.py checks the tags against the tool's templates.
+SUMMARY_FRAME_TAGS = ("<summary>", "<handoff>")
+
+# The SKIP reason of the requests whose prompt carries the summary of a compaction that failed.
+OWN_HALT_SKIP = "own compaction failed"
+OWN_HALT_SKIP_SKIP = "own compaction skipped"
+OWN_HALT_REASONS = (OWN_HALT_SKIP, OWN_HALT_SKIP_SKIP)
+
+
+def _text_parts(msg):
+    """[(part index, text)] of the text a message carries: one part for a string content, one per text part."""
+    content = msg.get("content")
+    if isinstance(content, str):
+        return [(None, content)]
+    out = []
+    if isinstance(content, list):
+        for i, part in enumerate(content):
+            if isinstance(part, dict) and isinstance(part.get("text"), str):
+                out.append((i, part["text"]))
+    return out
+
+
+def find_summary_spans(pool, summary):
+    """[(pool index, part index or None, start, end)] of the messages of a fixture pool that hold `summary` between
+    the open and the closing tag of one of omp's summary frames: exactly the span --own-compaction replaces, with the
+    frame around it left alone. An empty list says the text is not there verbatim, which is never guessed at."""
+    out = []
+    for i, msg in enumerate(pool):
+        for part, text in _text_parts(msg):
+            pos = text.find(summary)
+            while pos >= 0:
+                head, tail = text[:pos], text[pos + len(summary):]
+                for tag in SUMMARY_FRAME_TAGS:
+                    if head.endswith(tag + "\n") and tail.startswith("\n</%s>" % tag[1:-1]):
+                        out.append((i, part, pos, pos + len(summary)))
+                        break
+                pos = text.find(summary, pos + 1)
+    return out
+
+
+def _near_summary(pool, summary, probe=40):
+    """Pool indices whose text holds one end of `summary` but not the whole: what a fixture redacted or a prompt
+    format pass changed, to name in the error of a summary that is not found."""
+    hits = {}
+    for needle in (summary[:probe], summary[-probe:]):
+        if not needle:
+            continue
+        for i, msg in enumerate(pool):
+            for _part, text in _text_parts(msg):
+                if needle in text and i not in hits:
+                    hits[i] = needle
+                    break
+    return hits
+
+
+def recorded_summary(entry):
+    """The summary text a compaction entry records: the content of its recorded answer (what the frame holds)."""
+    return ((entry.get("recorded_answer") or {}).get("content") or "").strip()
+
+
+def answer_summary(metrics):
+    """The summary text of a finished compaction request: the answer's own content (never the reasoning, never tool
+    calls), the same text the state file stores under `content`."""
+    return (metrics.get("content") or "").strip() or (metrics.get("text") or "").strip()
+
+
+def _with_summary(msg, part, start, end, summary):
+    """A copy of `msg` with [start:end] of one of its text parts replaced by `summary`, the whole part then put
+    through `prompt_format`: omp renders the frame and formats *that*, so the summary is formatted together with the
+    tags and the instruction text around it and never on its own. The pass leaves the text it is given alone when it
+    is already formatted, which is what the fixture holds, so putting the recorded summary back in place builds a
+    payload byte-identical to the normal one. The message's other parts, its other keys and their order are as the
+    fixture has them, and nothing in the pool is ever modified."""
+    out = dict(msg)
+    if part is None:
+        out["content"] = prompt_format(msg["content"][:start] + summary + msg["content"][end:])
+        return out
+    content = list(msg["content"])
+    new_part = dict(content[part])
+    text = content[part]["text"]
+    new_part["text"] = prompt_format(text[:start] + summary + text[end:])
+    content[part] = new_part
+    out["content"] = content
+    return out
+
+
+class OwnCompaction:
+    """The summary overlay of one `--own-compaction` run of one model on one pass.
+
+    A replay run normally sends every request with the recorded history, so the requests after a compaction run on
+    the recorded summary however the model under test wrote. With --own-compaction the compaction's own answer goes
+    in its place: `spans` locates the recorded summary in the fixture's message pool (once per compaction, at
+    construction), `messages` maps a pool index to the message with the model's summary between the frame tags, as
+    soon as that compaction is answered, and `build_payload` takes those messages instead of the pool ones. Nothing
+    is ever written into the fixture: `messages` is the only place the replacement exists, and a request whose prompt
+    carries none of these indices is built exactly as before. The answer is put through `prompt_format` with the
+    frame around it first (`_with_summary`), because that is the pass omp sends the rendered frame through.
+
+    The overlay is per (model, pass): `new_run` hands out a copy for each, and nothing of one run's state is on the
+    run context. A second model must continue on the summary it wrote itself, and so must a second pass of one
+    model; an overlay shared between them is a wrong summary carried into a request.
+
+    A compaction whose verdict is FAIL means the session could not have gone on: the requests that would have run on
+    that summary are `SKIPped` (see `skip_reason`) instead of being sent on the recorded one.
+
+    Carried on the cases of the run it belongs to, and rebuilt from the compaction results of a state file for
+    `--resume` and `--state`."""
+
+    def __init__(self, fixture, cases, stored=None, name=None, partial=False):
+        """`cases`: the replay cases of the run, in chronological order; `stored`: the results a state file holds
+        already (--resume, --state), from which the overlay is built before anything is sent; `name`: the fixture, as
+        worth showing; `partial`: `cases` is what a state file holds, not the selection it was run on, so a
+        compaction with no later case here is a run that stopped, not a selection that cannot use the mode. A
+        UserError when the selection cannot use the mode, or a recorded summary is not in the fixture verbatim."""
+        self.pool = fixture["messages"]
+        self.fixture = fixture
+        self.partial = partial
+        self.name = name or ""
+        self.comps = []       # one per compaction of the selection, in order
+        self.spans = {}       # pool index -> (part index or None, start, end, comp case id): where a summary sits
+        self.owned_by = {}    # pool index -> that compaction's record: which compaction a slot belongs to
+        self.messages = {}    # pool index -> the message as it is sent: the model's summary between the frame tags
+        self.context_view = {}  # a fresh mapping of `messages` on every install: what the context checks are made
+        # on, and a new object each time so a cached context index notices the summary changed under it
+        self.deltas = {}      # pool index -> characters the replacement adds to (or takes from) the message
+        self.halted = set()   # pool indices whose compaction did not produce a summary
+        self.cases = list(cases)
+        self.pos = {tc["id"]: pos for pos, tc in enumerate(cases)}   # a case's place in the run's order
+        for pos, tc in enumerate(cases):
+            if tc.get("kind") != "compaction":
+                continue
+            entry = tc["entry"]
+            label = "%s/c%s" % (entry.get("stream"), entry.get("epoch") or 0)
+            summary = recorded_summary(entry)
+            if not summary:
+                raise UserError("--own-compaction: compaction %s%s records no summary, so the model's own answer has "
+                                "nothing to replace" % (label, " of fixture %s" % self.name if self.name else ""))
+            spans = find_summary_spans(self.pool, summary)
+            if not spans:
+                raise UserError(self._not_found_message(summary, label))
+            comp = {"id": tc["id"], "label": label, "pos": pos, "spans": spans, "done": False, "halt": None,
+                    "halt_cause": None, "recorded_chars": len(summary)}
+            for i, part, start, end in spans:
+                self.spans[i] = (part, start, end, tc["id"])
+                self.owned_by[i] = comp
+            self.comps.append(comp)
+        if not self.comps:
+            raise UserError("--own-compaction continues on the summary a compaction request writes, and this "
+                            "selection holds none (check --turns, or run a preset that reaches the compaction: "
+                            "--preset compaction, main or full)")
+        for comp in self.comps:
+            if not partial and not self.dependents(comp, cases):
+                raise UserError("--own-compaction sends the requests after a compaction on the model's own summary, "
+                                "and nothing follows compaction %s of this selection: extend --turns past it, or run "
+                                "the whole selection" % comp["label"])
+        self.stored = stored or {}
+        if self.stored:  # a resumed or re-shown run: the overlay is what the file's compaction answers say
+            self.rebuild(self.stored)
+
+    def _not_found_message(self, summary, label):
+        """What was searched, when a recorded summary is not in the pool verbatim: the first 60 characters of both
+        sides, the frames accepted, and the pool indices examined. A near miss is reported, never replaced."""
+        where = "every message of the fixture pool (%d, indices 0-%d)" % (len(self.pool), len(self.pool) - 1)
+        near = _near_summary(self.pool, summary)
+        if near:
+            i = min(near)
+            candidate = next(t for _p, t in _text_parts(self.pool[i]) if near[i] in t)
+            hint = (" Closest: pool index %d holds %s of it; its text there begins %r, the recorded summary begins "
+                    "%r. Redaction or a prompt-format pass may have touched one side, and a summary is never "
+                    "replaced on a near miss."
+                    % (i, "the start" if near[i] == summary[:40] else "the end",
+                       candidate[:60] + ("\u2026" if len(candidate) > 60 else ""),
+                       summary[:60] + ("\u2026" if len(summary) > 60 else "")))
+        else:
+            hint = " No message of the pool holds either end of it."
+        return UserError("--own-compaction: the recorded summary of compaction %s is not in the fixture's message "
+                         "pool, so the model's summary has nowhere to go in. Searched %s for the summary verbatim "
+                         "inside an omp summary frame (<summary>, <handoff>): first 60 chars of what was searched "
+                         "%r.%s" % (label, where, summary[:60] + ("\u2026" if len(summary) > 60 else ""), hint))
+
+    def dependents(self, comp, cases=None):
+        """The cases after `comp` whose prompt carries its summary: the requests this mode changes."""
+        cases = self.cases if cases is None else cases
+        idx = {i for i, _part, _start, _end in comp["spans"]}
+        return [tc for pos, tc in enumerate(cases)
+                if pos > comp["pos"] and any(i in idx for i in tc["entry"]["messages"])]
+
+    def halted_by(self, stored, resend):
+        """The ids of the stored cases that a compaction in `resend` halted: SKIP rows with one of the own-halt
+        reasons (exact match, they carry no note) among its dependents. A run that sends the compaction again
+        decides again, so these are sent again with it, and so are the rows a compaction among them halted."""
+        out, todo = set(), set(resend)
+        while todo:
+            more = {tc["id"] for comp in self.comps if comp["id"] in todo for tc in self.dependents(comp)
+                    if stored.get(tc["id"], {}).get("eval_result") == "SKIP"
+                    and stored[tc["id"]].get("fail_reason") in OWN_HALT_REASONS} - out
+            out |= more
+            todo = more
+        return out
+
+    def slots(self, case):
+        """Pool indices of `case`'s prompt that carry the summary of a compaction *before* `case`: the slots this
+        case is built on, and the ones it is marked with. A pool index can be carried by an entry that runs before
+        the compaction that owns it (a fixture whose history does not follow the compaction, which only a hand-made
+        selection does), and such an entry has never seen that summary: `dependents` counts by the same test.
+        Cases that are not one of the run's carry no slot."""
+        pos = self.pos.get(case.get("id"))
+        if pos is None:
+            return ()
+        out = []
+        for i in case["entry"].get("messages") or ():
+            comp = self.owned_by.get(i)
+            if comp is not None and comp["pos"] < pos and i not in out:
+                out.append(i)
+        return tuple(out)
+
+    def new_run(self, stored=None):
+        """An overlay of the same selection for one (model, pass) of a run: the summary an overlay carries is that
+        run's answer to a compaction prompt, so neither a second model nor a second pass may continue on another
+        one's. The located spans are the fixture's, so searching them again costs nothing."""
+        return OwnCompaction(self.fixture, self.cases, stored=stored, name=self.name, partial=self.partial)
+
+    def _install(self, comp, summary):
+        """Put `summary` in every slot of `comp` and measure what it costs the prompt, on the text that goes out
+        (see `_with_summary`): the delta is what the skip check and the prefill figure work from."""
+        for i, part, start, end in comp["spans"]:
+            orig = self.pool[i]
+            replaced = _with_summary(orig, part, start, end, summary)
+            self.messages[i] = replaced
+            before = sum(len(t) for _p, t in _text_parts(orig))
+            after = sum(len(t) for _p, t in _text_parts(replaced))
+            self.deltas[i] = after - before
+        self.context_view = dict(self.messages)   # a new object: the cached context index is built on it anew
+        comp["done"] = True
+        comp["summary_chars"] = len(summary)
+
+    def after_case(self, case, metrics):
+        """Take a finished case into the plan: a compaction's answer becomes the summary of every later request that
+        carries its slot; a failed compaction halts those requests instead. Returns the compaction's record, or None
+        for any other case."""
+        comp = next((c for c in self.comps if c["id"] == case["id"]), None)
+        if comp is None or comp["done"] or comp["halt"]:
+            return comp
+        verdict = metrics.get("eval_result")
+        if verdict == "SKIP":
+            # the skip reason of the compaction itself is what names why the mode could not run: its prompt did not
+            # fit the server's context, so it never wrote a summary the requests after it could be built on
+            self.halt(comp, OWN_HALT_SKIP_SKIP, cause=metrics.get("fail_reason"))
+            return comp
+        if verdict == "FAIL" or metrics.get("error"):
+            # a compaction the recording says was broken: whatever it wrote, the session could not have gone on with it
+            self.halt(comp, OWN_HALT_SKIP)
+            return comp
+        summary = answer_summary(metrics)
+        if not summary:
+            self.halt(comp, OWN_HALT_SKIP)
+            return comp
+        self._install(comp, summary)
+        return comp
+
+    def halt_note(self, comp):
+        """The line the run prints when a compaction leaves the requests after it without a summary of its own: what
+        happened to it in words the report reader can act on. A compaction skipped before it was sent names the size
+        of its prompt and the server's context, because that is the reason the whole mode did not run."""
+        n = len(self.dependents(comp, self.cases))
+        what = ("was skipped before it was sent (%s)" % comp["halt_cause"] if comp["halt_cause"]
+                else comp["halt"] or "gave no summary")
+        return "--own-compaction: compaction %s %s, so the %d request%s whose prompt carried its summary would also " \
+               "have been skipped by the mode (%s): the session could not have gone on as recorded." % (
+                   comp["label"], what, n, "" if n == 1 else "s",
+                   comp["halt"] or OWN_HALT_SKIP)
+
+    def halt(self, comp, reason, cause=None):
+        """A compaction with no usable summary: the requests depending on it cannot run on the recorded one.
+        `cause` is the compaction's own SKIP reason, which names its prompt and the server's context; the dependents
+        keep `reason` as theirs, because what they lost is the summary, not the size check that stopped the run."""
+        comp["halt"] = reason
+        comp["halt_cause"] = cause
+        self.halted.update(i for i, _p, _s, _e in comp["spans"])
+
+    def skip_reason(self, case):
+        """A SKIP reason when the entry's prompt carries the summary of a compaction that failed, else None. The
+        compaction's own halt text, so a compaction that was skipped reads as skipped and never as one that ran and
+        failed."""
+        if not self.halted:
+            return None
+        for i in self.slots(case):
+            if i in self.halted:
+                return self.owned_by[i]["halt"] or OWN_HALT_SKIP
+        return None
+
+    def affects(self, case):
+        """Whether `case`'s prompt carries the summary of a compaction before it, so its result is an own-summary
+        result (the recorded one was replaced, or would have been)."""
+        return bool(self.slots(case))
+
+    def prompt_delta(self, case):
+        """Tokens the overlay adds to or takes from a prompt: the characters of every applied replacement the entry
+        carries, divided by the usual characters per token. The skip check and the prefill estimate use it, so a
+        model that writes a long summary sees the honest edge of the context; the server's prompt count in the
+        result stays the truth."""
+        chars = sum(self.deltas.get(i, 0) for i in self.slots(case))
+        return int(chars / transport.CHARS_PER_TOKEN) if chars else 0
+
+    def rebuild(self, stored=None):
+        """Rebuild the overlay from the compaction results a state file already holds (--resume, --state regrade),
+        so a continued or shown run sends and shows the bodies it would have sent had it not stopped."""
+        stored = stored if stored is not None else self.stored
+        for comp in self.comps:
+            if comp["done"] or comp["halt"]:
+                continue
+            metrics = stored.get(comp["id"])
+            if not metrics:
+                continue
+            if metrics.get("error"):
+                continue  # --resume re-sends error rows; let this run's after_case decide
+            if metrics.get("eval_result") in ("FAIL", "SKIP"):
+                self.halt(comp, OWN_HALT_SKIP_SKIP if metrics.get("eval_result") == "SKIP" else OWN_HALT_SKIP)
+            else:
+                summary = answer_summary(metrics)
+                if summary:
+                    self._install(comp, summary)
+
+
+def with_own_overlay(cases, own):
+    """The cases of one `--own-compaction` run: shallow copies of `cases` pointing at `own`, the overlay that run
+    continues on. Copies, not the shared selection: an overlay is written into as the run answers its compaction,
+    so the next model or the next pass must never see it. A run builds its own (`OwnCompaction.new_run`) and hands
+    it to this; the returned list is the only place the overlay is reachable from."""
+    if own is None:
+        return list(cases)
+    return [dict(tc, own_compaction=own) for tc in cases]
+
+
 def build_payload(case, model_name, reasoning_effort=None, temperature=None, thinking=None, seed=None):
     """The request body of a replay case: the recorded params and messages, model swapped for the target's.
 
     Nothing is added to what omp sent (no max_tokens); reasoning_effort, temperature and seed only when given.
     thinking (True/False) sets enable_thinking in a copy of the recorded chat_template_kwargs.
-    """
+
+    A case of a --own-compaction run whose messages carry the summary of a compaction before it is built from that
+    run's overlay: the pool entry the summary sits in is replaced by the copy holding the model's own summary, and
+    every other message is the recorded one."""
     entry = case["entry"]
     pool = case["fixture"]["messages"]
     payload = dict(entry["params"])
     payload["model"] = model_name
-    payload["messages"] = [pool[i] for i in entry["messages"]]
+    own = case.get("own_compaction")
+    if own is None or not own.messages:
+        payload["messages"] = [pool[i] for i in entry["messages"]]
+    else:
+        live = set(own.slots(case))
+        payload["messages"] = [own.messages.get(i, pool[i]) if i in live else pool[i] for i in entry["messages"]]
     if entry.get("tools") is not None:
         payload["tools"] = entry["tools"]
     if reasoning_effort is not None:
@@ -370,11 +719,23 @@ def build_payload(case, model_name, reasoning_effort=None, temperature=None, thi
     return payload
 
 
+def own_prompt_delta(case):
+    """Tokens the `--own-compaction` overlay of a run adds to (or takes from) this case's prompt: 0 for a case with
+    no overlay, or one whose prompt carries no replacement."""
+    own = case.get("own_compaction")
+    return own.prompt_delta(case) if own is not None else 0
+
+
 def need_tokens(case):
     """The prompt token count of a case, known before it is sent: the fixture's count for a replay case, the
-    generation estimate (`prompt_tokens_est`, see cases/depth.py) for a generated one, 0 when nothing is known."""
+    generation estimate (`prompt_tokens_est`, see cases/depth.py) for a generated one, 0 when nothing is known.
+
+    A case of a --own-compaction run carries the count its prompt really has: the recorded one plus the length
+    difference of every summary the overlay replaced in it (characters at CHARS_PER_TOKEN), so a long summary pushes
+    a turn over the edge of the context and a short one does not keep it in by mistake. The count the server reports
+    in the result is the truth; this is the estimate the SKIP check and the live prefill figure work from."""
     if case.get("fixture") is not None:
-        return case["entry"].get("prompt_tokens") or case["recorded_prompt_tokens"]
+        return (case["entry"].get("prompt_tokens") or case["recorded_prompt_tokens"]) + own_prompt_delta(case)
     return case.get("prompt_tokens_est") or 0
 
 
@@ -383,17 +744,20 @@ def skip_reason(case, target, limit=None):
 
     A generated case (no fixture) carries an estimate instead of a count, which the message marks `~`, and takes
     `limit` (--max-context, in tokens): a generated size above the limit is skipped the way a turn that does not fit
-    the server's context is."""
+    the server's context is. A fixture case of a --own-compaction run also has an estimated count once the overlay
+    has replaced a summary in its prompt, and says so; it is never measured against `limit`, which is the limit of a
+    generated case's size."""
     n_ctx = target.get("n_ctx")
     need = need_tokens(case)
     if case.get("fixture") is None:
         if not need:
             return None  # smoke, sanity, toolcall: no size known beforehand, so never skipped
-        mark = "~"
+        mark = est = "~"
     else:
         mark = ""
+        est = "~" if own_prompt_delta(case) else ""
     if n_ctx is not None and need + SKIP_RESERVE > n_ctx:
-        return "prompt %s%d + %d reserve > ctx %d" % (mark, need, SKIP_RESERVE, n_ctx)
+        return "prompt %s%d + %d reserve > ctx %d" % (est, need, SKIP_RESERVE, n_ctx)
     if mark and limit is not None and need + SKIP_RESERVE > limit:
         return "prompt ~%d + %d reserve > --max-context %d" % (need, SKIP_RESERVE, limit)
     return None

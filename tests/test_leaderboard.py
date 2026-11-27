@@ -263,6 +263,20 @@ class LeaderboardGroupingAndSorting(unittest.TestCase):
         self.assertEqual(order_for("model"), [("org/alpha", None), ("org/zeta", "DFlash2"), ("org/zeta", "MTP")])
 
 
+class HeaderWithoutSelectionMappingGrouping(unittest.TestCase):
+    def test_group_key_reads_headers_that_store_no_selection_mapping(self):
+        """A header may hold a preset name, a list or nothing at all where the selection mapping belongs (an old
+        writer or a hand-edited file); grouping such a run must not crash on that, and must treat it as the plain
+        run it is -- the same key as a header whose selection mapping carries no --own-compaction flag."""
+        plain = {"suite": "coding", "fixture": {"sha256": "a" * 64},
+                 "selection": {"max_context": None, "no_subagents": False, "turns": None}}
+        expected = leaderboard.group_key(plain)
+        self.assertFalse(state.own_compaction_flag(plain))
+        for sel in ("full", ["full"], None):
+            header = dict(plain, selection=sel)
+            self.assertEqual(leaderboard.group_key(header), expected, sel)
+
+
 class LeaderboardCommonAndTies(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

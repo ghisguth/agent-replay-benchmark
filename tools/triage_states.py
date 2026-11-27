@@ -98,6 +98,10 @@ def head_line(header, end, n_blocks, state_path=None):
     fixture = fixture_of_run(header, state_path=state_path)
     if fixture:
         suite += " " + fixture
+    # the condition the run was in: an `_owncomp` file and its teacher-forced twin must not print alike, because
+    # the requests after their compaction were answered from different histories
+    if state.own_compaction_flag(header):
+        suite += " own compaction"
     temp = req.get("temperature")
     status = run_status(end)
     parts = [header.get("backend") or "?", dev or "?", state.with_note(header.get("model") or "?", header.get("note")), suite,

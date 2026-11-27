@@ -12,8 +12,11 @@ Per file: host names (the header's endpoint, backend and argv URLs other than lo
 (host -> placeholder) is read from sources/hosts.json (gitignored: host names are personal data and are never
 committed); without it a placeholder is host-<first 8 hex of sha1(host)>. With a table, a new host gets host-<n>, the
 next free number, and is added to it. The scrubbed text is scanned with tools/pii_patterns.py; only ALLOWED hits pass,
-anything else is printed and the file is not added (exit 1). Then the file is copied to fixtures/refs/ (refused when it
-is already there, unless --force) and the checks sidecar of its fixture is rebuilt (tools/build_checks.py): the fixture
+anything else is printed and the file is not added (exit 1). A run whose header records --own-compaction is not added
+either, --force or not: after its compaction it continues on a summary that run wrote, so the requests past it are not
+comparable with the fixture's recorded steps and such a run is never a reference. Then the file is copied to
+fixtures/refs/ (refused when it is already there, unless --force) and the checks sidecar of its fixture is rebuilt
+(tools/build_checks.py): the fixture
 the added runs record in their header, found by that name, so a second fixture gets its own sidecar. --dry-run stops
 after the scan and prints what would be replaced.
 
@@ -217,6 +220,18 @@ def link_source(src, dest, states_dir):
     return kept
 
 
+def own_compaction_run(text):
+    """True when a state file's header records an `--own-compaction` run (`bench.state.own_compaction_flag` on the
+    first JSONL line alone): the requests after its compaction ran on a summary that run wrote, so they are not
+    comparable with the fixture's recorded steps and the run is never a reference. Never raises: a file whose first
+    line is not a JSON object is not such a run."""
+    try:
+        header = json.loads(text.split("\n", 1)[0])
+    except ValueError:
+        return False
+    return state.own_compaction_flag(header if isinstance(header, dict) else None)
+
+
 def has_stored_reasoning(text):
     """True when any JSONL record in `text` marks `request.save_reasoning` or stores a `reasoning` field."""
     for ln in text.splitlines():
@@ -259,6 +274,13 @@ def main(argv=None):
     for path in args.states:
         with open(path, encoding="utf-8") as f:
             text = f.read()
+        if own_compaction_run(text):      # asked before anything else is done with the file: no scrub, no copy, no link
+            print("%s: BLOCKED own compaction: an --own-compaction run continues after its compaction on a summary "
+                  "that run wrote, which no other run has, so the requests past it are not comparable with the "
+                  "fixture's recorded steps and such a run is not a reference" % os.path.basename(path),
+                  file=sys.stderr)
+            print("not added: %s" % path, file=sys.stderr)
+            return 1
         text, found = scrub(text, aliases)
         if found:
             for host, ph in sorted(found.items()):

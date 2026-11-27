@@ -730,55 +730,73 @@ class _FixtureContextCache:
         self.fixture = fixture
         self.pool = fixture.get("messages") or []
         self.turns = fixture.get("turns") or []
-        self.msg_facts = {}
-        self.cursors = {}          # (stream, epoch) -> (ContextIndex, watermark)
-        self.last_entry_by_se = {} # (stream, epoch) -> last non-compaction entry
+        self.msg_facts = {}          # pool index -> (message parsed from, facts): see `_facts`
+        self.cursors = {}            # (stream, epoch) -> (ContextIndex, watermark)
+        self.last_entry_by_se = {}   # (stream, epoch) -> last non-compaction entry
+        self.view = None             # the overlay `cursors` were built on: a new one resets them
         self.vocab = vocabulary.Vocabulary.from_checks(fixture.get("checks") or {})
         for e in self.turns:
             if e.get("kind") != "compaction":
                 self.last_entry_by_se[(e.get("stream"), e.get("epoch") or 0)] = e
         self._recorded_stats = None
 
-    def _facts(self, mid):
-        f = self.msg_facts.get(mid)
-        if f is None:
-            f = _parse_message_facts(self.pool[mid])
-            self.msg_facts[mid] = f
+    def _facts(self, mid, overlay):
+        """Parsed facts of pool message `mid`, memoized on the very message they were parsed from: with an
+        --own-compaction overlay the summary the model wrote replaces the recorded one in that slot, and switching
+        overlays (another model's summary, another pass, or none at all) must never be answered with the facts of
+        the one that was parsed before."""
+        msg = self.pool[mid]
+        if overlay:
+            msg = overlay.get(mid, msg)   # what the model saw: its own summary, not the recorded one
+        cached = self.msg_facts.get(mid)
+        if cached is not None and cached[0] is msg:
+            return cached[1]
+        f = _parse_message_facts(msg)
+        self.msg_facts[mid] = (msg, f)
         return f
 
-    def _initial_index(self, stream, epoch):
+    def _initial_index(self, stream, epoch, overlay):
         if epoch > 0:
             # Find the latest earlier epoch present for this stream in the fixture.
             for prev_ep in range(epoch - 1, -1, -1):
                 prev_entry = self.last_entry_by_se.get((stream, prev_ep))
                 if prev_entry is not None:
-                    prev_idx = self.index_for(prev_entry)
+                    prev_idx = self.index_for(prev_entry, overlay)
                     return prev_idx.clone(has_prior_epoch=True)
             return ContextIndex(has_prior_epoch=False, vocab=self.vocab)
         return ContextIndex(has_prior_epoch=True, vocab=self.vocab)
 
-    def index_for(self, entry):
-        """Return the ContextIndex for `entry`, advancing incrementally or resetting if called out of order."""
+    def index_for(self, entry, overlay=None):
+        """Return the ContextIndex for `entry`, advancing incrementally or resetting if called out of order.
+
+        `overlay` ({pool index: message as it is sent}) is the --own-compaction overlay the request this entry
+        stands for was built on, and None the fixture's recorded history. An incremental index has already applied
+        the facts of the messages below it, so a different overlay is a different history: the cursors are dropped
+        and built again on the new one."""
+        if self.view is not overlay:
+            self.view = overlay
+            self.cursors.clear()
         stream = entry.get("stream")
         epoch = entry.get("epoch") or 0
         msg_ids = entry.get("messages") or []
         key = (stream, epoch)
         cur = self.cursors.get(key)
         if cur is None:
-            idx = self._initial_index(stream, epoch)
+            idx = self._initial_index(stream, epoch, overlay)
             wm = 0
         else:
             idx, wm = cur
             if len(msg_ids) < wm:
-                idx = self._initial_index(stream, epoch)
+                idx = self._initial_index(stream, epoch, overlay)
                 wm = 0
         for mid in msg_ids[wm:]:
-            idx.apply_facts(mid, self._facts(mid))
+            idx.apply_facts(mid, self._facts(mid, overlay))
         self.cursors[key] = (idx, len(msg_ids))
         return idx
 
     def recorded_stats(self):
-        """Aggregate context-check counts over all recorded non-compaction answers in the fixture (cached)."""
+        """Aggregate context-check counts over all recorded non-compaction answers in the fixture (cached). The
+        overlay is never in force here: the recorded answers are checked against what was recorded."""
         if self._recorded_stats is not None:
             return dict(self._recorded_stats)
         totals = {
@@ -792,12 +810,21 @@ class _FixtureContextCache:
             calls = (e.get("recorded_answer") or {}).get("tool_calls") or []
             if not calls:
                 continue
-            idx = self.index_for(e)
+            idx = self.index_for(e, None)
             cnts, _ = idx.check_tool_calls(calls)
             for k, v in cnts.items():
                 totals[k] += v
         self._recorded_stats = totals
         return dict(totals)
+
+
+def _overlay_of(case):
+    """The overlay a graded case was built on, or None for the fixture's recorded history. `affects` is the position
+    rule `dependents` and `slots` apply: an entry that carries the summary slot but runs *before* the compaction that
+    owns it was never sent that summary, so its checks are made on the recorded history, not on a summary the run
+    wrote later. Overlaid here would count a path the model's summary lost as known for a request that never had it."""
+    own = case.get("own_compaction")
+    return own.context_view if own is not None and own.affects(case) else None
 
 
 def _cache_for(fixture):
@@ -808,9 +835,10 @@ def _cache_for(fixture):
     return cache
 
 
-def index_for(fixture, entry):
-    """Return the cached/incremental ContextIndex for `entry` in `fixture`."""
-    return _cache_for(fixture).index_for(entry)
+def index_for(fixture, entry, overlay=None):
+    """Return the cached/incremental ContextIndex for `entry` in `fixture`, built on `overlay`'s messages where it
+    names any (see `_FixtureContextCache.index_for`)."""
+    return _cache_for(fixture).index_for(entry, overlay)
 
 
 def recorded_stats(fixture):
@@ -836,6 +864,6 @@ def check_case(case, parsed_calls):
     entry = case.get("entry")
     if not fixture or not entry or not parsed_calls or entry.get("kind") == "compaction":
         return {"checked": 0}, []
-    idx = index_for(fixture, entry)
+    idx = index_for(fixture, entry, _overlay_of(case))
     counts, findings = idx.check_calls(parsed_calls)
     return counts, [(code, text) for code, text in findings if code in CALIBRATED_CHECKS]

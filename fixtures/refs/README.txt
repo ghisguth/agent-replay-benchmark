@@ -3,6 +3,9 @@ Other shipped runs (to compare against, never graded against or used for grading
 Add a run with: make add-ref FILE=states/x.jsonl   (tools/add_ref.py: scrubs host names, scans for personal data,
 copies the file here, rebuilds fixtures/conv-3.checks.json; --dry-run first shows what would be replaced).
 The host alias table is sources/hosts.json (gitignored, never committed); without it hosts become host-<sha1 prefix>.
+An --own-compaction run is never a reference: after its compaction it continues on a summary that run wrote, so its
+steps past that point are not the fixture's steps. tools/add_ref.py refuses such a file before it copies anything, and
+tools/build_checks.py skips one if it finds it here.
 Rebuild the sidecar alone with: python3 tools/build_checks.py
 
 Answers that are FAIL, or WARN for anything but "off pattern", do not add to "accepted" (tools/build_checks.py broken()).

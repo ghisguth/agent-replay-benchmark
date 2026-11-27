@@ -188,6 +188,40 @@ A fixture is built only from streams that rebuild exactly (`docs/capture-traces.
 The shipped coding fixture (`conv-3`) rebuilds 470 of 470 requests exactly; the redacted re-count differs from the
 recorded count by a few tokens.
 
+### Continuing on the model's own summary (`--own-compaction`)
+The overlay lives where a request is built (`replay.build_payload`), not in the fixture and not rewritten into the
+cases: `replay.OwnCompaction` locates each compaction's recorded summary once and keeps the message copies that carry
+the model's answer. One overlay belongs to one (model, pass): `_run_target` builds it from the run's plan and
+`with_own_overlay` hangs it on shallow copies of the selection, because the summary it carries is that run's own
+answer — one process running two models or `--repeat 2` must never send one run's history into another's requests.
+A fixture is immutable ground truth (its sha256 is in every state file and the checks sidecar keys off it), so writing
+the replacement into `fixture["messages"]` would let one run's model change the next run's requests. The answer is
+spliced in raw and the whole replaced part runs through `bench/prompt_format.py`, the post-render format pass
+`tools/omp_requests.py` renders an omp summary frame with: an answer ending in spaces or blank lines reaches the
+model as omp would have sent it, and a recorded frame is already that text, which is what keeps putting the recorded
+summary back byte-identical. Only pool slots whose compaction precedes the case are replaced, the same rule
+`dependents` uses, so a request that came before a compaction is never built on that compaction's summary.
+The reference-free context checks of an own run read the summary off the same case (`own.context_view`) and only for
+the cases `own.affects` reaches — the same position rule `dependents` applies, because a case that carries the slot
+before its compaction was never sent that summary — and the per-fixture fact cache keys on the message it parsed, so
+a path the model's own summary lost is counted against the history that run had, and a teacher-forced view of the
+same fixture is not answered from that run's index. (`--parallel`, spec 28: those cursors and `state._fixture_cache`
+are shared per fixture object, so they must key on the overlay view, or become per-worker caches, before targets run
+concurrently.)
+A compaction with no usable summary halts the requests that carried its slot, and that includes one that was **never
+sent**: `runner._record_case` feeds `after_case` from the same place the SKIP placeholder is built, so a compaction the
+context check refuses before sending cannot leave the run going on with the recorded summary while the report still says
+the mode ran. On `--resume`, a stored `FAIL`/`SKIP` compaction is final and keeps its dependents halted, while a stored
+`error` is re-decided by the run that re-sends it, and the dependents it halted are re-sent with it
+(`OwnCompaction.halted_by`, matched on the `OWN_HALT_SKIP` reasons). The halt note names the prompt and the server's
+context, the `### Own compaction` line says `0 of N requests ran` with that reason, and with a baseline the paired table
+is dropped and the block says the mode did not run — a row of `+0.0 pt` on every line would read as "its own summaries
+are indistinguishable from the recording's", which is the one conclusion this mode exists to refuse. The span is never
+approximated: the recorded summary must appear between omp's frame tags (`SUMMARY_FRAME_TAGS`) verbatim, which is also
+why `tests/test_own_compaction.py` checks those tags against `tools/omp_requests.py`'s own templates. A near miss —
+redaction, a format pass that trimmed line ends — reports the closest pool index and stops, because a guessed span means
+reporting the model as continuing from history it never had.
+
 ### Redaction
 The fixtures are published, so every string passes through redaction rules kept outside git (`sources/redact.json`, a
 list of `[regex, replacement]`): every home-path spelling (`/Users/…`, `/home/…`, `~/…`, except the rescan's allowlisted

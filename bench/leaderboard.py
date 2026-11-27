@@ -264,10 +264,13 @@ def sampling_text(header):
 
 
 def group_key(header):
-    """Return comparability grouping key ``(canonical_suite, fixture_sha256, normalized_selection)``."""
+    """Return comparability grouping key ``(canonical_suite, fixture_sha256, normalized_selection,
+    own_compaction)`: runs are ranked only against runs of the same condition (`bench.state.own_compaction_flag`
+    is the one reader of the flag; a run that continued on its own summary is not comparable with one that
+    continued on the recorded one)."""
     fx = (header or {}).get("fixture")
     sha = fx.get("sha256") if isinstance(fx, dict) else None
-    return (canonical_suite(header), sha, normalize_selection(header))
+    return (canonical_suite(header), sha, normalize_selection(header), state.own_compaction_flag(header))
 
 
 def _run_model_label(header):
@@ -562,7 +565,7 @@ def build_leaderboard(state_paths, sort_key="quality", latest=False, common=Fals
     groups = []
     any_ref_match = False
     for gkey, group_runs in grouped.items():
-        suite, sha, norm_sel = gkey
+        suite, sha, norm_sel, own = gkey
         g_runs = filter_latest(group_runs) if latest else group_runs
         max_req = max(len(r["results"]) for r in g_runs)
         min_req = min(len(r["results"]) for r in g_runs)
@@ -592,7 +595,7 @@ def build_leaderboard(state_paths, sort_key="quality", latest=False, common=Fals
             "suite": suite,
             "preset": preset,
             "fixture": {"file": fx_file, "sha256": sha} if (fx_file or sha) else None,
-            "selection": selection_dict(norm_sel),
+            "selection": dict(selection_dict(norm_sel), own_compaction=True) if own else selection_dict(norm_sel),
             "mode_requests": len(common_ids) if common else len(mode_ids),
             "max_requests": max_req,
             "min_requests": min_req,

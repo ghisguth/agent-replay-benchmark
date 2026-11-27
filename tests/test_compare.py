@@ -797,5 +797,21 @@ class TargetAgreementReportTests(unittest.TestCase):
         self.assertNotIn("On target", md.split("### By context")[1].split("### Metrics")[0])
 
 
+class HeaderWithoutSelectionMappingTests(unittest.TestCase):
+    def test_selection_that_is_not_a_mapping_is_not_own_compaction(self):
+        """A header may hold a preset name or a list where the selection mapping belongs (an old writer or a
+        hand-edited file); the comparison must read past that instead of crashing on it, and must read such a run
+        as an ordinary run, never as an --own-compaction one."""
+        targets = [
+            {"backend": "h:1", "name": "model", "key": "k1", "header": {"selection": "full"}},
+            {"backend": "h:1", "name": "model", "key": "k2", "header": {"selection": ["full"]}},
+        ]
+        entries = compare.entries_from_run(targets, {"k1": raw(BASE), "k2": raw(BASE)})
+        for e in entries:
+            self.assertFalse(e["own_compaction"])
+            self.assertNotIn("own compaction", e["label"])
+            self.assertNotIn("recorded summary", e["label"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,15 +19,16 @@ from . import results as R
 from . import stats as S
 from .cases import grading
 from .report import Cell, Note, Table
-from .state import decoded_model, model_label, with_note
+from .state import decoded_model, model_label, own_compaction_flag, with_note
 
 
 def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=None, path=None, note=None, server=None,
           preset=None, model_info=None, recorded_context=None, noise_floor=None, repeat=None,
-          cache_warm_start=False, accepted_ref_omitted=False):
+          cache_warm_start=False, accepted_ref_omitted=False, own_compaction=False):
     """One comparison row from a target's raw results dict ({case id: metrics}) or list of results; `note` is the run note,
-    `server` the server's label (`Splash 1.6.0-m1`). The label is the model and its note; run_labels() makes labels of runs
-    of one model differ by what differs."""
+    `server` the server's label (`Splash 1.6.0-m1`), `own_compaction` that it continued after the compaction on the
+    summary the model wrote (`--own-compaction`). The label is the model and its note; run_labels() makes labels of
+    runs of one model differ by what differs."""
     if isinstance(results, list):
         res_dict = {r["id"]: r for r in results if isinstance(r, dict) and "id" in r}
     else:
@@ -40,12 +41,13 @@ def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=N
             "suite": suite, "fixture_sha256": fixture_sha256, "path": path,
             "recorded_context": recorded_context, "noise_floor": noise_floor,
             "repeat": repeat, "repeat_label": rep_lbl, "cache_warm_start": bool(cache_warm_start),
-            "accepted_ref_omitted": bool(accepted_ref_omitted)}
+            "accepted_ref_omitted": bool(accepted_ref_omitted), "own_compaction": bool(own_compaction)}
 
 
 def run_labels(entries):
     """Set each entry's label: the model and its run note; where several runs have the same model name, also what tells
-    them apart (server and version, preset, note, pass), and the host (`host:port`) only when nothing else differs."""
+    them apart (server and version, preset, note, pass, own compaction), and the host (`host:port`) only when nothing
+    else differs."""
     groups = {}
     for e in entries:
         base_name = model_label(e["name"], e.get("model_info"))
@@ -57,9 +59,12 @@ def run_labels(entries):
                   if len({e.get(k) for e in group}) > 1]
         if "backend" in fields and len(fields) > 1:
             fields.remove("backend")  # the host only when it is the only difference
+        own_differs = len({bool(e.get("own_compaction")) for e in group}) > 1
         seen = {}
         for e in group:
             parts = [e.get(k) for k in fields if e.get(k)]
+            if own_differs:  # --own-compaction is another condition than the recorded summary
+                parts.append("own compaction" if e.get("own_compaction") else "recorded summary")
             e["label"] = " \u00b7 ".join([name] + parts)
             n = seen[e["label"]] = seen.get(e["label"], 0) + 1
             if n > 1:
@@ -70,11 +75,13 @@ def run_labels(entries):
 def _entry_of_header(backend_label, name, results, h, **kw):
     """An entry for results run under the state header `h` (suite, fixture, note, preset, server come from it)."""
     h = h or {}
-    sha = (h.get("fixture") or {}).get("sha256") if isinstance(h.get("fixture"), dict) else None
+    fx = h.get("fixture")
+    sha = fx.get("sha256") if isinstance(fx, dict) else None
     return entry(backend_label, name, results, suite=h.get("suite"), fixture_sha256=sha, note=h.get("note"),
                  preset=h.get("preset"), server=backend.label(h["server"]) if h.get("server") else None,
                  model_info=h.get("model_info"), repeat=h.get("repeat"),
-                 cache_warm_start=bool(h.get("cache_warm_start")), **kw)
+                 cache_warm_start=bool(h.get("cache_warm_start")),
+                 own_compaction=own_compaction_flag(h), **kw)
 
 
 def entries_from_run(ordered_targets, raw_results):
@@ -703,6 +710,157 @@ def recorded_context_note(rec, shown_rows=None):
     return "; ".join(parts) + "." if parts else None
 
 
+def own_summary_results(results):
+    """The results of a --own-compaction run whose prompt carried the summary the model wrote at the compaction (the
+    epoch the mode changes); everything else in the run is still the recorded history."""
+    return [r for r in (results or ()) if isinstance(r, dict) and r.get("own_summary")]
+
+
+def _share(triple):
+    """A (k, n, pct) share triple as a dict, or None."""
+    return None if triple is None else {"k": triple[0], "n": triple[1], "pct": triple[2]}
+
+
+def _own_pair_share(this_results, base_results, pred):
+    """This run's and the baseline's counts of one predicate over the paired requests, as a dict."""
+    kb, nb = R.bool_counts(base_results, pred)
+    kt, nt = R.bool_counts(this_results, pred)
+    return {"this_k": kt, "this_n": nt, "base_k": kb, "base_n": nb}
+
+
+def own_compaction_split(results, base_results=None):
+    """The own-summary part of a run as data (the `own_compaction` object of `--report-format json`, and what the
+    report's block draws its numbers from): None when nothing ran on the model's own summary. With `base_results`,
+    the paired figures over the requests both sides have."""
+    own = own_summary_results(results)
+    if not own:
+        return None
+    il = R.in_line_share(own)
+    ctx = context_totals(own)
+    out = {
+        "requests": len(own),
+        "verdicts": R.verdict_counts(own),
+        "same_tools_pct": R.tools_agreement(own),
+        "in_line": _share(il),
+        "skipped_after_failure": sum(1 for r in own if r.get("eval_result") == "SKIP"
+                                     and "own compaction" in (r.get("fail_reason") or "")),
+        "context": ctx if (ctx["edits"] or ctx["paths"]) else None,
+    }
+    if base_results is not None:
+        base_ids = {r["id"] for r in own}
+        bown_by_id = {r["id"]: r for r in (base_results or ()) if r.get("id") in base_ids}
+        paired = [r for r in own if r["id"] in bown_by_id]
+        if paired:
+            bpaired = [bown_by_id[r["id"]] for r in paired]
+            il_t, il_b = R.in_line_share(paired), R.in_line_share(bpaired)
+            out["paired_requests"] = len(paired)
+            out["paired"] = {
+                "in_line": {"this": _share(il_t), "base": _share(il_b)},
+                "not_fail": _own_pair_share(paired, bpaired, _pred_not_fail),
+                "fail": _own_pair_share(paired, bpaired, R.pred_fail),
+                "context": {"this": context_totals(paired), "base": context_totals(bpaired)},
+            }
+    return out
+
+
+def _own_delta_row(label, pred, this_results, base_results):
+    """One paired row: k/n (pct) on both sides and the exact McNemar change in points."""
+    kb, nb, kt, nt, d = _share_delta(this_results, base_results, pred)
+    return (label, R.share_cell(kb, nb, show_count=True), R.share_cell(kt, nt, show_count=True), _share_delta_cell(d))
+
+
+def _own_halt_causes(every):
+    """One clause per compaction of a `--own-compaction` run that left it without a summary to continue on: a
+    compaction skipped before it was sent names its prompt and the server's context (its own SKIP reason), one the
+    run could not go on from names its verdict, one that answered with nothing says so. A compaction that wrote a
+    summary the requests after it were built on appears in none of them."""
+    out = []
+    for r in every or ():
+        if r.get("kind") != "compaction":
+            continue
+        reason = r.get("fail_reason") or ""
+        if reason.startswith("own compaction"):  # itself held back by an earlier compaction's halt
+            continue
+        if r.get("eval_result") == "SKIP":
+            out.append("%s was skipped before it was sent (%s)" % (r.get("id"), reason or "it was never sent"))
+        elif r.get("error") or r.get("eval_result") == "FAIL":
+            out.append("%s %s (%s)" % (r.get("id"), r.get("eval_result") or "error",
+                                       reason or r.get("error") or "a broken answer"))
+        elif not ((r.get("content") or "") + (r.get("text") or "")).strip():
+            out.append("%s answered with no summary" % r.get("id"))
+    return out
+
+
+def own_compaction_blocks(this_results, base_results=None, all_results=None):
+    """The `### Own compaction` blocks of a --own-compaction run: its own counts line for the requests that ran on
+    the summary the model wrote, the halt line when a compaction gave none, and with a baseline the paired
+    difference restricted to exactly those turns. Empty for an ordinary run, so every other report is untouched.
+
+    The count line counts the requests of the own subset that were really sent: a request the mode skipped, for
+    whatever reason, never ran on the model's summary, and the subset skipped because a compaction failed is the
+    Note's business below, not a number in the count line. When none of them ran the counts line names what stopped
+    the mode, and the paired table is not shown at all: with nothing built on the model's own summary there is no
+    own-vs-recorded difference to show, and a row of +0.0 pt would read as "its own summaries are indistinguishable
+    from the recording's" — the one thing this mode must never say when it never ran."""
+    own = own_summary_results(this_results)
+    if not own:
+        return []
+    every = all_results if all_results is not None else this_results
+    halted = [r for r in every if r.get("eval_result") == "SKIP" and "own compaction" in (r.get("fail_reason") or "")]
+    ran = [r for r in own if r.get("eval_result") != "SKIP"]
+    causes = _own_halt_causes(every) if not ran else []
+    head = "%d of %d requests ran on the summary this model wrote at the compaction (--own-compaction)" % (
+        len(ran), len(every))
+    if ran:
+        head += "; every other request is the recorded history."
+    elif causes:
+        head += (": %s, so the mode never ran and every request of this run carries the recorded summary."
+                 % "; ".join(causes))
+    elif any(r.get("kind") == "compaction" and r.get("eval_result") == "PASS"
+             and ((r.get("content") or "") + (r.get("text") or "")).strip() for r in every):
+        head += ": the mode produced no request of its own, so every request of this run carries the recorded summary."
+    else:
+        reasons = sorted({r.get("fail_reason") or "it was skipped" for r in own
+                          if r.get("eval_result") == "SKIP"})
+        first = reasons[0] if reasons else "it was skipped"
+        head += (": none of the requests whose prompt would have carried it was sent (%s%s), so the mode never ran "
+                 "and every request of this run carries the recorded summary."
+                 % (first, " and %d other reason%s" % (len(reasons) - 1, "" if len(reasons) == 2 else "s")
+                     if len(reasons) > 1 else ""))
+    out = [report.Line(head),
+           R.counts_line(R.verdict_counts(own), R.tools_agreement(own),
+                         R.in_line_share(own), R.on_target_share(own))]
+    if halted:
+        out.append(Note("%d request%s whose prompt would have carried that summary %s skipped (%s): the session "
+                        "could not have gone on as recorded."
+                        % (len(halted), "" if len(halted) == 1 else "s",
+                           "was" if len(halted) == 1 else "were", halted[0].get("fail_reason"))))
+    if not ran:  # no paired difference of this mode exists to show, whatever the baseline holds
+        if base_results is not None:
+            out.append(Note("%sthe mode did not run, so pairing this run with the baseline says nothing about the "
+                            "effect of the model's own summary: none of the requests it was going to build was sent."
+                            % ("%s: " % "; ".join(causes) if causes else "")))
+        return out
+    bown_by_id = {r["id"]: r for r in (base_results or ()) if r.get("id") in {r["id"] for r in own}}
+    if not bown_by_id:
+        if base_results is not None:
+            out.append(Note("the baseline has none of these requests, so there is nothing to pair."))
+        return out
+    paired = [r for r in own if r["id"] in bown_by_id]
+    bpaired = [bown_by_id[r["id"]] for r in paired]  # the same requests, in this run's order: a paired difference
+    both_own = bool(own_summary_results(bpaired))
+    out.append(report.Line("own compaction vs %s: the difference below is over the %d requests both runs have, this "
+                           "one built on the summary the model wrote, the baseline on %s."
+                           % ("own compaction" if both_own else "teacher-forced", len(paired),
+                              "its own summary" if both_own else "the recorded one")))
+    rows = [_own_delta_row("In line with reference models", R.pred_in_line, paired, bpaired),
+            _own_delta_row("Not FAIL", _pred_not_fail, paired, bpaired),
+            _own_delta_row("FAIL", R.pred_fail, paired, bpaired)]
+    rows += context_rows(paired, bpaired)
+    out.append(Table(["Own epoch", "Baseline", "This run", "\u0394"], rows, aligns=["l", "r", "r", "r"]))
+    return out
+
+
 def _pred_stable_calls(floor):
     """Return a predicate selecting turns stable in ``floor`` and yielding whether ``calls`` matched."""
     return lambda r: (
@@ -920,6 +1078,12 @@ def run_blocks(e, comparison=None, cases=None, titles=True, interrupted=None):
         dblock = depth_block.block(all_res, comparison.base["results"] if comparison else None)
         if dblock:
             out += ["### Depth"] + dblock
+    own_block = own_compaction_blocks(res, bres, all_results=all_res)
+    if own_block:  # --own-compaction: the epoch that ran on the model's own summary, shown apart
+        out += ["### Own compaction"] + own_block
+    elif bres and own_summary_results(bres):
+        out.append(report.Line("this run is teacher-forced; the baseline ran after the compaction on its own summary "
+                               "(--own-compaction), so the two runs differ from that request on."))
     bd = R.breakdown_table(all_res, base_results=bres)
     if bd is not None:
         out += ["### By context", bd, report.wider_terminals_note(bd)]

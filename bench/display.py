@@ -145,7 +145,9 @@ def _judge_by_reference(reference_path, noise_floor_path, raw_results, targets, 
     reference = reference_mod.load_reference(reference_path, suite, sha, match,
                                              name=fixture_name(h),
                                              vocab=state_mod.fixture_vocab(h, load_state_path))
-    floor = noise.load_floor(noise_floor_path, suite=suite, sha=sha) if noise_floor_path else None
+    floor = None
+    if noise_floor_path:
+        floor = noise.load_floor(noise_floor_path, suite=suite, sha=sha, own=state_mod.own_compaction_flag(h))
     for t in targets:
         t["noise_floor"] = floor
         ref_run = reference.run_for(t["backend"], t["name"])

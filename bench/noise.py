@@ -139,6 +139,9 @@ def config_of(header):
         "suite": h.get("suite"),
         "fixture_file": fix.get("file") if fix else (h.get("fixture") if isinstance(h.get("fixture"), str) else None),
         "fixture_sha256": fix.get("sha256"),
+        # the condition the run was made under: a floor measured on teacher-forced runs says nothing about an own
+        # run, whose requests after the compaction follow the summary that run wrote itself.
+        "own_compaction": state.own_compaction_flag(h),
     }
 
 
@@ -154,9 +157,19 @@ def _fmt_val(v):
     return "none" if v is None else str(v)
 
 
+def _own_words(flag):
+    """One configuration's compaction condition in words, for the messages that have to say what a floor was
+    measured under: an own run continues on the summary it wrote itself, a teacher-forced run on the recorded one."""
+    return "own compaction" if flag else "teacher-forced"
+
+
 def _config_diffs(a, b):
-    """Differences between two `config_of` dicts on model, quant, server, and sampling; empty when matching."""
+    """Differences between two `config_of` dicts on model, quant, server, sampling, and the compaction condition;
+    empty when matching."""
     diffs = []
+    if bool(a.get("own_compaction")) != bool(b.get("own_compaction")):
+        diffs.append("condition (%s vs %s)" % (_own_words(a.get("own_compaction")),
+                                               _own_words(b.get("own_compaction"))))
     if a.get("model") != b.get("model"):
         diffs.append("model (%s vs %s)" % (_fmt_val(a.get("model")), _fmt_val(b.get("model"))))
     if a.get("quant") != b.get("quant"):
@@ -386,6 +399,9 @@ def floor_payload(analysis):
         "suite": analysis["suite"],
         "fixture": analysis["fixture"],
         "config": analysis["config"],
+        # at the top level so the written file names its own condition; a floor file without this key predates it
+        # and was measured teacher-forced.
+        "own_compaction": bool(analysis["config"].get("own_compaction")),
         "runs": analysis["runs"],
         "pairs": analysis["pairs"],
         "turns": analysis["turns"],
@@ -702,6 +718,10 @@ class NoiseFloor:
         self.fixture_file = fix.get("file")
         self.fixture_sha256 = fix.get("sha256")
         self.config = data.get("config") if isinstance(data.get("config"), dict) else {}
+        own = data.get("own_compaction")
+        if own is None:  # a floor file that predates the key was measured on teacher-forced runs
+            own = self.config.get("own_compaction")
+        self.own = bool(own)
         self.runs = data.get("runs")
         self.pairs = data.get("pairs")
         self.turns = data.get("turns")
@@ -732,8 +752,10 @@ class NoiseFloor:
         return sum(1 for entry in self.cases.values() if isinstance(entry, dict) and entry.get(level) == 1.0)
 
 
-def load_floor(path, suite=None, sha=None):
-    """Load and validate a noise-floor JSON file against the run's suite and fixture sha256."""
+def load_floor(path, suite=None, sha=None, *, own=None):
+    """Load and validate a noise-floor JSON file against the run's suite, fixture sha256 and compaction condition.
+    `own` is the run's condition (read its header with `state.own_compaction_flag`); left as None it loads a floor
+    of either kind, given it a floor measured under the other condition is refused."""
     if is_case_suite(suite):
         raise UserError("--noise-floor applies to replay suites; %s has none" % suite)
     try:
@@ -753,6 +775,10 @@ def load_floor(path, suite=None, sha=None):
                         % (path, floor.fixture_sha256[:8], sha[:8]))
     if sha and not floor.fixture_sha256:
         report.warn("--noise-floor: %s records no fixture sha256; cannot verify fixture match" % path)
+    if own is not None and bool(own) != floor.own:
+        raise UserError("--noise-floor: %s was measured under %s, this run is %s: the two conditions are not "
+                        "comparable, because after the compaction one of them continues on the summary the model "
+                        "wrote" % (path, _own_words(floor.own), _own_words(own)))
     return floor
 
 

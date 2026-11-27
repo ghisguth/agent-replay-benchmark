@@ -197,12 +197,18 @@ def evaluate(rules, results, comparison=None):
     """Evaluate a model's gate rules once: `(lines, failed)`, the gate block (the header line, then one line per
     rule: `ok` / `FAIL`, the rule, the figure it compared) and whether any rule failed. Absolute figures come from
     the run, changes from the baseline over the requests the two runs share, so a rule and the Metrics table read
-    the same numbers."""
+    the same numbers. An own run's header names its condition and the requests `--own-compaction` touched,
+    including any it then skipped, because the absolute figures under the line are that condition's and not a
+    teacher-forced run's."""
     run = _Run(results, comparison)
     lines, failed = [], 0
     for rule in rules:
         ok, text = _line(rule, run)
         failed += 0 if ok else 1
         lines.append("    " + ("FAIL" if not ok else "ok").ljust(6) + rule.text.ljust(19) + text)
-    lines.insert(0, "gate: %d rules, %d failed" % (len(rules), failed))
+    header = "gate: %d rules, %d failed" % (len(rules), failed)
+    own = compare.own_summary_results(run.items)
+    if own:
+        header += " · own compaction over %d of %d requests" % (len(own), len(run.items))
+    lines.insert(0, header)
     return lines, failed

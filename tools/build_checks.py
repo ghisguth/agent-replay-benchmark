@@ -172,11 +172,26 @@ def build_compaction_facts(fixture, ref_blocks_list, followup_limit=20):
 
 
 def read_header(path):
-    """(header of the first run block, its fixture sha256 or None, all blocks) of a state file."""
+    """(header of the first run block, its fixture sha256 or None, all blocks) of a state file. An `--own-compaction`
+    run is answered from its header line alone, with no blocks: it is never a reference, and reading its blocks would
+    re-grade it against a fixture whose recorded summary its own answers replaced."""
+    if state.own_compaction_run(path):
+        header = state.first_header(path) or {}
+        fx = header.get("fixture")
+        return header, (fx.get("sha256") if isinstance(fx, dict) else None), []
     blocks = state.read_blocks(path)
     header = (blocks[0].get("header") or {}) if blocks else {}
     fx = header.get("fixture")
     return header, (fx.get("sha256") if isinstance(fx, dict) else None), blocks
+
+
+def skip_own_compaction(path):
+    """Say (stderr) once why an `--own-compaction` run is not read as a reference, whichever side of the read found
+    it: after its compaction it continues on a summary that run wrote, so the requests past it are not comparable
+    with the recording's steps. `tools/add_ref.py` refuses such a run at the door; this covers a state file that
+    reaches here because it was put in the folder or named on the command line by hand."""
+    print("%s: skipped, not a reference: it was made with --own-compaction, so the requests after its compaction "
+          "continue on a summary that run wrote and not on the fixture's recorded history" % path, file=sys.stderr)
 
 
 def _usable_results(blocks, fixture):
@@ -240,6 +255,9 @@ def _build_all(fixture, ref_paths, min_runs=MIN_RUNS, vocab=None):
     refs = []
     for p in ref_paths:
         header, _, blocks = read_header(p)
+        if state.own_compaction_flag(header):   # a path list given by hand cannot bring such a run in either
+            skip_own_compaction(p)
+            continue
         mk = model_key(header.get("model"))
         for ek, m in _usable_results(blocks, fixture):
             if ek in accepted_by_key:
@@ -314,9 +332,19 @@ def read_refs(ref_paths):
 
 
 def matching_refs(fixture_path, refs):
-    """The reference runs of `refs` (read_refs output) whose header records `fixture_path`'s sha256."""
+    """The reference runs of `refs` (read_refs output) whose header records `fixture_path`'s sha256. An
+    `--own-compaction` run of the right fixture is dropped all the same: it is never a reference, so it must neither
+    enter the sidecar nor count toward the minimum a reference set needs (`refs_of_fixture`)."""
     sha = state.file_sha256(fixture_path)
-    return [r for r in refs if fixture_sha_of(r[1]) == sha]
+    out = []
+    for path, header, blocks in refs:
+        if fixture_sha_of(header) != sha:
+            continue
+        if state.own_compaction_flag(header):
+            skip_own_compaction(path)
+            continue
+        out.append((path, header, blocks))
+    return out
 
 
 def refs_of_fixture(fixture_path, refs, min_runs=MIN_RUNS):

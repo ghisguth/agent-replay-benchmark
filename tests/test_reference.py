@@ -393,6 +393,26 @@ class WarningsAndCoverage(unittest.TestCase):
             self.assertIsNotNone(w)
             self.assertIn("the reference was sent at temperature 0.6", w)
 
+    def test_an_own_run_and_a_teacher_forced_reference_are_named_apart(self):
+        """After the compaction the two sides work from different histories: one continued on the summary it wrote,
+        the other on the recorded one. One line before the agreement figures, naming which side is which."""
+        ref_run = ref.ReferenceRun({}, {"request": {"temperature": 0}}, "r.jsonl", "REF")
+        run_hdr = {"request": {"temperature": 0}, "selection": {"own_compaction": True}}
+        w = ref.own_condition_warning(ref_run, run_hdr, run_name="cand")
+        self.assertIn("cand continued after the compaction on the summary it wrote itself", w)
+        self.assertIn("the reference continued on the recorded summary", w)
+        self.assertIn("different histories", w)
+        ref_own = ref.ReferenceRun({}, {"request": {"temperature": 0},
+                                        "selection": {"own_compaction": True}}, "r.jsonl", "REF")
+        w2 = ref.own_condition_warning(ref_own, {"request": {"temperature": 0}}, run_name="cand")
+        self.assertIn("cand continued after the compaction on the recorded summary", w2)
+        self.assertIn("the reference continued on the summary it wrote itself", w2)
+        # neither side is own: nothing to say, and nothing is added to the warnings a plain run prints
+        self.assertIsNone(ref.own_condition_warning(ref_run, {"request": {"temperature": 0}}))
+        self.assertEqual(ref.warnings(ref_run, {"request": {"temperature": 0}}, "calls"), [])
+        self.assertEqual(len(ref.warnings(ref_run, run_hdr, "calls", run_name="cand")), 1)
+        self.assertIn("compaction", ref.warnings(ref_run, run_hdr, "calls", run_name="cand")[0])
+
     def test_temperature_none_against_zero_reference_says_not_set(self):
         ref_run = ref.ReferenceRun({}, {"request": {"temperature": 0}}, "r.jsonl", "REF")
         w = ref.temperature_warning(ref_run, {"request": {"temperature": None}}, "calls")

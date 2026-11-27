@@ -170,6 +170,37 @@ def with_note(label, note):
     return "%s \u00b7 %s" % (label, note) if note else label
 
 
+def first_header(path):
+    """The first line of a state file parsed, or None when it cannot be read or is not a JSON object. The header
+    only on purpose: deciding what to do with a file must not require re-grading the whole thing first."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            line = next((ln for ln in f if ln.strip()), "")
+    except OSError:
+        return None
+    try:
+        head = json.loads(line)
+    except ValueError:
+        return None
+    return head if isinstance(head, dict) else None
+
+
+def own_compaction_run(path):
+    """True when a state file's header records an `--own-compaction` run. A run that is not a reference is refused
+    from the header alone: `read_blocks` re-grades a file against the fixture it names, and the summary that mode
+    replaced is not in that fixture's pool, so there is nothing worth doing with its results."""
+    return own_compaction_flag(first_header(path))
+
+
+def own_compaction_flag(header):
+    """Whether a run header records `--own-compaction`: the requests after the compaction ran on the summary that
+    run wrote, which no other run has, so it is another condition than a teacher-forced run and is shown, named and
+    grouped apart. The one reader of that header field, because a header may hold anything where the selection
+    mapping belongs (a preset name, a list, nothing) and reading it must never crash on an old or hand-written file."""
+    sel = (header or {}).get("selection")
+    return bool(isinstance(sel, dict) and sel.get("own_compaction"))
+
+
 def decoded_model(model, model_info):
     """The model id, or model_info["label"] (ORG/NAME of an MLX server's hash or path id, never a local path)."""
     label = model_info.get("label") if isinstance(model_info, dict) else None
@@ -197,13 +228,16 @@ def model_file_slug(model, model_info=None):
 
 
 def default_path(states_dir, info, model, suite, when=None, request=None, dev=None, preset=None, note=None,
-                 model_info=None, repeat_index=None, fixture=None):
+                 model_info=None, repeat_index=None, fixture=None, own_compaction=False):
     """Automatic JSONL path under `states_dir`:
     `<backend>-<version>[_<device>]_<model-slug>_<suite>[_t<temp>][_e-<effort>][_think-on|off][_s<seed>]`
-    followed by `[_<fixture>][_<note>]_<YYYYmmdd-HHMMSS>[_r<pass>].jsonl` (never overwrites an existing file).
+    followed by `[_<fixture>][_owncomp][_<note>]_<YYYYmmdd-HHMMSS>[_r<pass>].jsonl` (never overwrites an existing file).
     Presets use `<suite>-<preset>` unless the preset shares the suite name; sampling parts appear only when set.
     `fixture` (the fixture of the run) adds an `@<fixture-stem>` part when it is not the suite's own fixture, so runs
     of several fixtures stay apart; a run on the default fixture keeps the name it always had.
+    `own_compaction` (--own-compaction) adds `_owncomp`: continuing on the model's own summary is another condition
+    than the recorded one, and its runs must not be mistaken for the ordinary ones. A run without the flag is named
+    exactly as before.
     """
     info = info or {}
     note = note or (model_info.get("mode") if isinstance(model_info, dict) else None)  # mlx-dspark: _dflash_ / _dspark_
@@ -220,6 +254,7 @@ def default_path(states_dir, info, model, suite, when=None, request=None, dev=No
     if request.get("seed") is not None:
         sampling += "_s%d" % request["seed"]
     fixture_part = _fixture_part(suite, fixture)
+    own_part = "_owncomp" if own_compaction else ""
     if note:
         sampling += "_%s" % slug(note).lower()
     short = device.short(dev.get("name")) if dev else None
@@ -228,8 +263,8 @@ def default_path(states_dir, info, model, suite, when=None, request=None, dev=No
     m_slug = model_file_slug(model, model_info)
     suite_part = slug("%s-%s" % (suite, preset) if preset and preset != suite else suite)
     rep_part = "_r%d" % repeat_index if repeat_index else ""
-    base = os.path.join(states_dir, "%s_%s_%s%s%s_%s%s" % (prefix, m_slug, suite_part, fixture_part, sampling,
-                                                          stamp, rep_part))
+    base = os.path.join(states_dir, "%s_%s_%s%s%s%s_%s%s" % (prefix, m_slug, suite_part, fixture_part, own_part,
+                                                             sampling, stamp, rep_part))
     path, n = base + ".jsonl", 1
     while os.path.exists(path):
         n += 1
@@ -621,6 +656,34 @@ def regrade(block, state_path=None):
         _fill_fallback_notes(results)
         return 0, None, "none", None
     fixture, cases = found
+    own = None
+    fx = header.get("fixture")
+    if own_compaction_flag(header) and any(pe[1].get("kind") == "compaction" for pe in cases.values()):
+        # --own-compaction re-grades against the summary the model wrote, not the recorded one: the overlay is built
+        # from the compaction results this file already holds, the same way --resume rebuilds it. The case it travels
+        # on is where the grading reads it, and the context checks read `own.context_view` off the same case.
+        try:
+            own = replay_cases.OwnCompaction(
+                fixture, [replay_cases.make_case(fixture, *pe) for pe in sorted(cases.values(), key=lambda pe: pe[0])],
+                stored=results, partial=True,
+                name=replay_cases.fixture_stem((fx.get("file") if isinstance(fx, dict) else "") or ""))
+        except UserError as e:
+            # the recorded summary the mode replaces is not in the fixture this file points at: its history cannot be
+            # rebuilt here, so the verdicts the run made itself stay, and one line says why instead of a traceback
+            print("warning: %s: %s" % (state_path or "state file", e), file=sys.stderr)
+            _fill_fallback_notes(results)
+            return 0, None, "none", None
+    failed_count, first_error = _grade_replay_results(fixture, cases, results, own)
+    _fill_fallback_notes(results)
+    if _is_accepted_ref(fixture.get("checks"), state_path):
+        _omit_accepted_ref(block, results)
+    context_checks.attach_recorded(block, fixture, results)
+    return failed_count, first_error, "ok", None
+
+
+def _grade_replay_results(fixture, cases, results, own):
+    """Grade the replay results of a block again (SKIP and error results keep their verdicts); backfills
+    recorded_output_tokens. Returns (how many could not be graded, the first error)."""
     failed_count = 0
     first_error = None
     for cid, m in results.items():
@@ -631,20 +694,24 @@ def regrade(block, state_path=None):
         if m.get("error") or m.get("eval_result") == "SKIP":
             continue
         try:
-            m["eval_result"], m["fail_reason"] = grading.grade(replay_cases.make_case(fixture, *cases[cid]), m)
+            case = replay_cases.make_case(fixture, *cases[cid])
+            if own is not None:
+                case["own_compaction"] = own
+            m["eval_result"], m["fail_reason"] = grading.grade(case, m)
         except Exception as e:
             failed_count += 1
             if first_error is None:
                 first_error = str(e).strip().replace("\n", " ") or type(e).__name__
-    _fill_fallback_notes(results)
-    if _is_accepted_ref(fixture.get("checks"), state_path):
-        for m in results.values():
-            if isinstance(m, dict):
-                m["on_target"] = None
-                m["accepted_tool"] = None
-        block["accepted_ref_omitted"] = True
-    context_checks.attach_recorded(block, fixture, results)
-    return failed_count, first_error, "ok", None
+    return failed_count, first_error
+
+
+def _omit_accepted_ref(block, results):
+    """A reference run in the checks sidecar would score itself on target: clear those shares and say so."""
+    for m in results.values():
+        if isinstance(m, dict):
+            m["on_target"] = None
+            m["accepted_tool"] = None
+    block["accepted_ref_omitted"] = True
 
 
 def read_blocks(path):

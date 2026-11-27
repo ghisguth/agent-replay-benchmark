@@ -532,6 +532,65 @@ of the reference configuration produced the same calls. A share of the floor abo
 
 ---
 
+## Testing a model's own compaction
+
+The replay suites are teacher-forced: every request goes out with the recorded history, so the turns after a
+compaction run on the summary the *previous* model wrote. `--own-compaction` changes that one thing. After the
+compaction request is answered and graded, the requests whose prompt carried the recorded summary are built with
+**the model's own summary** in its place, inside the same frame omp put it in. Everything before the compaction, and
+every subagent stream, is still the recorded history.
+
+```
+replay_bench.py --endpoint http://localhost:8080/v1 --preset compaction --own-compaction
+replay_bench.py --state run_owncomp.jsonl --compare-state run.jsonl
+```
+
+The mode needs a selection that reaches a compaction and has requests after it (so `--preset compaction`, `main` or
+`full`), and it is refused for the case suites, with `--state` and with `--leaderboard`. `--dry-run` checks the
+selection without sending anything.
+
+Where the recorded summary sits is found once at run start: its text has to appear verbatim between omp's
+`<summary>` or `<handoff>` frame tags in the fixture's message pool. If it does not, the run stops and says exactly
+what it searched for — inserting the model's summary into a guessed span would report the model carrying on from
+history it never had. The fixture is never modified: the replacement lives in an overlay the request builder
+consults, so the same fixture can be replayed teacher-forced straight afterwards, and `--resume` and `--state` build
+the same bodies again from the summary the state file already holds. A prompt that now fits (or no longer fits,
+because the model wrote a longer summary) is judged against the same context limit, adjusted by that length
+difference.
+
+If the compaction itself FAILs, or was skipped before it could be sent (its prompt did not fit the server's context
+window), the turns after it are `SKIPped` naming what happened to it: continuing them on the recorded summary would
+show a session the model could not have had. The run says so at the line where the compaction was refused and in the
+report's own block; a compaction skipped before it was sent names the size of its prompt and the server's context, so
+the reason the mode did not run is on the page, not something to work backwards from a row of zeros.
+
+Every request whose prompt would have carried the model's summary is marked `own_summary: true`, the ones a halt or a
+context skip kept back included; their verdict is `SKIP`, and the reason says which. They are reported apart, under
+`### Own compaction`, with their own counts line. The count says how many of them were really sent: the ones a halt or
+a context skip kept back are named under it, not counted, and when none of them ran the count line names what stopped
+the mode and the block against the teacher-forced twin says the mode did not run instead of showing a table that came
+out even. Their prompt counts are the fixture's exact count plus an estimate of the summary that replaced the
+recorded one, and a skip caused by that sum is marked `~` for the same reason.
+
+> **This is the only non-teacher-forced mode, and it is the only one whose numbers are not comparable across
+> models.** After the compaction the model is working from a context no other model saw, so a run's own figures
+> (and its difference against another model's own-compaction run) say nothing on their own. Read them only as the
+> paired difference against **the same model's normal run over the same selection**:
+
+```
+replay_bench.py --state run_owncomp.jsonl --compare-state run.jsonl
+```
+
+That report pairs the turns both runs have and shows what the model lost or gained by working from its own summary:
+in line with the reference models, FAILs, and the reference-free rates (edits that match seen text, paths known)
+which surface the paths a bad summary invented.
+
+Such a run is never a reference for another one, either: `tools/add_ref.py` refuses to add it to `fixtures/refs/` and
+`tools/build_checks.py` skips one it finds there, because the accepted steps it would contribute are answers to a
+history only it had.
+
+---
+
 ## Using it in CI
 
 `--gate RULE` (repeatable, comma-separated) evaluates a run against its rules and prints a gate block, then exits with

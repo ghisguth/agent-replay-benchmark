@@ -58,6 +58,19 @@ types). New keys may be added without incrementing `format`.
 | `cache_misses` | object \| null | Cache miss summary (`count`, `checked`, `re_prefilled_tokens`, `ttft_s`, `cases`), or `null` |
 | `reference` | object \| null | Output of `reference.stats` when `--reference` is set, else `null` |
 | `anomaly_kinds` | array | `Anomalies by kind` rows (table below) |
+| `own_compaction` | object \| null | Only with `--own-compaction` (`compare.own_compaction_split`): the requests whose prompt carried the summary this model wrote (`requests`, `verdicts`, `same_tools_pct`, `in_line`, `skipped_after_failure`, `context`). Absent from a teacher-forced run, so the document is otherwise unchanged |
+
+With `--own-compaction`, `runs[].cases[].own_summary` is `true` on every request whose prompt would have carried the
+summary this model wrote at the compaction (the requests after a compaction; the compaction request itself and
+everything before it never carry it), skipped ones included — a halt or a context skip after the compaction keeps a
+request from being sent and it carries the mark too. `own_compaction.requests` counts the marked requests and
+`skipped_after_failure` those of them that were skipped; the report's `### Own compaction` counts line names those
+that ran. A `--compare-state` document adds `runs[0].comparison.this.own_compaction`, the same split paired with the
+baseline over the requests both runs have (`paired_requests`, `paired.in_line`, `paired.not_fail`, `paired.fail`,
+`paired.context`). When none of the marked requests ran, the report's `### Own compaction` counts line names what
+stopped the mode and the paired table is not printed at all, so a run whose mode never ran cannot read as a tie with
+its teacher-forced twin; the JSON document still writes `comparison.this.own_compaction.paired` (`this_n: 0`,
+`in_line.this: null`).
 
 ### `runs[].summary.totals`
 
@@ -283,6 +296,10 @@ comma-separated.
 Columns: `model`, `state_file`, `id`, `stream`, `kind`, `verdict`, `reason`, `ttft_ms`, `total_ms`, `prompt_tokens`,
 `cached_tokens`, `tokens`, `decode_tps`, `decode_estimated`, `prefill_tps`, `prefill_estimated`, `tool_names`,
 `matches_recorded`, `in_line`, `ref_ok`, `ref_step`, `ref_tools`, `ref_targets`, `ref_calls`, `ref_sim`.
+
+With a `--own-compaction` row in the export, one more column follows: `own_summary`, `true` on every request whose
+prompt would have carried the summary the model wrote at the compaction — the ones a halt or a context skip kept back
+included, which the `verdict` column then says is `SKIP`. A run without it writes exactly these columns.
 
 ## `--leaderboard --report-format json`
 

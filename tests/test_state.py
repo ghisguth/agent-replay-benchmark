@@ -130,7 +130,7 @@ def run_main(*argv):
 
 
 def lines(path):
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return [json.loads(x) for x in f if x.strip()]
 
 
@@ -196,7 +196,7 @@ class Format(unittest.TestCase):
         self.write()
         recs = lines(self.path)
         del recs[0]["request"]["reasoning_effort"]  # an older header
-        with open(self.path, "w") as f:
+        with open(self.path, "w", encoding="utf-8") as f:
             f.write("".join(json.dumps(r) + "\n" for r in recs))
         raw, keys = state.load_state(self.path)
         self.assertEqual(sorted(raw[keys[0]["key"]]), ["C00", "C01", "C02"])
@@ -206,7 +206,7 @@ class Format(unittest.TestCase):
 
     def test_crash_keeps_everything_so_far(self):
         self.write(end=False)
-        with open(self.path, "a") as f:
+        with open(self.path, "a", encoding="utf-8") as f:
             f.write('{"type": "result", "id": "C03", "te')  # torn by a crash
         raw, keys = state.load_state(self.path)
         self.assertEqual(sorted(raw["h:1::m"]), ["C00", "C01", "C02"])
@@ -239,7 +239,7 @@ class Format(unittest.TestCase):
         self.assertEqual(labels, ["m", "n", "m #2"])
 
     def test_not_a_state_file(self):
-        with open(self.path, "w") as f:
+        with open(self.path, "w", encoding="utf-8") as f:
             f.write("hello\n")
         with self.assertRaises(ValueError):
             state.load_state(self.path)
@@ -250,7 +250,7 @@ class Format(unittest.TestCase):
         self.assertEqual(p, os.path.join("states", "splash-1a2b3c4d_unsloth-Qwen3.6-27B-Q4_coding_20261107-123005.jsonl"))
         p = state.default_path(self.tmp.name, {"kind": "generic", "version": None}, "m", "smoke", when)
         self.assertTrue(p.endswith("generic_m_smoke_20261107-123005.jsonl"))
-        open(p, "w").close()
+        open(p, "w", encoding="utf-8").close()
         p3 = state.default_path("states", TARGET["backend_info"], "m", "coding", when, {"temperature": 0.6, "reasoning_effort": "low"})
         self.assertRegex(p3, r"splash-1a2b3c4d_m_coding_t0\.6_e-low_\d{8}-\d{6}\.jsonl$")
         p5 = state.default_path("states", TARGET["backend_info"], "m", "coding", when,
@@ -489,6 +489,25 @@ class RegradeWarningTests(unittest.TestCase):
         self.assertEqual(blocks[0]["results"][self.cid]["eval_result"], "PASS")
         self.assertEqual(blocks[0]["results"][self.cid]["fail_reason"], "regraded")
 
+    def test_a_header_whose_selection_is_not_a_mapping_still_regrades(self):
+        """A header may hold a preset name, a list or nothing where the selection mapping belongs (an old writer
+        or a hand-edited file): regrade must read past that instead of crashing on it, and must read such a run
+        as an ordinary one -- no --own-compaction overlay gets built over it."""
+        self.copy_fixture_here()
+        from bench.cases import grading
+        for i, sel in enumerate(("full", ["full"], None)):
+            header = dict(self.header(), selection=sel)
+            r = {"type": "result", "id": self.cid, "eval_result": "FAIL", "fail_reason": "stale"}
+            p = self.write_jsonl([header, r], filename=f"n_sel_{i}.jsonl")
+            err = io.StringIO()
+            with mock.patch.object(grading, "grade", return_value=("PASS", "regraded")) as grade:
+                with contextlib.redirect_stderr(err):
+                    out = state.regrade({"header": header, "results": {self.cid: dict(r)}}, state_path=p)
+            self.assertEqual(out[:2], (0, None), sel)   # regraded with no failures
+            self.assertGreater(grade.call_count, 0, sel)
+            self.assertNotIn("warning", err.getvalue(), sel)
+            self.assertFalse(state.own_compaction_flag(header), sel)
+
     def test_the_fixture_given_as_explicit_is_used_when_no_folder_holds_it(self):
         own = write_fixture(self.fx, self.build, "own.json.gz")  # no searched folder holds own.json.gz
         own_sha = state.file_sha256(own)  # gzip stamps a time, so this file's digest is its own
@@ -634,6 +653,152 @@ class RegradeWarningTests(unittest.TestCase):
                                        state_path=state_path)[2:], ("changed", "fx.json.gz"))
 
 
+class RegradeOwnOverlayTests(unittest.TestCase):
+    """`--state` of an `--own-compaction` run re-grades the turns after the compaction, so it must do the context
+    checks against the summary *that run* wrote: the point of the mode is to see a path its own summary lost, and a
+    re-grade that reads the fixture's recorded summary reports a hallucination the run never made."""
+
+    PATH = "src/OwnOnly.cs"
+
+    def setUp(self):
+        from test_own_compaction import MINE, RECORDED, own_fixture  # the fixture that holds a real summary frame
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = self.tmp.name
+        old_fixtures = state.FIXTURES_DIR
+        state.FIXTURES_DIR = os.path.join(self.dir, "empty-shipped")
+        os.makedirs(state.FIXTURES_DIR)
+        self.addCleanup(setattr, state, "FIXTURES_DIR", old_fixtures)
+        state._fixture_cache.clear()
+        self.addCleanup(state._fixture_cache.clear)
+        state.set_explicit_fixture(None)
+        self.addCleanup(lambda: state.set_explicit_fixture(None))
+        # the model's summary names a path the recorded one never mentioned; the fixture is beside the state file
+        self.own_summary = MINE + "\nThe file to read next is %s." % self.PATH
+        self.assertNotIn(self.PATH, RECORDED)
+        fixture = own_fixture(n_epoch2=0)
+        fixture["turns"][4]["recorded_answer"]["tool_calls"] = [{"id": "c1", "type": "function",
+                                                                "function": {"name": "read",
+                                                             "arguments": json.dumps({"path": self.PATH})}}]
+        self.fx_path = write_fixture(fixture, self.dir, "own.json.gz")
+        self.state = os.path.join(self.dir, "own.jsonl")
+
+    def regrade(self, own, epoch1_calls=True):
+        """One re-grade pass over a two-result state file of that run: the compaction's own answer, and the turn
+        after it that read the path. Returns that turn's context counts."""
+        header = {"type": "run", "schema": 1, "suite": "coding",
+                  "fixture": {"file": "own.json.gz", "sha256": state.file_sha256(self.fx_path)},
+                  "backend": "h:1", "model": "m",
+                  "selection": {"own_compaction": True} if own else {"turns": [1, 7]}}
+        comp = {"id": "R004_main_c0", "eval_result": "PASS", "content": self.own_summary}
+        turn = {"id": "R005_main_e1_t000", "eval_result": "PASS", "content": "",
+                "tool_calls": [{"id": "c1", "type": "function",
+                                "function": {"name": "read", "arguments": json.dumps({"path": self.PATH})}}]
+                if epoch1_calls else None}
+        results = {"R004_main_c0": comp, "R005_main_e1_t000": turn}
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            out = state.regrade({"header": header, "results": results}, state_path=self.state)
+        self.assertEqual(err.getvalue(), "")           # the fixture is found and the block regrades cleanly
+        self.assertEqual(out[:2], (0, None), out)      # nothing failed to re-grade
+        return results["R005_main_e1_t000"].get("context") or {}
+
+    def test_an_own_run_is_checked_against_the_summary_it_wrote_and_not_the_recorded_one(self):
+        """The one comparison that says which summary the checks were made on: the path is known under the run's
+        own summary and unknown under the recorded one."""
+        own = self.regrade(own=True)
+        self.assertEqual(own.get("path_ok"), 1, own)          # its summary said it read the file
+        self.assertEqual(own.get("path_unknown"), 0, own)
+        plain = self.regrade(own=False)
+        self.assertEqual(plain.get("path_unknown"), 1, plain)  # the recorded history never showed the path
+        self.assertEqual(plain.get("path_ok"), 0, plain)
+
+    def test_the_flip_survives_the_shared_context_cache_being_asked_for_the_recorded_view(self):
+        """One fixture, one lazy context index: a re-grade of the recorded run fills that index in between, and the
+        own view must still be answered on its own summary. A cache that memoized the facts per pool index, or kept
+        an incremental cursor across overlays, answers this from the wrong history."""
+        from bench.cases import context_checks
+        first = self.regrade(own=True)
+        self.assertEqual(first.get("path_unknown"), 0, first)
+        recorded = list(state._fixture_cache.values())[0][1]   # the fixture object the report shares with regrade
+        context_checks.recorded_stats(recorded)               # the aggregate the report shows next to the run's
+        plain = self.regrade(own=False)
+        self.assertEqual(plain.get("path_unknown"), 1, plain)
+        again = self.regrade(own=True)
+        self.assertEqual(again.get("path_ok"), 1, again)
+        self.assertEqual(again.get("path_unknown"), 0, again)
+
+    def test_a_summary_the_fixture_does_not_hold_keeps_the_verdicts_the_run_made(self):
+        """The re-grade builds the overlay by searching the fixture's pool for the recorded summary, and a fixture
+        whose summary span was touched (redaction, a format pass) has none. Re-grading must then say so once and
+        leave the file's own verdicts alone: grading the requests after the compaction against a recorded summary
+        the run did not continue on is worse than not re-grading them, and a traceback out of `--state` is worse
+        still."""
+        from test_own_compaction import RECORDED, own_fixture
+        fixture = own_fixture(n_epoch2=0)
+        frame = fixture["messages"][2]["content"][1]["text"]
+        fixture["messages"][2]["content"][1]["text"] = frame.replace(RECORDED, "[summary redacted]")
+        fx = write_fixture(fixture, self.dir, "redacted.json.gz")
+        header = {"type": "run", "schema": 1, "suite": "coding",
+                  "fixture": {"file": "redacted.json.gz", "sha256": state.file_sha256(fx)},
+                  "backend": "h:1", "model": "m", "selection": {"own_compaction": True}}
+        # verdicts an older grading wrote, with the note the run left next to them: re-grading would rewrite both
+        results = {"R004_main_c0": {"id": "R004_main_c0", "eval_result": "FAIL", "fail_reason": "written by the run",
+                                    "content": self.own_summary, "notes": []},
+                   "R005_main_e1_t000": {"id": "R005_main_e1_t000", "eval_result": "FAIL",
+                                         "fail_reason": "written by the run", "content": "", "notes": []}}
+        kept = {k: dict(v) for k, v in results.items()}
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            out = state.regrade({"header": header, "results": results}, state_path=self.state)
+        note = err.getvalue()
+        self.assertIn("warning:", note)
+        self.assertIn(os.path.basename(self.state), note)                          # which file it is about
+        self.assertIn("is not in the fixture's message pool", note)                # and why nothing was re-graded
+        self.assertEqual(out[:2], (0, None), out)                                  # not reported as failed grading
+        self.assertEqual(out[2:], ("none", None), out)
+        self.assertEqual(results, kept)                                            # the stored verdicts survived
+
+
+class OwnCompactionRunHeaderOnlyTests(unittest.TestCase):
+    """An `--own-compaction` state file is refused as a reference from its header line alone: reading its blocks
+    would re-grade it against a fixture whose recorded summary its own answers replaced. A file whose later lines
+    cannot be read must still be recognized — recognizing it only after a full read turns a clean refusal into a
+    half-read file, which is exactly what `tools/build_checks.py` must not put into the sidecar."""
+
+    def write(self, name, own=True, tail=('{"type": "result", "id": "R1",\n',   # a line torn by a crash
+                                          'not json at all\n',
+                                          '{"type": "result"}\n')):
+        path = os.path.join(self.tmp.name, name)
+        header = {"type": "run", "schema": 1, "suite": "coding", "model": "m", "backend": "h:1",
+                  "fixture": {"file": "conv-3.json.gz", "sha256": "0" * 64},
+                  "selection": {"own_compaction": True} if own else {"turns": [1, 7]}}
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(json.dumps(header) + "\n")
+            for ln in tail:
+                f.write(ln)
+        return path
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_a_file_whose_blocks_cannot_be_read_is_still_recognized(self):
+        self.assertTrue(state.own_compaction_run(self.write("own.jsonl", own=True)))
+
+    def test_the_same_tail_on_a_teacher_forced_file_is_not(self):
+        self.assertFalse(state.own_compaction_run(self.write("plain.jsonl", own=False)))
+
+    def test_a_broken_file_whose_header_is_readable_never_has_its_blocks_read(self):
+        """`tools/build_checks.py` answers an own run from the header and hands it no blocks: its reference-set
+        rebuild must not fall through into the block reader just because the blocks are unreadable."""
+        from tools import build_checks
+        path = self.write("own.jsonl")
+        with mock.patch("bench.state.read_blocks", side_effect=AssertionError("the blocks were read")):
+            header, sha, blocks = build_checks.read_header(path)
+        self.assertTrue(state.own_compaction_flag(header))
+        self.assertEqual(sha, "0" * 64)
+        self.assertEqual(blocks, [])   # and no half-read results behind it
+
+
 class StateWriterTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -715,7 +880,7 @@ class StateWriterTest(unittest.TestCase):
 
     def test_file_sha256_caching(self):
         fpath = os.path.join(self.tmp.name, "hash_test.txt")
-        with open(fpath, "w") as f:
+        with open(fpath, "w", encoding="utf-8") as f:
             f.write("hello")
         h1 = state.file_sha256(fpath)
         h2 = state.file_sha256(fpath)
@@ -759,7 +924,7 @@ class RouteChange(unittest.TestCase):
             w.write(state.result_record(metrics(0)))
             w.close()
             self.assertEqual(sent[-1], "http://h:1/v1/chat/completions")
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 recs = [json.loads(line) for line in f]
             self.assertEqual([r["type"] for r in recs], ["run", "route", "result"])
             self.assertEqual(recs[0]["endpoint"], "http://h:1/api/v0")  # the line on disk keeps the old route

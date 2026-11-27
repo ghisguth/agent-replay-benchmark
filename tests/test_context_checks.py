@@ -36,8 +36,12 @@ def _call(name, args):
     return {"id": "c_" + name, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
 
 
-def _make_fixture_case(messages, recorded_calls=(), stream="main", epoch=0, turn=0, turns=None, checks=None):
-    pool = list(messages)
+def _make_fixture_case(messages, recorded_calls=(), stream="main", epoch=0, turn=0, turns=None, checks=None, fx=None):
+    """A case on a synthetic fixture. Given `fx`, an entry is added to an existing fixture instead, so two cases
+    share one fixture and the one lazy context cache behind it (see OwnOverlayTests)."""
+    if fx is None:
+        fx = {"turns": list(turns) if turns is not None else [], "messages": list(messages), "checks": checks or {}}
+    pool = fx["messages"]
     entry = {
         "id": f"{stream}/e{epoch}",
         "stream": stream,
@@ -51,7 +55,8 @@ def _make_fixture_case(messages, recorded_calls=(), stream="main", epoch=0, turn
         "params": {"max_completion_tokens": 1000},
         "recorded_answer": {"content": "", "tool_calls": list(recorded_calls) or None},
     }
-    fx = {"turns": list(turns) if turns is not None else [entry], "messages": pool, "checks": checks or {}}
+    if turns is None:
+        fx["turns"].append(entry)
     return replay.make_case(fx, len(fx["turns"]), entry), fx
 
 
@@ -211,6 +216,91 @@ class SyntheticContextCheckTests(unittest.TestCase):
         self.assertEqual(v, "PASS", r)
         self.assertEqual(m["context"]["edit_ok"], 2)
         self.assertEqual(m["context"]["edit_no_match"], 0)
+
+
+class OwnOverlayTests(unittest.TestCase):
+    """--own-compaction: the reference-free context checks of a run are made against the compaction summary that
+    run itself wrote (the overlay), and only while that overlay is set."""
+
+    HALLUCINATED = "src/Hallucinated.cs"
+
+    def _pool_with_summary_slot(self):
+        # pool index 3 is where an --own-compaction run sends its own summary instead of the recorded one
+        return [
+            {"role": "system", "content": "Working on repository."},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "t1", "type": "function", "function": {"name": "read",
+                 "arguments": json.dumps({"path": "src/App.cs"})}}]},
+            {"role": "tool", "tool_call_id": "t1", "content": "alpha\nbeta\ngamma\n"},
+            {"role": "user", "content": "[Recorded compaction summary of the conversation so far.]"},
+        ]
+
+    def _read_hallucinated(self):
+        return [_call("read", {"path": self.HALLUCINATED})]
+
+    def _plan(self, view):
+        """A stand-in for an `--own-compaction` plan: what `check_case` reads off the case is `context_view`, and
+        `affects` names the cases the overlay reaches — the cases of these two tests all sit after the compaction.
+        The position rule itself is pinned against a real `replay.OwnCompaction` below."""
+        return type("Overlay", (), {"context_view": view, "affects": lambda self, case: True})()
+
+    def test_a_case_carrying_the_slot_before_its_compaction_keeps_the_recorded_history(self):
+        """`_overlay_of` must apply the position rule `dependents` and `slots` apply. A fixture whose history does not
+        follow the compaction (only a hand-made selection does it) can carry the summary slot in a case that runs
+        *before* it: that request was never sent that summary, so its counts are made against the recorded history.
+        Answering them from the overlay counts a path only the model's own summary names as known for a request that
+        never had it, which is the same lie the overlay was built to stop."""
+        from test_own_compaction import MINE, own_fixture  # the fixture that holds a real summary frame
+        fixture = own_fixture()
+        fixture["turns"][2]["messages"] = [0, 1, 2]  # main_turn_1 carries the slot, and no compaction before it
+        cs = [replay.make_case(fixture, p, e) for p, e in replay.select_entries(fixture)]
+        own = replay.OwnCompaction(fixture, cs, name="own")
+        cs = replay.with_own_overlay(cs, own)
+        own.after_case(next(tc for tc in cs if tc["kind"] == "compaction"),
+                       {"content": MINE + "\nNext: read %s." % self.HALLUCINATED, "eval_result": "PASS"})
+        pre = cs[2]
+        self.assertIn(2, pre["entry"]["messages"])
+        self.assertFalse(own.affects(pre))
+        counts, _ = context_checks.check_case(pre, [("read", {"path": self.HALLUCINATED})])
+        self.assertEqual(counts["path_ok"], 0)
+        self.assertEqual(counts["path_unknown"], 1, counts)  # the history it was really sent on
+        after = next(tc for tc in cs if tc["kind"] == "turn" and tc["epoch"] == 1)
+        self.assertTrue(own.affects(after))
+        counts, _ = context_checks.check_case(after, [("read", {"path": self.HALLUCINATED})])
+        self.assertEqual(counts["path_ok"], 1, counts)
+        self.assertEqual(counts["path_unknown"], 0, counts)
+
+    def test_overlay_makes_its_paths_known_and_a_run_without_one_keeps_theirs_unknown(self):
+        """An --own-compaction run's checks must see the summary that run wrote, or a path that summary lost is
+        miscounted as hallucinated; and the overlay must not leak to another case of the same fixture."""
+        msgs = self._pool_with_summary_slot()
+        calls = self._read_hallucinated()
+        case, fx = _make_fixture_case(msgs, calls)
+        _, _, m = _grade(case, calls)
+        self.assertEqual(m["context"]["path_unknown"], 1)  # the recorded history never showed the path
+        case["own_compaction"] = self._plan({3: {"role": "user",
+                                                 "content": "Summary: the conversation read src/Hallucinated.cs."}})
+        _, _, m = _grade(case, calls)
+        self.assertEqual(m["context"]["path_ok"], 1)
+        self.assertEqual(m["context"]["path_unknown"], 0)  # now graded on the run's own summary
+        case2, _ = _make_fixture_case(msgs, calls, fx=fx)  # fresh case on the very same fixture, no overlay
+        _, _, m = _grade(case2, calls)
+        self.assertEqual(m["context"]["path_unknown"], 1)  # the run before it is not its history
+
+    def test_second_overlay_is_not_answered_from_the_first_run_s_index(self):
+        """Two runs of one fixture must never be graded against each other's summary: an incremental context
+        index built on overlay A must be rebuilt, not reused, once overlay B replaces it."""
+        msgs = self._pool_with_summary_slot()
+        calls = self._read_hallucinated()
+        case, fx = _make_fixture_case(msgs, calls)
+        case["own_compaction"] = self._plan({3: {"role": "user",
+                                                 "content": "Summary: the conversation read src/Hallucinated.cs."}})
+        _, _, m = _grade(case, calls)
+        self.assertEqual(m["context"]["path_unknown"], 0)  # index now carries overlay A's summary
+        case2, _ = _make_fixture_case(msgs, calls, fx=fx)  # fresh case, same fixture, different summary
+        case2["own_compaction"] = self._plan({3: {"role": "user", "content": "Summary: work on the build scripts."}})
+        _, _, m = _grade(case2, calls)
+        self.assertEqual(m["context"]["path_unknown"], 1)  # overlay B's history, not overlay A's leftovers
 
 
 class RenderingUndoAndPathTests(unittest.TestCase):

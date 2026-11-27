@@ -56,7 +56,7 @@ def case_record(r):
     gaps = r.get("gaps")
     rep = r.get("reasoning_repeat")
     comp = r.get("compaction")
-    return {
+    rec = {
         "id": r.get("id"),
         "stream": r.get("stream"),
         "kind": r.get("kind"),
@@ -84,6 +84,9 @@ def case_record(r):
         "ref": dict(ref_d) if isinstance(ref_d, dict) else None,
         "compaction": dict(comp) if isinstance(comp, dict) else None,
     }
+    if r.get("own_summary"):  # --own-compaction: only this request ran on the summary the model wrote
+        rec["own_summary"] = True
+    return rec
 
 
 def summary_data(results, floor=None):
@@ -93,7 +96,7 @@ def summary_data(results, floor=None):
     at = R.accepted_tool_share(res_list)
     ot = R.on_target_share(res_list)
     ctx = compare.context_totals(res_list)
-    return {
+    out = {
         "requests": len(res_list),
         "verdicts": R.verdict_counts(res_list),
         "same_tools_pct": R.tools_agreement(res_list),
@@ -107,6 +110,10 @@ def summary_data(results, floor=None):
         "reference": ref.stats(res_list, floor=floor),
         "anomaly_kinds": R.anomaly_kinds(res_list)["rows"],
     }
+    own = compare.own_compaction_split(res_list)
+    if own is not None:  # the split of --own-compaction: the epoch the model's own summary reaches
+        out["own_compaction"] = own
+    return out
 
 
 def append_data(label, results):
@@ -165,7 +172,7 @@ def comparison_data(base_run, comparison, floor=None):
         {"id": cid, "baseline": bv, "verdict": v}
         for cid, bv, v in R.verdict_changes(comparison.this_results, comparison.base_results)
     ]
-    return {
+    out = {
         "common_requests": len(comparison.ids),
         "baseline_requests": comparison.n_base,
         "run_requests": comparison.n_this,
@@ -181,6 +188,10 @@ def comparison_data(base_run, comparison, floor=None):
         "deltas": deltas,
         "verdict_changes": changes,
     }
+    own = compare.own_compaction_split(comparison.this_results, comparison.base_results)
+    if own is not None:  # --own-compaction against another run: the paired difference over the turns it reaches
+        out["this"]["own_compaction"] = own
+    return out
 
 
 def report_document(runs):
@@ -206,8 +217,8 @@ def _csv_val(v):
     return v
 
 
-def _csv_row(model, state_file, r):
-    """Build one flat CSV dict matching ``CASES_CSV_FIELDS`` from a result dict."""
+def _csv_row(model, state_file, r, fieldnames=CASES_CSV_FIELDS):
+    """Build one flat CSV dict matching `fieldnames` (default `CASES_CSV_FIELDS`) from a result dict."""
     rec = case_record(r)
     ref_d = rec["ref"] or {}
     names = rec["tool_names"]
@@ -238,23 +249,34 @@ def _csv_row(model, state_file, r):
         "ref_calls": ref_d.get("calls"),
         "ref_sim": ref_d.get("sim"),
     }
-    return {k: _csv_val(row[k]) for k in CASES_CSV_FIELDS}
+    if rec.get("own_summary"):  # --own-compaction: this row ran on the summary the model wrote at the compaction
+        row["own_summary"] = True
+    return {k: _csv_val(row.get(k)) for k in fieldnames}
+
+
+def _csv_fieldnames(rows):
+    """`CASES_CSV_FIELDS`, plus `own_summary` when any row carries it: a run without --own-compaction writes exactly
+    the CSV it always wrote, an own run names which of its rows ran on the model's own summary."""
+    if any(r.get("own_summary") for r in rows):
+        return CASES_CSV_FIELDS + ("own_summary",)
+    return CASES_CSV_FIELDS
 
 
 def export_cases_csv(path, targets, raw_results):
-    """Write per-case rows for all targets as UTF-8 CSV to ``path``, overwriting any existing file."""
+    """Write per-case rows for all targets as UTF-8 CSV to `path`, overwriting any existing file."""
     dirname = os.path.dirname(path)
+    fieldnames = _csv_fieldnames([r for res in raw_results.values() for r in res.values() if isinstance(r, dict)])
     try:
         if dirname:
             os.makedirs(dirname, exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=CASES_CSV_FIELDS, lineterminator="\n")
+            writer = csv.DictWriter(f, fieldnames=fieldnames, lineterminator="\n")
             writer.writeheader()
             for t in targets:
                 h = t.get("header") or {}
                 model = h.get("model") or t.get("name") or ""
                 state_file = os.path.basename(t["state_path"]) if t.get("state_path") else ""
                 for r in (raw_results.get(t["key"]) or {}).values():
-                    writer.writerow(_csv_row(model, state_file, r))
+                    writer.writerow(_csv_row(model, state_file, r, fieldnames))
     except OSError as e:
         raise UserError("cannot write CSV %s: %s" % (path, e.strerror or e))

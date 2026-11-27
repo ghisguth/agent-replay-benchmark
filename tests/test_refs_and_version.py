@@ -173,6 +173,39 @@ class AddRefLink(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertFalse(os.path.islink(self.src))
 
+    def test_main_refuses_an_own_compaction_run(self):
+        """Such a run continues after its compaction on a summary that run itself wrote, so the requests past it are
+        another history than the fixture's: refused before anything is written, --force and an existing destination
+        notwithstanding."""
+        own = touch(os.path.join(self.states, "own.jsonl"),
+                    json.dumps({"type": "run", "schema": 1, "suite": "coding", "model": "m", "preset": "full",
+                                "selection": {"max_context": 200000, "own_compaction": True}}) + "\n" +
+                    json.dumps({"type": "result", "id": "main/0/turn/0", "content": "", "eval_result": "PASS"}) + "\n")
+        dest = touch(os.path.join(self.refs, "own.jsonl"), "left alone\n")
+        checks = os.path.join(self.tmp.name, "fx.checks.json")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = add_ref.main(["--force", "--hosts", os.path.join(self.tmp.name, "h.json"), "--refs-dir", self.refs,
+                               "--states-dir", self.states, "--checks", checks, own])
+        self.assertEqual(rc, 1, err.getvalue())
+        text = err.getvalue()
+        self.assertIn("own compaction", text)
+        self.assertIn("not a reference", text)
+        self.assertIn("not added: %s" % own, text)
+        with open(dest, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "left alone\n")     # --force does not reach a run that is never a reference
+        self.assertFalse(os.path.islink(own))              # the source is left where it was, not symlinked
+        self.assertFalse(os.path.exists(os.path.join(self.states, "review")))
+        self.assertFalse(os.path.exists(checks))           # nothing was rebuilt
+
+    def test_own_compaction_run_reads_the_header_only_and_never_raises(self):
+        self.assertTrue(add_ref.own_compaction_run('{"selection": {"own_compaction": true}}\n'))
+        self.assertFalse(add_ref.own_compaction_run('{"selection": {"own_compaction": false}}\n'))
+        self.assertFalse(add_ref.own_compaction_run("orig\n"))                    # first line is not JSON at all
+        self.assertFalse(add_ref.own_compaction_run("[1, 2]\n"))                  # JSON, but no header mapping
+        self.assertFalse(add_ref.own_compaction_run('{"selection": "full"}\n'))   # the usual odd shape of it
+        self.assertFalse(add_ref.own_compaction_run(""))
+
 
 class TriageRefs(unittest.TestCase):
     def test_ref_symlink_shown_as_ref_and_review_ignored(self):
@@ -331,6 +364,12 @@ class RefSetReport(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
         return path
+
+    def own_ref(self, name, model="unsloth/Qwen3.8-Flash-Next-GGUF"):
+        """A state file of this fixture whose header records `--own-compaction`. It reads a path no ordinary run
+        reads, so a set that took it in is measurably different from one that did not."""
+        blocks = [{cid: {"tool_calls": [call("read", '{"path": "from-own-run.py"}')]} for cid in self.cids}]
+        return self.ref(name, model, self.cids, header={"selection": {"own_compaction": True}}, blocks=blocks)
 
     def run_blocks(self, name, model, verdicts):
         """One `matched` entry of `collect`, its blocks written by hand (no file, so nothing is re-graded):
@@ -827,6 +866,73 @@ class RefSetReport(unittest.TestCase):
         rep = self.report([a, b])
         self.assertEqual([r["selection"] for r in rep["runs"]], ["full", "full"])
         self.assertEqual([r["temperature"] for r in rep["runs"]], [0.6, None])
+
+    def test_own_compaction_run_neither_enters_the_sidecar_nor_moves_its_targets(self):
+        """Its steps after the compaction rest on a summary no other run has, so the sidecar of the two ordinary
+        runs must not move when it is named beside them - and the skip must be said out loud."""
+        a = self.ref("ka.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids)
+        b = self.ref("kb.jsonl", "Meta-Llama/Llama-3.3-70B:Q4_K_M", self.cids)
+        own = self.own_ref("kown.jsonl")
+        plain = os.path.join(self.dir, "plain.checks.json")
+        given = os.path.join(self.dir, "given.checks.json")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(build_checks.main(["--fixture", self.fx, "--checks", plain, a, b]), 0)
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = build_checks.main(["--fixture", self.fx, "--checks", given, a, b, own])
+        self.assertEqual(rc, 0, err.getvalue())
+        with open(plain, encoding="utf-8") as f:
+            without = json.load(f)
+        with open(given, encoding="utf-8") as f:
+            with_own = json.load(f)
+        self.assertEqual(with_own["accepted"], without["accepted"])
+        self.assertEqual(with_own["accepted_targets"], without["accepted_targets"])
+        self.assertEqual(with_own["accepted_ref_files"], without["accepted_ref_files"])
+        self.assertNotIn("kown.jsonl", with_own["accepted_ref_files"])
+        self.assertNotIn("kown.jsonl", " ".join(with_own["accepted_refs"]))
+        self.assertNotIn("from-own-run", json.dumps(with_own["accepted_targets"]))
+        self.assertIn(own, err.getvalue())            # named on stderr, with the reason
+        self.assertIn("own-compaction", err.getvalue())
+
+    def test_matching_refs_and_the_shortfall_rule_do_not_count_it(self):
+        """`refs_of_fixture` asks the same question `tools/add_ref.py` asks before it copies a run in, so a fixture
+        cannot reach its minimum of reference runs with such a file in the count."""
+        a = self.ref("fa.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", self.cids)
+        own = self.own_ref("fown.jsonl")
+        refs = build_checks.read_refs([a, own])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            paths = [p for p, _, _ in build_checks.matching_refs(self.fx, refs)]
+            matched, problem = build_checks.refs_of_fixture(self.fx, refs)
+        self.assertEqual(paths, [a])
+        self.assertEqual([p for p, _, _ in matched], [a])
+        self.assertIn("need at least 2 reference states on fixture fx", problem)
+        self.assertIn("of 2 given, 1 are on it", problem)
+        self.assertIn(own, err.getvalue())
+        self.assertIn("own-compaction", err.getvalue())
+
+    def targets(self, ref_paths):
+        """The accepted targets a rebuild would write from these reference states."""
+        return build_checks._build_all(self.fx_data, ref_paths, min_runs=build_checks.MIN_RUNS)[1]
+
+    def test_accepted_targets_skip_it_when_the_paths_are_named_by_hand(self):
+        """`_build_all` (behind `build` and the sidecar's accepted_targets) reads the state files itself, so the
+        refusal is there too: an explicit path list cannot bring such a run's targets in behind `matching_refs`. The
+        control says it is the flag that costs the run and not what it answers: the same calls from an ordinary run do
+        move the targets."""
+        own = self.own_ref("hown.jsonl")
+        control = self.ref("hctl.jsonl", "openai/gpt-5.1-codex", self.cids,
+                           blocks=[{cid: {"tool_calls": [call("read", '{"path": "from-own-run.py"}')]}}
+                                   for cid in self.cids])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            with_own = self.targets([own])
+            without = self.targets([])
+            with_control = self.targets([control])
+        self.assertEqual(with_own, without)
+        self.assertIn("from-own-run", json.dumps(with_control))
+        self.assertIn(own, err.getvalue())
+        self.assertIn("not a reference", err.getvalue())
 
     def test_rebuild_loop_says_the_report_failed_when_the_sidecar_is_written(self):
         """A failure after the write must not be reported as if nothing had been written."""

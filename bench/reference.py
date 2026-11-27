@@ -19,7 +19,7 @@ from . import fmt as F
 from . import noise
 from .baseline import check_baseline, load_baseline
 from .cases import grading, vocabulary
-from .state import file_sha256, model_label, with_note
+from .state import file_sha256, model_label, own_compaction_flag, with_note
 from .utils import UserError, is_case_suite
 
 MATCHES = ("step", "targets", "calls", "exact")
@@ -151,10 +151,30 @@ def thinking_warning(ref_run, run_header, run_name=None):
     return "--reference: different %s" % "; ".join(diffs)
 
 
+def own_condition_warning(ref_run, run_header, run_name=None):
+    """One line when either side of the comparison is an `--own-compaction` run: after the compaction the own side
+    continued on the summary it wrote itself and the other on the recorded one, so from that request on the two
+    sides answer from different histories; None when neither side is."""
+    if ref_run is None:
+        return None
+    run_own, ref_own = own_compaction_flag(run_header), own_compaction_flag(ref_run.header)
+    if not run_own and not ref_own:
+        return None
+    who = run_name or "this run"
+    run_side = ("%s continued after the compaction on the summary it wrote itself" % who if run_own
+                else "%s continued after the compaction on the recorded summary" % who)
+    ref_side = ("the reference continued on the summary it wrote itself" if ref_own
+                else "the reference continued on the recorded summary")
+    return ("--reference: %s, while %s: the requests after the compaction were answered from different histories, "
+            "so the target and step agreement below does not compare two runs of the same history"
+            % (run_side, ref_side))
+
+
 def warnings(ref_run, run_header, match, run_name=None):
     """All warnings for judging a run against `ref_run`."""
     return [w for w in (temperature_warning(ref_run, run_header, match, run_name=run_name),
-                        thinking_warning(ref_run, run_header, run_name=run_name)) if w]
+                        thinking_warning(ref_run, run_header, run_name=run_name),
+                        own_condition_warning(ref_run, run_header, run_name=run_name)) if w]
 
 
 # -- one answer against another ------------------------------------------------------------------------------

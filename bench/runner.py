@@ -90,11 +90,19 @@ def _skip_metrics(tc, reason):
 
 
 def _replay_fields(tc):
-    """Extra result fields of a replay case (empty for the other suites)."""
-    if tc.get("fixture") is not None:
-        return {k: tc.get(k) for k in ("stream", "kind", "epoch", "turn", "recorded_prompt_tokens",
-                                       "recorded_output_tokens", "recorded_tools")}
-    return {}
+    """Extra result fields of a replay case (empty for the other suites). `own_summary` marks a request whose prompt
+    would have carried the model's own compaction summary (--own-compaction): it is graded the same way, but
+    comparing it with the recording compares an agent that saw a different history, so the report shows those
+    requests apart. A request the run then skipped carries the mark too — what it would have been built on is still
+    true of it — and the report's counts line separates the ones that ran from the ones that did not."""
+    if tc.get("fixture") is None:
+        return {}
+    fields = {k: tc.get(k) for k in ("stream", "kind", "epoch", "turn", "recorded_prompt_tokens",
+                                     "recorded_output_tokens", "recorded_tools")}
+    own = tc.get("own_compaction")
+    if own is not None and own.affects(tc):
+        fields["own_summary"] = True
+    return fields
 
 
 def _thinking_flag(thinking):
@@ -221,9 +229,15 @@ def _resume_plan(path, mode, replay, targets, test_cases):
     ids = {tc["id"] for tc in test_cases}
     loaded = {i: m for i, m in results.items() if i in ids and "error" not in m}
     todo = {tc["id"] for tc in test_cases if tc["id"] not in loaded}
+    if replay is not None and replay.get("own_compaction") and test_cases:
+        # the requests an errored compaction halted are sent with it: it is decided again, and so are they
+        halted = _own_compaction(replay, test_cases[0]["fixture"], test_cases).halted_by(loaded, todo)
+        todo |= halted
+        loaded = {i: m for i, m in loaded.items() if i not in halted}
+        results = {i: m for i, m in results.items() if i not in halted}  # a halted compaction is decided anew too
     print("resuming %s: %d of %d cases done, %d to run" % (report.rel_path(path), len(loaded), len(test_cases), len(todo)),
           file=sys.stderr, flush=True)
-    return {"path": path, "loaded": loaded, "todo": todo}
+    return {"path": path, "loaded": loaded, "todo": todo, "stored": results}
 
 
 def _case_state_path(path, model, taken, n_targets=1, repeat_index=None):
@@ -309,7 +323,8 @@ def _open_state(ctx, tr):
         path = state_mod.default_path(ctx.states_dir, target.get("backend_info"), target["name"], ctx.mode,
                                       when=ctx.run_started, request=pass_request, dev=target.get("device"),
                                       preset=ctx.preset, note=ctx.run_note, model_info=target.get("model_info"),
-                                      repeat_index=tr.pass_index, fixture=ctx.replay["fixture"] if ctx.replay else None)
+                                      repeat_index=tr.pass_index, fixture=ctx.replay["fixture"] if ctx.replay else None,
+                                      own_compaction=bool(ctx.own_compaction))
     writer = state_mod.StateWriter(path)
     writer.write(hdr)
     return writer, path
@@ -400,10 +415,25 @@ def _start_target(ctx, tr):
     return results, deferred, ref_run
 
 
-def _case_metrics(ctx, tr, tc, idx, hist, prog, results):
-    """Send one case (or skip it) and grade the answer."""
+def _own_cases(ctx):
+    """(the cases this (model, pass) runs, its --own-compaction overlay or None). The overlay is built here and held by
+    this run's own copies of the selection's cases. It is not on the run context, and nothing of another target's run
+    is in it: the summary an overlay carries is the answer this run wrote, and the next model or the next pass must
+    answer the compaction itself. The cases are shallow copies, so the selection the other targets run is untouched."""
+    if ctx.own_compaction is None:
+        return ctx.test_cases, None
+    own = ctx.own_compaction.new_run(stored=ctx.resume["stored"] if ctx.resume else None)
+    return replay_cases.with_own_overlay(ctx.test_cases, own), own
+
+
+def _case_metrics(ctx, tr, tc, idx, hist, prog, results, own=None):
+    """Send one case (or skip it) and grade the answer. `own` is this run's --own-compaction overlay, or None: a
+    compaction's answer becomes the summary of the requests that follow it, and a request that would run on a
+    summary that never came is skipped."""
     target = tr.target
     skip = replay_cases.skip_reason(tc, target, ctx.max_context)
+    if skip is None and own is not None:
+        skip = own.skip_reason(tc)  # its summary is gone: this request would run on history the model never wrote
     if skip:
         return _skip_metrics(tc, skip)
     live = live_state(tc, hist, ctx.progress_policy, target)
@@ -421,9 +451,16 @@ def _case_metrics(ctx, tr, tc, idx, hist, prog, results):
     return metrics
 
 
-def _record_case(ctx, tr, tc, metrics, results, hist, prog, ref_run, deferred):
+def _record_case(ctx, tr, tc, metrics, results, hist, prog, ref_run, deferred, own=None):
     """Keep one case's result in order, write it to the state file, judge it against the reference, and show it."""
     target, out = tr.target, ctx.out
+    if own is not None:  # a compaction's answer becomes the summary of the requests that follow it, and a
+        # compaction that never got sent (its prompt did not fit the server's context, see skip_reason) halts them
+        # too: without that the run would go on with the recorded summary, mark those requests `own_summary`
+        # anyway, and report a mode that never ran as one that came out even with the recording.
+        comp = own.after_case(tc, metrics)
+        if comp is not None and comp["halt"]:
+            report.warn(own.halt_note(comp))
     results[tc["id"]] = metrics
     if ctx.resume:  # fixture order, whatever was loaded and what is new
         order = {c["id"]: i for i, c in enumerate(ctx.test_cases)}
@@ -460,18 +497,19 @@ def _run_target(ctx, tr, rules=None):
     prog = {"done": len(ctx.resume["loaded"]) if ctx.resume else 0, "total": len(ctx.test_cases), "t0": time.time(),
             "t_last": time.time(), "cache": None, "n_ctx": target.get("n_ctx")}
     hist = {"tps": [], "prev": {}, "last": {}}  # for the prefill estimate of the live line
+    cases, own = _own_cases(ctx)
     if ctx.resume:  # the loaded results are done: shown, and they feed the prefill estimate
-        for tc in ctx.test_cases:
+        for tc in cases:
             m = ctx.resume["loaded"].get(tc["id"])
             if m is not None:
                 results[tc["id"]] = m
                 note_finished(tc, m, hist)
                 out.case_loaded(target, m, tr.has_stats)
-    for idx, tc in enumerate(ctx.test_cases, 1):
+    for idx, tc in enumerate(cases, 1):
         if ctx.resume and tc["id"] not in ctx.resume["todo"]:
             continue
-        metrics = _case_metrics(ctx, tr, tc, idx, hist, prog, results)
-        _record_case(ctx, tr, tc, metrics, results, hist, prog, ref_run, deferred)
+        metrics = _case_metrics(ctx, tr, tc, idx, hist, prog, results, own)
+        _record_case(ctx, tr, tc, metrics, results, hist, prog, ref_run, deferred, own)
 
     if deferred and not tr.started:  # no case produced a result: plain columns
         out.target_start(target, False, ctx.test_cases, tr.base_run)
@@ -488,10 +526,11 @@ def _run_target(ctx, tr, rules=None):
 
 
 def _select_cases(mode, target_test_ids, replay, out, warm=False):
-    """(test cases, one-line summary of a replay selection or None) of the run; a UserError for an empty or unknown one."""
+    """(test cases, one-line summary of a replay selection or None, the run's fixture or None) of the run; a UserError
+    for an empty or unknown one."""
     if replay is None:
         try:
-            return select_cases(target_test_ids, suite=mode, warm=warm), None
+            return select_cases(target_test_ids, suite=mode, warm=warm), None, None
         except ValueError as missing:
             raise UserError("test ID(s) not found: %s" % missing)
     try:
@@ -508,7 +547,17 @@ def _select_cases(mode, target_test_ids, replay, out, warm=False):
     out.set_fixture(fixture)
     if not test_cases:
         raise UserError("the selection is empty (check --max-context, --turns and --no-subagents)")
-    return test_cases, summary
+    return test_cases, summary, fixture
+
+
+def _own_compaction(replay, fixture, test_cases):
+    """The `--own-compaction` plan of a run, or None without the flag: an overlay of the selection built once, here,
+    before any request is sent (`_resume_plan` builds a throwaway one to find the rows a compaction halted), so a
+    selection that cannot use the mode, or a fixture whose summary is not in the pool verbatim, is an error before
+    a server is contacted. It is never the overlay a request is built on: `_own_cases` builds one per (model, pass),
+    because an overlay holds the summaries of the run that wrote them."""
+    return replay_cases.OwnCompaction(fixture, test_cases,
+                                      name=replay_cases.fixture_stem(replay["fixture"]))
 
 
 def _fixture_vocab(replay):
@@ -572,8 +621,12 @@ def run_benchmark(mode, target_test_ids=None,
     if noise_floor_path:
         if not reference_path:
             raise UserError("--noise-floor needs --reference")
-        floor = noise.load_floor(noise_floor_path, mode, fixture_sha)
-    test_cases, selection_summary = _select_cases(mode, target_test_ids, replay, out, warm=depth_warm)
+        # this run is an own run when it asked for the mode: `_own_compaction` raises before any request is sent on
+        # a selection the mode cannot use, so the flag is the condition the run will carry in its header.
+        floor = noise.load_floor(noise_floor_path, mode, fixture_sha,
+                                 own=bool(replay and replay.get("own_compaction")))
+    test_cases, selection_summary, fixture = _select_cases(mode, target_test_ids, replay, out, warm=depth_warm)
+    own_compaction = _own_compaction(replay, fixture, test_cases) if replay and replay.get("own_compaction") else None
 
     spinner = ProgressAnimation()
     chatter = _chatter()
@@ -597,6 +650,9 @@ def run_benchmark(mode, target_test_ids=None,
     if replay is not None:
         selection = {"max_context": replay.get("max_context"), "no_subagents": replay.get("no_subagents", False),
                      "turns": list(replay["turns"]) if replay.get("turns") else None}
+        if own_compaction is not None:  # an own-compaction run is another condition than a teacher-forced one
+            selection["own_compaction"] = True
+    resume_plan = _resume_plan(resume, mode, replay, targets, test_cases) if resume else None
     infos = [R.run_info(mode, t, request_settings, selection, selection_summary, run_note, preset) for t in targets]
     if repeat > 1:
         for info in infos:
@@ -606,9 +662,9 @@ def run_benchmark(mode, target_test_ids=None,
 
     ctx = SimpleNamespace(
         mode=mode, out=out, spinner=spinner, progress_policy=PromptProgress(prompt_progress), test_cases=test_cases,
-        resume=_resume_plan(resume, mode, replay, targets, test_cases) if resume else None, baseline=baseline,
+        resume=resume_plan, baseline=baseline,
         reference=reference, noise_floor=floor, infos={t["key"]: i for t, i in zip(targets, infos)},
-        replay=replay, preset=preset, run_note=run_note,
+        replay=replay, preset=preset, run_note=run_note, own_compaction=own_compaction,
         selection=selection, request_settings=request_settings, cmdline=cmdline, run_started=datetime.now(),
         save_state=save_state, state_file=state_file, states_dir=states_dir or paths.default_states_dir(),
         reasoning_effort=reasoning_effort, thinking=thinking, temperature=temperature, seed=seed, repeat=repeat,

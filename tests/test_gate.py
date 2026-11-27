@@ -30,12 +30,14 @@ BIT4_FULL = os.path.join(ROOT, "fixtures", "refs",
 
 
 def res(tid, ev="PASS", dec=10.0, pre=100.0, ttft=50.0, wall=1000.0, cached=50, prompt=100, tokens=5,
-        in_line=True, matches=True):
-    """One judged case's metrics, as the runner's results carry them."""
+        in_line=True, matches=True, own=False):
+    """One judged case's metrics, as the runner's results carry them; `own` marks a request whose prompt carried
+    the summary the model wrote at the compaction (`--own-compaction`)."""
     return {"id": tid, "eval_result": ev, "native_decode_tps": dec, "native_prefill_tps": pre,
             "native_ttft_ms": ttft, "ttft_ms": ttft, "wall_ms": wall, "total_ms": wall, "tokens": tokens,
             "prompt_tokens": prompt, "cached_tokens": cached, "kind": "chat", "matches_recorded": matches,
-            "in_line": in_line, "ref": {"ok": True, "step": True, "tools": True, "targets": True, "calls": True}}
+            "in_line": in_line, "own_summary": own,
+            "ref": {"ok": True, "step": True, "tools": True, "targets": True, "calls": True}}
 
 
 def run(results):
@@ -185,6 +187,29 @@ class GateBlockTests(unittest.TestCase):
 
     def test_block_with_no_rules(self):
         self.assertEqual(lines_of([], [res("TC01")]), ["gate: 0 rules, 0 failed"])
+
+    def test_own_run_header_names_the_requests_the_mode_touched(self):
+        results = [res("TC%02d" % (i + 1), own=(i < 3)) for i in range(7)]
+        lines = lines_of(gate.parse_rule("fail<=0,pass_pct>=40"), results)
+        self.assertEqual(lines[0], "gate: 2 rules, 0 failed · own compaction over 3 of 7 requests")
+
+    def test_the_own_clause_counts_a_halted_run_too(self):
+        """A compaction that gave no summary leaves the requests the mode was going to run as `SKIPped` rows that
+        still carry `own_summary`: the header counts the whole subset, because the absolute figures under it are that
+        condition's over that subset — every request past the compaction is one this run could not answer at all.
+        Keying the line on the requests that ran prints `over 0 of 7 requests` and reads as a teacher-forced run
+        that happened to lose a few rows, which is a different condition and a different gate."""
+        halted = [dict(res("TC%02d" % (i + 1), ev="SKIP", own=True), fail_reason="own compaction skipped")
+                  for i in range(3)]
+        ran = [res("TC%02d" % (i + 1)) for i in range(3, 7)]
+        lines = lines_of(gate.parse_rule("fail<=0,pass_pct>=40"), halted + ran)
+        self.assertEqual(lines[0], "gate: 2 rules, 0 failed · own compaction over 3 of 7 requests")
+
+    def test_teacher_forced_header_says_nothing_about_the_condition(self):
+        # the exact line: anything appended to a run with no own results is a regression
+        results = [res("TC%02d" % (i + 1)) for i in range(7)]
+        lines = lines_of(gate.parse_rule("fail<=0,pass_pct>=40"), results)
+        self.assertEqual(lines[0], "gate: 2 rules, 0 failed")
 
 
 class ShippedPairTests(unittest.TestCase):

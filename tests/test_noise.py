@@ -48,7 +48,7 @@ def _res(cid, calls=(), content="", verdict="PASS", prompt_tokens=1000, kind="tu
 
 def _write_state(path, results, model="m-ref", quant=None, server_kind="splash", server_version="1.0",
                  temperature=0.6, thinking=None, reasoning_effort=None, suite="coding",
-                 fixture_file="fx.json.gz", fixture_sha="aaaabbbbccccdddd"):
+                 fixture_file="fx.json.gz", fixture_sha="aaaabbbbccccdddd", selection=None):
     with open(path, "w", encoding="utf-8") as f:
         hdr = {
             "type": "run",
@@ -66,6 +66,8 @@ def _write_state(path, results, model="m-ref", quant=None, server_kind="splash",
         }
         if quant is not None:
             hdr["model_info"] = {"quant": quant}
+        if selection is not None:
+            hdr["selection"] = selection
         f.write(json.dumps(hdr) + "\n")
         for r in results:
             f.write(json.dumps({"type": "result", **r}) + "\n")
@@ -389,6 +391,63 @@ class NoiseFloorReportIntegration(unittest.TestCase):
         self.assertIn("75% (30-95)", calls_row)
         self.assertNotIn("of 100%", calls_row)
         self.assertIn("calls 100%", next(ln for ln in out.splitlines() if ln.startswith("Noise floor:")))
+
+    def test_a_floor_carries_the_condition_it_was_measured_under(self):
+        """A floor of own-compaction runs measures the noise of a run that continues on the summary it wrote itself;
+        a teacher-forced floor measures something else. The written floor therefore says which it is, and loading
+        the other kind is refused: the shares would be compared between two conditions."""
+        own_rep = [
+            [_res("T1", [_call("read", path="a.py")]), _res("T2", [_call("bash", command="ls")])],
+            [_res("T1", [_call("read", path="a.py")]), _res("T2", [_call("bash", command="ls")])],
+            [_res("T1", [_call("bash", command="pwd")]), _res("T2", [_call("bash", command="ls")])],
+        ]
+        for i, rs in enumerate(own_rep):
+            _write_state(self._p("own%d.jsonl" % i), rs, model="m-ref", temperature=0.6,
+                         selection={"own_compaction": True})
+        own_floor = self._p("own_floor.json")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = noise_floor.main(["--write", own_floor, self._p("own0.jsonl"), self._p("own1.jsonl"),
+                                   self._p("own2.jsonl")])
+        self.assertEqual(rc, 0)
+        with open(own_floor, encoding="utf-8") as f:
+            self.assertTrue(json.load(f)["own_compaction"])
+        floor = noise.load_floor(own_floor, suite="coding", sha="aaaabbbbccccdddd")  # own=None loads either kind
+        self.assertTrue(floor.own)
+        with self.assertRaises(UserError) as got:
+            noise.load_floor(own_floor, suite="coding", sha="aaaabbbbccccdddd", own=False)
+        msg = str(got.exception)
+        self.assertIn(own_floor, msg)                     # the file is named
+        self.assertIn("own compaction", msg)              # both sides are named
+        self.assertIn("teacher-forced", msg)
+        self.assertIn("summary the model wrote", msg)     # and the reason
+        self.assertTrue(noise.load_floor(own_floor, suite="coding", sha="aaaabbbbccccdddd", own=True).own)
+        # a floor written teacher-forced is refused for an own run, and one without the key is read as teacher-forced
+        _, _, _, plain_floor = self._build_fixture()
+        with self.assertRaises(UserError) as got:
+            noise.load_floor(plain_floor, suite="coding", sha="aaaabbbbccccdddd", own=True)
+        self.assertIn("was measured under teacher-forced", str(got.exception))
+        with open(plain_floor, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertFalse(data["own_compaction"])
+        legacy = self._p("legacy_floor.json")
+        data.pop("own_compaction")
+        with open(legacy, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        self.assertFalse(noise.load_floor(legacy, suite="coding", sha="aaaabbbbccccdddd").own)
+        self.assertTrue(noise.load_floor(legacy, suite="coding", sha="aaaabbbbccccdddd", own=False))
+
+    def test_config_warning_names_a_mismatched_condition(self):
+        """The condition is one of the configuration differences a floor's header is compared on, so a run measured
+        teacher-forced and judged against an own floor is warned about it like any other mismatch."""
+        _, _, _, floor_path = self._build_fixture()
+        floor = noise.load_floor(floor_path, suite="coding", sha="aaaabbbbccccdddd")
+        own_run = reference.ReferenceRun({}, {
+            "model": "m-ref", "server": {"kind": "splash", "version": "1.0"},
+            "request": {"temperature": 0.6}, "selection": {"own_compaction": True},
+        }, "r.jsonl", "REF")
+        w = noise.config_warning(floor, own_run)
+        self.assertIsNotNone(w)
+        self.assertIn("condition (teacher-forced vs own compaction)", w)
 
     def test_validation_and_config_warnings(self):
         ref_path, cand_path, base_path, floor_path = self._build_fixture()
