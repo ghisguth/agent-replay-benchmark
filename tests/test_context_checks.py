@@ -36,7 +36,7 @@ def _call(name, args):
     return {"id": "c_" + name, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
 
 
-def _make_fixture_case(messages, recorded_calls=(), stream="main", epoch=0, turn=0, turns=None):
+def _make_fixture_case(messages, recorded_calls=(), stream="main", epoch=0, turn=0, turns=None, checks=None):
     pool = list(messages)
     entry = {
         "id": f"{stream}/e{epoch}",
@@ -51,7 +51,7 @@ def _make_fixture_case(messages, recorded_calls=(), stream="main", epoch=0, turn
         "params": {"max_completion_tokens": 1000},
         "recorded_answer": {"content": "", "tool_calls": list(recorded_calls) or None},
     }
-    fx = {"turns": list(turns) if turns is not None else [entry], "messages": pool, "checks": {}}
+    fx = {"turns": list(turns) if turns is not None else [entry], "messages": pool, "checks": checks or {}}
     return replay.make_case(fx, len(fx["turns"]), entry), fx
 
 
@@ -137,6 +137,35 @@ class SyntheticContextCheckTests(unittest.TestCase):
             grading.notes_from_reason("WARN", "path not seen in history: src/Hallucinated.cs"),
             [{"code": "path_unknown", "text": "path not seen in history: src/Hallucinated.cs"}],
         )
+
+    def test_a_file_a_patch_created_is_known(self):
+        # a patch-kind entry marks the paths its text names, so a later read of one of them is not an unknown path
+        checks = {"vocabulary": {"tools": {
+            "read": {"category": "look", "target": {"kind": "file", "arg": "path"}},
+            "apply_patch": {"category": "change", "target": {"kind": "patch", "arg": "patch"}}}}}
+        patch = "*** Begin Patch\n*** Add File: src/New.cs\n+hello world\n*** End Patch"
+        messages = [
+            {"role": "system", "content": "Working on repository."},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "p1", "type": "function", "function": {"name": "apply_patch",
+                 "arguments": json.dumps({"patch": patch})}}]},
+            {"role": "tool", "tool_call_id": "p1", "content": "Success."},
+        ]
+        case, _ = _make_fixture_case(messages, [_call("read", {"path": "src/New.cs"})], checks=checks)
+        v, _, m = _grade(case, [_call("read", {"path": "src/New.cs"})])
+        self.assertEqual(v, "PASS")
+        self.assertEqual(m["context"]["path_unknown"], 0)
+        self.assertEqual(m["context"]["path_ok"], 1)
+        # the path a patch renames away from is known as well
+        case, _ = _make_fixture_case(
+            messages + [{"role": "assistant", "content": "", "tool_calls": [
+                {"id": "p2", "type": "function", "function": {"name": "apply_patch", "arguments": json.dumps(
+                    {"patch": "*** Begin Patch\n*** Update File: src/New.cs\n*** Move to: src/Gone.cs\n"
+                     "*** End Patch"})}}]}],
+            [_call("read", {"path": "src/New.cs"})], checks=checks)
+        _, _, m = _grade(case, [_call("read", {"path": "src/New.cs"})])
+        self.assertEqual(m["context"]["path_unknown"], 0)
+        self.assertEqual(m["context"]["path_ok"], 1)
 
     def test_fuzzy_match_counts_info_and_passes(self):
         long_block = "\n".join(f"    public int Field{i} {{ get; set; }} = {i};" for i in range(10))

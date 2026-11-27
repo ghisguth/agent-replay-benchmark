@@ -33,7 +33,7 @@ from bench import (  # noqa: E402
 )
 from bench.cases import grading, replay  # noqa: E402
 from bench.report import Cell, Note, Table  # noqa: E402
-from bench.utils import same_suite  # noqa: E402 the repo root is put on sys.path above
+from bench.utils import normalize_path, same_suite  # noqa: E402 the repo root is put on sys.path above
 
 
 def run_first_step(r):
@@ -260,13 +260,13 @@ def build_args_comparison(runs):
         if tool not in PATH_TOOLS:
             continue
 
-        norm_paths = [grading.normalize_path(extract_path(r["results"][cid])) for r in active_runs]
+        norm_paths = [normalize_path(extract_path(r["results"][cid])) for r in active_runs]
         distinct_paths = set(norm_paths)
         total += 1
         if len(distinct_paths) == 1:
             matching += 1
         else:
-            path_map = {r["label"]: (grading.normalize_path(extract_path(r["results"].get(cid))) or "·") for r in runs}
+            path_map = {r["label"]: (normalize_path(extract_path(r["results"].get(cid))) or "·") for r in runs}
             row_cells = [Cell(cid, "id"), Cell(tool, "code")]
             for r in runs:
                 row_cells.append(Cell(path_map[r["label"]]))

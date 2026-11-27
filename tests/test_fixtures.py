@@ -27,6 +27,7 @@ from test_replay import synthetic_fixture, write_fixture  # noqa: E402 the repo 
 import replay_bench  # noqa: E402 the repo root is put on sys.path above
 from bench import paths, presets, state  # noqa: E402 the repo root is put on sys.path above
 from bench.cases import replay as replay_cases  # noqa: E402 the repo root is put on sys.path above
+from bench.cases import vocabulary  # noqa: E402 the repo root is put on sys.path above
 from bench.resume import resolve_state  # noqa: E402 the repo root is put on sys.path above
 from bench.utils import UserError  # noqa: E402 the repo root is put on sys.path above
 
@@ -384,6 +385,68 @@ class Sidecars(unittest.TestCase):
                                "--states-dir", self.dir, src])
         self.assertEqual(rc, 1)
         self.assertIn("no fixture that can be found", err.getvalue())
+
+
+class UnmappedToolWarning(unittest.TestCase):
+    """tools/build_checks.py's line about the tools a recording calls that its fixture's vocabulary does not
+    cover: the right names with the right counts, on the names the vocabulary covers (its aliases included),
+    driven by the fixture's own block, and silent for the shipped fixtures."""
+
+    def warning(self, names, checks=None, fixture_path=FIXTURE):
+        fixture = {"turns": [{"kind": "turn", "recorded_answer": {"tool_calls": [
+            {"function": {"name": n, "arguments": "{}"}} for n in names]}}]}
+        vocab = vocabulary.Vocabulary.from_checks(checks or {})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            build_checks._warn_unmapped(fixture, fixture_path, vocab, replay_cases.checks_path(fixture_path))
+        return err.getvalue()
+
+    def test_it_names_the_tools_with_their_call_counts(self):
+        text = self.warning(["WebSearch", "WebSearch", "TaskOutput"])   # none of these is in omp's table
+        self.assertIn("conv-3: 3 tool calls from tools this fixture's vocabulary does not cover", text)
+        self.assertIn("WebSearch ×2, TaskOutput ×1", text)               # most called first
+        self.assertIn('add them to the "vocabulary" block of', text)
+        self.assertIn("conv-3.checks.json", text)
+        self.assertEqual(self.warning([]), "")                          # a covered fixture says nothing
+
+    def test_it_counts_canonical_names_and_never_asks_for_an_alias(self):
+        # omp's table carries these as aliases of read/bash, so the builder must not ask for them by hand
+        self.assertEqual(self.warning(["read_file", "read_file", "read", "run_shell_command"]), "")
+        # and a vocabulary that names neither the tool nor the alias is asked for the names the recording used
+        text = self.warning(["read_file", "read_file", "read", "run_shell_command"],
+                            checks={"vocabulary": {"tools": {}}})
+        self.assertIn("read_file ×2, read ×1, run_shell_command ×1", text)
+
+    def test_it_follows_the_fixtures_own_block(self):
+        # the built-in omp table covers `read`; a block that names other tools instead warns about it, and a
+        # block that names `read` covers it
+        text = self.warning(["read"], checks={"vocabulary": {"tools": {"Read": {"category": "look"}}}})
+        self.assertIn("read ×1", text)
+        self.assertEqual(self.warning(["read"], checks={"vocabulary": {"tools": {
+            "read": {"category": "look"}}}}), "")
+
+    def test_the_coding_fixture_warns_of_nothing(self):
+        # conv-3's recording uses exactly omp's tools, so a rebuild of its sidecar is silent
+        fixture = replay_cases.load_fixture(FIXTURE)
+        vocab = vocabulary.Vocabulary.from_checks(fixture.get("checks") or {})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            build_checks._warn_unmapped(fixture, FIXTURE, vocab, replay_cases.checks_path(FIXTURE))
+        self.assertEqual(err.getvalue(), "")
+
+    def test_a_fixture_with_another_agents_tools_names_them(self):
+        # the judge fixture is a match-judge prompt with tools of its own; its sidecar names no vocabulary, so
+        # the builder still says which calls it cannot classify
+        fixture = replay_cases.load_fixture(JUDGE)
+        vocab = vocabulary.Vocabulary.from_checks(fixture.get("checks") or {})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            build_checks._warn_unmapped(fixture, JUDGE, vocab, replay_cases.checks_path(JUDGE))
+        text = err.getvalue()
+        self.assertIn("judge:", text)
+        self.assertIn("vocabulary", text)
+        for name in ("fdc_get", "fdc_search", "macro_variance_check"):
+            self.assertIn("%s ×1" % name, text, text)
 
 
 class StateNames(unittest.TestCase):

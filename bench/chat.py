@@ -21,6 +21,7 @@ import textwrap
 
 from . import glyphs
 from .cases.tools import arg_path, call_name
+from .cases.vocabulary import Vocabulary
 from .colors import Clr
 from .fmt import (
     clip,
@@ -226,19 +227,25 @@ def _first_line(text, width):
     return clip(lines[0], width) if lines else ""
 
 
-def describe_call(call, width=100):
-    """One plain line naming a call, e.g. `bash: git diff` (for 'recorded: ...' and summaries)."""
+def describe_call(call, width=100, vocab=None):
+    """One plain line naming a call, e.g. `bash: git diff` (for 'recorded: ...' and summaries). The tool
+    vocabulary (bench/cases/vocabulary.py) names the key; tools with no primary argument get a key=value
+    preview of the first two arguments."""
+    vocab = vocab or Vocabulary.default()
     name, args = call_name(call), call_args(call)
     if args is None:
         return clip("%s: (unparsable arguments)" % name, width)
-    key = {"bash": "command", "read": "path", "edit": "path", "write": "path", "grep": "pattern", "glob": "path",
-           "find": "query", "todo": "op", "wait": "i", "skill": "skill", "fetch": "url"}.get(name)
-    if key in ("path", "skill", "url") and args.get(key) is None:
-        args = dict(args, **{key: arg_path(args)})
-    if name == "task":
+    if vocab.render(name) == "subagents":
         key_text = ", ".join(str(t.get("name") or t.get("agent") or "?") for t in task_list(args))
     else:
-        key_text = str(args.get(key, "")) if key else ", ".join("%s=%s" % kv for kv in list(args.items())[:2])
+        key = vocab.primary_arg(name)
+        if key is None:
+            key_text = ", ".join("%s=%s" % kv for kv in list(args.items())[:2])
+        else:
+            val = args.get(key)
+            if val is None and (vocab.target_kind(name) in ("file", "path") or key in ("skill", "url")):
+                val = arg_path(args)   # the shared path heuristic when the named argument is absent
+            key_text = str(val if val is not None else "")
     return clip("%s: %s" % (name, key_text), width)
 
 
@@ -252,10 +259,106 @@ def _read_target(args):
     return path
 
 
-def render_call(call, result, width):
-    """The lines of one tool call as omp draws it. `result` is the recorded result text (a str) or None."""
+class _CallView:
+    """What the renderers of one call share: the width, the icon, the intent and the line/tail/dim drawing helpers."""
+
+    def __init__(self, width, ico, intent, line, tail, dim):
+        self.width, self.inner = width, width - 4
+        self.ico, self.intent = ico, intent
+        self.line, self.tail, self.dim = line, tail, dim
+
+
+def _render_command(call, args, result, vocab, ctx):
+    """A shell call: the wrapped command and its output tail, boxed."""
+    rows, parts = [], split_shell(str(vocab.command_of(call_name(call), args) or ""))
+    for text, sep in parts:
+        if sep:
+            rows.append("  " + sep)
+        for ln in text.split("\n"):
+            rows += ["  " + p for p in hard_wrap(ln, ctx.inner - 2)]
+    if len(parts) == 1 and rows:
+        rows[0] = "$ " + rows[0][2:]
+    if len(rows) > 14:
+        rows = rows[:14] + ["  … (%d more lines)" % (len(rows) - 14)]
+    sections = []
+    if result is not None:
+        sections.append(("Output", [clip(l.expandtabs(4), ctx.inner) for l in _tail(result)]))
+    foot = []
+    if args.get("timeout") is not None:
+        foot.append("Timeout: %ss" % args["timeout"])
+    if args.get("async"):
+        foot.append("Async")
+    return box(ctx.width, rows, sections, title=ctx.ico.strip() or None, footer=" · ".join(foot) or None)
+
+
+def _render_diff(call, args, vocab, ctx):
+    """An edit call: the diff of its old and new text, boxed; None when the call carries no edit strings."""
+    edit = vocab.edit_strings(call)
+    if not edit:
+        return None
+    old_s, new_s, rep_all = edit
+    rows = diff_rows(old_s, new_s)
+    add, rem = sum(r[0] == "+" for r in rows), sum(r[0] == "-" for r in rows)
+    g = max([len(str(r[1])) for r in rows if r[1]] + [1])
+    body = []
+    for sign, num, text in rows[:40]:
+        col = Clr.BGRN if sign == "+" else Clr.BRED if sign == "-" else Clr.DIM
+        gutter = "%s%s│" % (sign, str(num if num else "").rjust(g))
+        pieces = hard_wrap(text, ctx.inner - g - 2)
+        body += [f"{col}{gutter if k == 0 else ' ' * (g + 1) + '│'}{p}{Clr.RST}" for k, p in enumerate(pieces)]
+    if len(rows) > 40:
+        body.append(ctx.dim("… (%d more diff lines)" % (len(rows) - 40)))
+    title = "%s%s ⟨+%d/-%d⟩%s" % (ctx.ico or "Edit:  ", clip(arg_path(args), ctx.inner - 30), add, rem,
+                                       " (all)" if rep_all else "")
+    return box(ctx.width, body, title=title) + ctx.tail()
+
+
+def _render_create(call, args, vocab, ctx):
+    """A file-creating call: the first ten lines of its content, boxed; None when it carries no content."""
+    content = vocab.write_content(call)
+    if content is None:
+        return None
+    lines = content.split("\n")
+    g = len(str(min(len(lines), 10)))
+    body = [f"{Clr.BGRN}+{str(i + 1).rjust(g)}│{clip(l.expandtabs(4), ctx.inner - g - 2)}{Clr.RST}"
+            for i, l in enumerate(lines[:10])]
+    if len(lines) > 10:
+        body.append(ctx.dim("… (%d more lines)" % (len(lines) - 10)))
+    title = "%s%s ⟨+%d⟩" % (ctx.ico or "Write:  ", clip(arg_path(args), ctx.inner - 24), len(lines))
+    return box(ctx.width, body, title=title) + ctx.tail()
+
+
+def _render_phases(name, args, vocab, ctx):
+    """A plan call: its op and text, then the first phases with their items."""
+    keys = vocab.phase_keys(name)
+    out = [ctx.line(name.capitalize(),
+                    " ".join(str(x) for x in (args.get(keys["op"]), args.get(keys["text"])) if x), ctx.intent)]
+    for ph in (args.get(keys["list"]) or [])[:6]:
+        if isinstance(ph, dict):
+            items = ctx.dim("· " + clip("; ".join(map(str, ph.get(keys["items"]) or [])), ctx.width - 20))
+            out.append("    %s %s" % (ph.get(keys["phase"], ""), items))
+    return out
+
+
+def _render_subagents(name, args, vocab, ctx):
+    """A delegate call: the number of subagents, then one line per subagent."""
+    keys = vocab.subagent_keys(name)
+    subs = task_list(args)
+    out = [ctx.line(name.capitalize(), "%d subagent%s" % (len(subs), "" if len(subs) == 1 else "s"), ctx.intent)]
+    for t in subs:
+        who = str(t.get(keys["name"]) or "?") + (" [%s]" % t[keys["agent"]] if t.get(keys["agent"]) else "")
+        body = "  " + ctx.dim(clip(_first_line(t.get(keys["text"], ""), ctx.width), ctx.width - 12 - len(who)))
+        out.append("    ▸ %s%s%s" % (who, Clr.RST, body))
+    return out
+
+
+def render_call(call, result, width, vocab=None):
+    """The lines of one tool call as omp draws it. `result` is the recorded result text (a str) or None.
+    `vocab` (bench/cases/vocabulary.py) picks the renderer for the tool: a call whose entry has no "render"
+    value gets the generic one-line render."""
+    vocab = vocab or Vocabulary.default()
     name, args = call_name(call), call_args(call)
-    inner = width - 4
+    kind = vocab.render(name)
     dim = lambda s: f"{Clr.DIM}{s}{Clr.RST}"
     ico = glyphs.prefix(name)
     # with an icon the icon is the label; the word stays in the plain fallback
@@ -269,69 +372,27 @@ def render_call(call, result, width):
     if args is None:
         return [line(name, "invalid arguments: " + str((call.get("function") or {}).get("arguments")))]
     intent = args.get("i") if isinstance(args.get("i"), str) else None
-    if name == "bash":
-        rows, parts = [], split_shell(str(args.get("command", "")))
-        for text, sep in parts:
-            if sep:
-                rows.append("  " + sep)
-            for ln in text.split("\n"):
-                rows += ["  " + p for p in hard_wrap(ln, inner - 2)]
-        if len(parts) == 1 and rows:
-            rows[0] = "$ " + rows[0][2:]
-        if len(rows) > 14:
-            rows = rows[:14] + ["  … (%d more lines)" % (len(rows) - 14)]
-        sections = []
-        if result is not None:
-            sections.append(("Output", [clip(l.expandtabs(4), inner) for l in _tail(result)]))
-        foot = []
-        if args.get("timeout") is not None:
-            foot.append("Timeout: %ss" % args["timeout"])
-        if args.get("async"):
-            foot.append("Async")
-        return box(width, rows, sections, title=ico.strip() or None, footer=" · ".join(foot) or None)
-    if name == "edit" and isinstance(args.get("old_string"), str) and isinstance(args.get("new_string"), str):
-        rows = diff_rows(args["old_string"], args["new_string"])
-        add, rem = sum(r[0] == "+" for r in rows), sum(r[0] == "-" for r in rows)
-        g = max([len(str(r[1])) for r in rows if r[1]] + [1])
-        body = []
-        for sign, num, text in rows[:40]:
-            col = Clr.BGRN if sign == "+" else Clr.BRED if sign == "-" else Clr.DIM
-            gutter = "%s%s│" % (sign, str(num if num else "").rjust(g))
-            pieces = hard_wrap(text, inner - g - 2)
-            body += [f"{col}{gutter if k == 0 else ' ' * (g + 1) + '│'}{p}{Clr.RST}" for k, p in enumerate(pieces)]
-        if len(rows) > 40:
-            body.append(dim("… (%d more diff lines)" % (len(rows) - 40)))
-        title = "%s%s ⟨+%d/-%d⟩%s" % (ico or "Edit:  ", clip(arg_path(args), inner - 30), add, rem,
-                                           " (all)" if args.get("replace_all") else "")
-        return box(width, body, title=title) + tail()
-    if name == "write" and isinstance(args.get("content"), str):
-        lines = args["content"].split("\n")
-        g = len(str(min(len(lines), 10)))
-        body = [f"{Clr.BGRN}+{str(i + 1).rjust(g)}│{clip(l.expandtabs(4), inner - g - 2)}{Clr.RST}" for i, l in enumerate(lines[:10])]
-        if len(lines) > 10:
-            body.append(dim("… (%d more lines)" % (len(lines) - 10)))
-        return box(width, body, title="%s%s ⟨+%d⟩" % (ico or "Write:  ", clip(arg_path(args), inner - 24), len(lines))) + tail()
-    if name == "read":
-        return [line("Read", _read_target(args), intent)] + tail()
-    if name == "grep":
-        return [line("Grep", "‹%s› %s" % (args.get("pattern", ""), args.get("path", "")), intent)] + tail()
-    if name in ("glob", "find"):
+    ctx = _CallView(width, ico, intent, line, tail, dim)
+    if kind == "command":
+        return _render_command(call, args, result, vocab, ctx)
+    rendered = _render_diff(call, args, vocab, ctx) if kind == "diff" else None
+    if rendered is None and kind == "create":
+        rendered = _render_create(call, args, vocab, ctx)
+    if rendered is not None:
+        return rendered
+    if kind == "view":
+        return [line(name.capitalize(), _read_target(args), intent)] + tail()
+    if kind == "search":
+        text = "‹%s› %s" % (args.get("pattern", ""), args.get("path", ""))
+        return [line(name.capitalize(), text, intent)] + tail()
+    if kind == "path_query":
         return [line(name.capitalize(), str(args.get("path") or args.get("query") or ""), intent)] + tail()
-    if name == "wait":
-        return [line("Wait", intent or "")] + tail()
-    if name == "todo":
-        out = [line("Todo", " ".join(str(x) for x in (args.get("op"), args.get("task")) if x), intent)]
-        for ph in (args.get("list") or [])[:6]:
-            if isinstance(ph, dict):
-                out.append("    %s %s" % (ph.get("phase", ""), dim("· " + clip("; ".join(map(str, ph.get("items") or [])), width - 20))))
-        return out
-    if name == "task":
-        subs = task_list(args)
-        out = [line("Task", "%d subagent%s" % (len(subs), "" if len(subs) == 1 else "s"), intent)]
-        for t in subs:
-            who = str(t.get("name") or "?") + (" [%s]" % t["agent"] if t.get("agent") else "")
-            out.append("    ▸ %s%s%s" % (who, Clr.RST, "  " + dim(clip(_first_line(t.get("task", ""), width), width - 12 - len(who)))))
-        return out
+    if kind == "wait":
+        return [line(name.capitalize(), intent or "")] + tail()
+    if kind == "phases":
+        return _render_phases(name, args, vocab, ctx)
+    if kind == "subagents":
+        return _render_subagents(name, args, vocab, ctx)
     return [line(name, json.dumps({k: v for k, v in args.items() if k != "i"}, ensure_ascii=False), intent)] + tail()
 
 

@@ -18,7 +18,7 @@ import os
 from . import fmt as F
 from . import noise
 from .baseline import check_baseline, load_baseline
-from .cases import grading
+from .cases import grading, vocabulary
 from .state import file_sha256, model_label, with_note
 from .utils import UserError, is_case_suite
 
@@ -39,10 +39,12 @@ class ReferenceRun:
 
 
 class Reference:
-    """A loaded --reference file and the --match rule: run_for() picks the reference block of a run, judge_all() applies it."""
+    """A loaded --reference file and the --match rule: run_for() picks the reference block of a run, judge_all()
+    applies it. `vocab` (optional) is the fixture's tool vocabulary, used for the first-step and target rules."""
 
-    def __init__(self, baseline, match):
+    def __init__(self, baseline, match, vocab=None):
         self.baseline, self.match = baseline, match
+        self.vocab = vocab or vocabulary.Vocabulary.default()
         self.path = baseline.path
 
     def info(self):
@@ -64,12 +66,14 @@ class Reference:
         ref = self.run_for(backend_label, model)
         if ref is None:
             return dict(results)
-        return {cid: judge(m, ref.results.get(cid), self.match, ref.label) for cid, m in results.items()}
+        return {cid: judge(m, ref.results.get(cid), self.match, ref.label, vocab=self.vocab)
+                for cid, m in results.items()}
 
 
-def load_reference(path, suite=None, sha=None, match="step", name=None):
+def load_reference(path, suite=None, sha=None, match="step", name=None, vocab=None):
     """The Reference of a state file, checking suite and fixture when given; a UserError for a case suite (smoke,
-    sanity, toolcall) or an empty file. `name` names this run's fixture in the message of a mismatch."""
+    sanity, toolcall) or an empty file. `name` names this run's fixture in the message of a mismatch; `vocab` is
+    the fixture's tool vocabulary for target matching (omp's built-in one when not given)."""
     baseline = load_baseline(path)
     target_suite = suite or baseline.identity[0]
     if is_case_suite(target_suite):
@@ -80,7 +84,7 @@ def load_reference(path, suite=None, sha=None, match="step", name=None):
         check_baseline(baseline, suite, sha, flag="--reference", name=name)
     if not baseline.models:
         raise UserError("--reference: %s holds no run" % path)
-    return Reference(baseline, match)
+    return Reference(baseline, match, vocab=vocab)
 
 
 def run_label(header):
@@ -176,7 +180,7 @@ def _args(call, exact):
 
 
 def _show_target(kind, value):
-    return ", ".join(value) if kind == "programs" else str(value)
+    return ", ".join(value) if kind in ("programs", "patch") else str(value)
 
 
 # A difference between an answer and the reference answer: `kind` is the short kind name the "Anomalies by kind"
@@ -184,7 +188,7 @@ def _show_target(kind, value):
 Diff = collections.namedtuple("Diff", "kind text")
 
 
-def targets_difference(m, ref):
+def targets_difference(m, ref, vocab=None):
     """`Diff` (kind, reason) of why the answer `m` is not on the same targets as `ref`'s (same tool names in order,
     same target per call; text answers compare as under `calls`), or None when they are the same."""
     calls, rcalls = grading.calls_from(m), grading.calls_from(ref)
@@ -195,9 +199,10 @@ def targets_difference(m, ref):
     for i, (c, rc) in enumerate(zip(calls, rcalls), 1):
         if _name(c) != _name(rc):
             return Diff("other tool", "call %d: %s, reference %s" % (i, _name(c), _name(rc)))
-        (kind, a), (_, b) = grading.target(c), grading.target(rc)
+        (kind, a), (_, b) = grading.target(c, vocab), grading.target(rc, vocab)
         if a != b:
-            what = {"file": "other file", "programs": "other programs", "path": "other path"}.get(kind, "other target")
+            what = {"file": "other file", "programs": "other programs", "path": "other path",
+                    "patch": "other patch"}.get(kind, "other target")
             return Diff(what, "call %d %s: %s (%s vs %s)"
                         % (i, _name(c), what, _show_target(kind, a), _show_target(kind, b)))
     if len(calls) != len(rcalls):
@@ -263,10 +268,11 @@ def _kept_notes(m):
     return [n for n in grading.result_notes(m) if not grading.compares_with_recording(n.get("code"))]
 
 
-def judge(m, ref, match, label=""):
+def judge(m, ref, match, label="", vocab=None):
     """A copy of the result `m` with its verdict set by the comparison with the reference result `ref` and a `ref` dict
     (`ok`, `step`, `tools`, `calls`, `text`, `sim`, `tokens`). A broken answer stays a FAIL, a compaction and a request
-    the reference has no answer to keep the normal verdict (the latter marked `(no reference answer)`)."""
+    the reference has no answer to keep the normal verdict (the latter marked `(no reference answer)`). `vocab` is the
+    fixture's tool vocabulary (omp's built-in one when not given)."""
     out = dict(m)
     if m.get("eval_result") == "SKIP" or m.get("error"):
         return out
@@ -279,9 +285,9 @@ def judge(m, ref, match, label=""):
         return out
     calls, rcalls = grading.calls_from(m), grading.calls_from(ref)
     names, rnames = [_name(c) for c in calls], [_name(c) for c in rcalls]
-    cat, rcat = grading.tool_category(calls), grading.tool_category(rcalls)
+    cat, rcat = grading.tool_category(calls, vocab), grading.tool_category(rcalls, vocab)
     calls_diff = difference(m, ref, "calls")
-    targets_diff = targets_difference(m, ref)
+    targets_diff = targets_difference(m, ref, vocab)
     text = None
     if not rcalls:
         text = not calls and _flat(_text(m)) == _flat(_text(ref))

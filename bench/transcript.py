@@ -9,10 +9,10 @@ from . import chat, glyphs
 from . import state as state_mod
 from .cases import replay as replay_cases
 from .cases.grading import calls_from
+from .cases.vocabulary import Vocabulary
 from .chat import (
     _BADGE_COLORS,
     _first_line,
-    arg_path,
     call_args,
     call_name,
     describe_call,
@@ -69,6 +69,12 @@ class Transcript:
     def set_fixture(self, fixture):
         self.fixture = fixture
         self._positions = None
+
+    @property
+    def vocab(self):
+        """The fixture's tool vocabulary (bench/cases/vocabulary.py): omp's built-in one without a fixture
+        or a sidecar; the chat call renderers follow it."""
+        return Vocabulary.from_checks((self.fixture or {}).get("checks") or {})
 
     def start_target(self, header=None, state_path=None):
         """New model: the clock restarts at the run's start time (state header) or now. `state_path`: the state file the
@@ -240,16 +246,17 @@ class ChatTranscript(Transcript):
         """The model's calls with recorded results where they match, recorded calls dimmed where they differ."""
         out = []
         dim = lambda s: f"{Clr.DIM}{s}{Clr.RST}"
+        vocab = self.vocab
         for i, c in enumerate(calls):
             r = rec[i] if rec is not None and i < len(rec) else None
             ok = r is not None and same_call(c, r)
-            out += render_call(c, results.get(r.get("id")) if ok else None, self.width)
+            out += render_call(c, results.get(r.get("id")) if ok else None, self.width, vocab)
             if rec is not None and not ok:
-                out.append(dim("  recorded: " + (describe_call(r, self.width - 14) if r else
+                out.append(dim("  recorded: " + (describe_call(r, self.width - 14, vocab) if r else
                                                             recorded_text(rec_text, self.width - 14))))
             out.append("")
         for r in (rec or [])[len(calls):]:
-            out += [dim("  recorded, not called by the model: " + describe_call(r, self.width - 40)), ""]
+            out += [dim("  recorded, not called by the model: " + describe_call(r, self.width - 40, vocab)), ""]
         return out
 
     def case(self, m):
@@ -289,12 +296,13 @@ class ChatTranscript(Transcript):
         return tidy(out)
 
 
-_SUMMARY = {"bash": ("Ran", "shell command", False), "read": ("Read", "file", True), "edit": ("Edited", "file", True),
-            "write": ("Wrote", "file", True), "grep": ("Searched", "time", False), "glob": ("Searched", "time", False),
-            "find": ("Searched", "time", False), "fetch": ("Fetched", "page", True), "skill": ("Loaded", "skill", True)}
+_SUMMARY = {"shell": ("Ran", "shell command", False), "reader": ("Read", "file", True),
+            "editor": ("Edited", "file", True), "writer": ("Wrote", "file", True),
+            "search": ("Searched", "time", False), "page": ("Fetched", "page", True),
+            "skill": ("Loaded", "skill", True)}
 
 
-_FIXED = {"todo": "Updated todo list", "wait": "Waited for background work"}
+_FIXED = {"phases": "Updated todo list", "wait": "Waited for background work"}
 
 
 class CompactTranscript(Transcript):
@@ -315,25 +323,29 @@ class CompactTranscript(Transcript):
         return f"{getattr(Clr, _BADGE_COLORS.get(v, ''), Clr.DIM) if v in _BADGE_COLORS else Clr.DIM}●{Clr.RST}"
 
     def summary_line(self):
-        groups, unknown, skills = {}, {}, []
+        vocab = self.vocab
+        groups, unknown, skills, fixed = {}, {}, [], []
         for c in self.pending:
             name = call_name(c)
-            if name in _FIXED:
+            kind = vocab.summary(name)
+            if kind in _FIXED:
+                if _FIXED[kind] not in fixed:
+                    fixed.append(_FIXED[kind])
                 continue
-            if name not in _SUMMARY:
+            if kind not in _SUMMARY:
                 unknown[name] = unknown.get(name, 0) + 1
                 continue
-            verb, noun, by_path = _SUMMARY[name]
+            verb, noun, by_path = _SUMMARY[kind]
             args = call_args(c) or {}
             key = (verb, noun)
             groups.setdefault(key, set() if by_path else [])
             if by_path:
-                groups[key].add(arg_path(args))
+                groups[key].add(vocab.path_of(name, args))
             else:
                 groups[key].append(name)
-            if name == "skill":
-                skills.append(arg_path(args))
-        phrases = [_FIXED[n] for n in dict.fromkeys(call_name(c) for c in self.pending) if n in _FIXED]
+            if kind == "skill":
+                skills.append(vocab.path_of(name, args))
+        phrases = list(fixed)
         for (verb, noun), items in groups.items():
             n = len(items)
             if noun == "skill" and n == 1:
@@ -392,14 +404,17 @@ class CompactTranscript(Transcript):
             lines = [(self.bullet(v) + " " + l) if i == first else ("  " + l if l else l) for i, l in enumerate(lines)]
             out += self.flush() + lines + [""]
             self.under_message = True
+        vocab = self.vocab
         for c in calls:
-            if call_name(c) == "task":
+            if vocab.summary(call_name(c)) == "subagents":
+                keys = vocab.subagent_keys(call_name(c))
                 out += self.flush()
                 subs = task_list(call_args(c))
                 for t in subs or [{}]:
-                    out += ["%s●%s Launched subagent %s%s" % (Clr.BGRN, Clr.RST, t.get("name") or t.get("agent") or "?",
-                                                            Clr.DIM + ": " + clip(_first_line(t.get("task", ""), 200), self.width - 30) + Clr.RST
-                                                            if t.get("task") else ""), ""]
+                    who = t.get(keys["name"]) or t.get(keys["agent"]) or "?"
+                    text = t.get(keys["text"])
+                    brief = Clr.DIM + ": " + clip(_first_line(text, 200), self.width - 30) + Clr.RST if text else ""
+                    out += ["%s●%s Launched subagent %s%s" % (Clr.BGRN, Clr.RST, who, brief), ""]
             else:
                 self.pending.append(c)
         if v in ("WARN", "FAIL"):

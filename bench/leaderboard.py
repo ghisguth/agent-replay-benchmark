@@ -522,6 +522,25 @@ def _group_matches_ref(g_suite, g_sha, ref_suite, ref_sha):
     return bool(ref_sha and g_sha and ref_sha == g_sha)
 
 
+def _group_vocab(g_runs):
+    """The tool vocabulary of the fixture a leaderboard group's runs were made on, read through its checks sidecar
+    (the same resolution `--state --reference` makes), or None for the built-in one."""
+    for r in g_runs:
+        vocab = state.fixture_vocab(r["header"], r["path"])
+        if vocab is not None:
+            return vocab
+    return None
+
+
+def _group_reference(ref_obj, g_runs, match):
+    """The `--reference` view of one leaderboard group: the already-loaded reference judging with the fixture's own
+    tool vocabulary, so the first-step and target agreement columns and the agreement rank move with the sidecar's
+    `vocabulary` block exactly as they do for `--state --reference` (the file stays parsed once; only the vocabulary
+    is per group)."""
+    vocab = _group_vocab(g_runs)
+    return ref_obj if vocab is None else ref.Reference(ref_obj.baseline, match, vocab=vocab)
+
+
 def build_leaderboard(state_paths, sort_key="quality", latest=False, common=False, reference_path=None, match="step"):
     """Load state files, group comparable runs, apply reference/common/latest filters, sort and rank each group."""
     if sort_key not in SORT_KEYS:
@@ -553,9 +572,10 @@ def build_leaderboard(state_paths, sort_key="quality", latest=False, common=Fals
             g_runs, common_ids = restrict_common(g_runs)
 
         matches_ref = bool(ref_obj and _group_matches_ref(suite, sha, ref_suite, ref_sha))
+        group_ref = None
         if matches_ref:
             any_ref_match = True
-        group_ref = ref_obj if matches_ref else None
+            group_ref = _group_reference(ref_obj, g_runs, match)
 
         rows = [_build_row(r, group_ref, mode_ids, common) for r in g_runs]
         agree_key, agree_pred, agree_label = _agreement_spec(matches_ref, match, [r["shares"] for r in rows])

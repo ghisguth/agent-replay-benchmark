@@ -169,6 +169,29 @@ the fixture's sha256 in its header. `make add-ref FILE=states/run.jsonl` reads t
 so when there are fewer. `python3 tools/build_checks.py` on its own rebuilds every shipped fixture that has
 reference runs of its own, so `conv-3`'s sidecar comes out byte for byte the same either way.
 
+A fixture recorded with a *different* agent must also say which tools that agent has: the tool vocabulary block in
+the sidecar is what turns `Read` and `Bash` into a look and a shell, names the argument keys
+(`file_path` vs `path`), and picks how an edit's targets and a patch's changed files are matched. Without it the
+tools grade as their own name with no target, which is why the builder warns, with counts, at the end of any run
+that records tools the fixture's vocabulary does not cover. The built-in names `omp` (the default) and, for
+starting points, `claude-code` and `codex` cover the common spellings — those two tables encode tool names and
+argument keys read off those agents' public docs and upstream sources, not off a capture, so they are
+**UNVERIFIED** until someone records against that agent's own vocabulary and corrects them. The block
+survives every rebuild of the sidecar, like any other hand-written key:
+```json
+{"vocabulary": {"tools": {
+  "Read": {"category": "look", "target": {"kind": "file", "arg": "file_path"}},
+  "Write": {"category": "change", "content_arg": "content", "target": {"kind": "file", "arg": "file_path"}},
+  "Edit": {"category": "change", "edit": {"old": "old_string", "new": "new_string", "all": "replace_all"},
+           "target": {"kind": "file", "arg": "file_path"}},
+  "Bash": {"category": "shell", "target": {"kind": "programs", "arg": "command"}},
+  "Task": {"category": "delegate"},
+  "TodoWrite": {"category": "plan"}}}}
+```
+The categories are a closed set — `look`, `wait`, `change`, `delegate`, `plan`, `shell` — and
+`python3 -m unittest tests.test_vocabulary` shows the inline form, the built-in names, and the patch-target kind (for
+agents that write files through one `apply_patch` blob) end to end.
+
 A run on a fixture that is not its suite's own says which in its state file name
 (`..._coding-large@py-refactor-1_t0.6_...`), so runs of the two fixtures never collect under one name. The names of
 runs on `conv-3` and `judge` do not change, and `--state <name>` finds them as before.

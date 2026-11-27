@@ -136,13 +136,15 @@ def _warn_floor_once(floor, ref_run, warned_floor):
         report.warn(fw)
 
 
-def _judge_by_reference(reference_path, noise_floor_path, raw_results, targets, match, warned_floor):
+def _judge_by_reference(reference_path, noise_floor_path, raw_results, targets, match, warned_floor,
+                        load_state_path):
     """--reference: judge every block against the reference run. Returns (reference, noise floor or None)."""
     h = targets[0].get("header") or {} if targets else {}
     suite = h.get("suite")
     sha = (h.get("fixture") or {}).get("sha256")
     reference = reference_mod.load_reference(reference_path, suite, sha, match,
-                                             name=fixture_name(h))
+                                             name=fixture_name(h),
+                                             vocab=state_mod.fixture_vocab(h, load_state_path))
     floor = noise.load_floor(noise_floor_path, suite=suite, sha=sha) if noise_floor_path else None
     for t in targets:
         t["noise_floor"] = floor
@@ -182,7 +184,7 @@ def display_state(load_state_path, target_test_ids=None, compare_state_path=None
     warned_floor = set()
     if reference_path:
         reference, floor = _judge_by_reference(reference_path, noise_floor_path, raw_results, targets, match,
-                                               warned_floor)
+                                               warned_floor, load_state_path)
     out = output()
     ids = sorted({i for results in raw_results.values() for i in results})
     gate_blocks = []

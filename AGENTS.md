@@ -34,7 +34,7 @@ notes: layout, rules and the design decisions below. User documentation is `READ
   `--by-band` tables), `depth.py` (the depth suite's report block: found-at per size and position, the cold prefill
   speed and the cached probe's time to first token, called from `compare.run_blocks` for a depth suite);
   `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `toolcall.py`, `depth.py`, `replay.py`, `grading.py`,
-  `compaction.py`, `context_checks.py`, `tools.py`, `judge.py`).
+  `compaction.py`, `context_checks.py`, `vocabulary.py`, `tools.py`, `judge.py`).
 - `tools/`: maintainer tools.
   - Results: `triage_states.py` (incremental triage of states/), `add_ref.py` (scrubs and adds a reference run, or a
     sample with `--sample`; refuses stored reasoning unless `--allow-reasoning`; without `--fixture` it rebuilds the
@@ -232,6 +232,35 @@ gitignored `--names` file. The user decides what session content may be publishe
   `WARN`). For leave-one-out honesty, `state.regrade` checks `accepted_ref_files` (falling back to `accepted_refs`) and
   clears `on_target` and `accepted_tool` to `None` when loading a reference run in the sidecar, showing a `Note` in
   `compare.run_blocks`.
+- Tool vocabulary (`bench/cases/vocabulary.py`, sidecar key `vocabulary`): the first-action category, the target kinds
+  (`--match targets`, `accepted_targets`), the context-check roles, the chat call renderers and the chat-compact
+  summaries all come from the fixture's vocabulary block, never from tool-name literals in the code. No block = the
+  built-in `omp` one (it encodes today's behaviour exactly, so every shipped fixture is unchanged);
+  `"vocabulary": "claude-code"` / `"codex"` select those built-in tables, which encode the tool names and argument keys
+  those agents' public docs and upstream sources give — they are read off documentation, not off a capture
+  (**UNVERIFIED** — task 25 supplies the first real recordings); an object is the inline form,
+  `{"tools": {name: entry}}`, where an entry is
+  `{category, role?, target {kind: file|programs|path|patch, arg}, content_arg, edit {old, new, all}, collect_paths?,`
+  `primary_arg?, render?, summary?, aliases?}`, plus optional `wait` (job-wait rules, data) and `scratch_prefixes`
+  (scratch names are data; `/tmp`, `$TMPDIR` stay global). `aliases` lists the other names the agent called the tool
+  by; `Vocabulary.canonical_name` is the one place that resolves them (grading, context checks, chat renderers,
+  `build_checks`), omp's table carries Qwen Code's names (`read_file`, `run_shell_command`, ...) and no other table
+  or inline block gets any implicitly. `role` is derived when the entry omits it: shell category or a programs
+  target → `shell`, `content_arg` → `writer`, `edit` → `editor`, a file target → `reader` (the `searcher` role, which
+  parses omp-style grep output, is never derived). The category vocabulary is closed (`look`, `wait`, `change`,
+  `delegate`, `plan`, `shell`; a `change` call on a scratch name becomes `look`); a tool the block does not name returns
+  its own name (never `unknown_tool`). `target.kind: "patch"` extracts the changed paths from apply_patch-style text
+  (`*** Update File:` and the like, plus the destination of a `*** Move to:`, git's `rename from`/`rename to` and
+  `diff --git a/x b/y` lines, and the `--- a/x`/`+++ b/x` kind, with git quoting undone) and compares them as a sorted
+  path set; the entry may name no `arg`, which takes the freeform patch text out of the call's raw `arguments`. A
+  patch-kind entry collects paths by default, so a file a patch creates is known to the context index.
+  `Vocabulary.from_checks(checks)` memoizes per sidecar dict; the vocabulary is threaded by optional argument
+  (`vocab=None` → the built-in omp one) through
+  `grading.tool_category`/`target`/`check_accepted_target`/`_path_notes`/`grade`, `reference.judge`/
+  `targets_difference`/`Reference`/`load_reference`, `noise.measure`, `leaderboard` (`--leaderboard --reference`),
+  `state.fixture_vocab`, `context_checks.ContextIndex` and `tools/build_checks.py`. A malformed block warns once and
+  keeps the default; `build_checks.py` prints to stderr which recorded tools the fixture's vocabulary does not cover
+  with their call counts. Hand-written sidecar keys — the `vocabulary` block above all — survive a rebuild.
 - `--reference STATE` (`bench/reference.py`) replaces the recording and the accepted steps with one run as the
   yardstick, `--match step|targets|calls|exact` says what is the same answer (first step category; same tools in
   order on the same targets: file without line range, set of bash programs, path; same calls in order, `i` ignored,

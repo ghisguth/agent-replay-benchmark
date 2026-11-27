@@ -7,20 +7,17 @@ import collections
 import json
 import os
 import re
-import shlex
 
 from ..utils import (
     CHARS_PER_TOKEN,
     measure_repetition,
     message_text,
-    normalize_path,
     normalize_target_path,
     repetition_kind,
     repetition_reason,
 )
-from . import compaction, context_checks
+from . import compaction, context_checks, vocabulary
 from .judge import judge_verdict_check
-from .tools import HEREDOC, QUOTED, REDIRECT, SEGMENTS, unquote
 
 # Compaction summaries: at least this many tokens (chars / CHARS_PER_TOKEN) and at most this multiple of the recorded one.
 COMPACTION_MIN_TOKENS = 300
@@ -447,89 +444,15 @@ def first_tool(names):
     return names[0] if names else TEXT_ONLY
 
 
-_LOOK_TOOLS = {"read", "grep", "find", "eval", "lsp", "glob", "ls", "bash"}
-_CHANGE_TOOLS = {"write", "edit"}
-_CATEGORY_OF = {"wait": "wait", "task": "delegate", "todo": "plan"}
-
-
-_PATH_TOOLS = {"mkdir", "touch", "rm", "mv", "cp", "tee"}
-_GIT_MUTATING = {"add", "commit", "rm", "mv", "checkout", "reset", "apply", "stash", "restore", "switch",
-                 "cherry-pick", "revert"}
-
-
-def _scratch(path, in_tmp=False):
-    """True for a path under /tmp or $TMPDIR (or /dev/null); a relative path counts when the last `cd` went there."""
-    if path.startswith(("/tmp/", "$TMPDIR/", "${TMPDIR}/", "/dev/null")) or path in ("/tmp", "$TMPDIR", "${TMPDIR}"):
-        return True
-    return in_tmp and not path.startswith(("/", "~", "$"))
-
-
-def bash_changes_files(command):
-    """True when a bash command line modifies the workspace (conservative: scripts that write files stay False).
-    Counts: `dotnet new|add|sln add`, `git add|commit|...`, `sed|perl -i`, mkdir/touch/rm/mv/cp/tee unless every path
-    argument is under /tmp, and `cat|printf|echo ... > FILE` (hand-made content) to a non-/tmp file. Output captured
-    from other commands (`dotnet run > out.tsv`) is inspection, so it stays False."""
-    cmd = HEREDOC.sub(r"\3", command)
-    cmd = QUOTED.sub(unquote, cmd)
-    in_tmp = False   # the last `cd` went under /tmp
-    for seg in SEGMENTS.split(cmd):
-        words = seg.split()
-        if not words:
-            continue
-        w, rest = words[0], words[1:]
-        if w == "cd":
-            target = rest[0] if rest else "~"
-            if target.startswith(("/", "~", "$")) or not rest:
-                in_tmp = _scratch(target)
-            continue
-        if w == "dotnet" and rest[:1] in (["new"], ["add"]):
-            return True
-        if w == "dotnet" and rest[:1] == ["sln"] and "add" in rest:
-            return True
-        if w == "git" and rest[:1] and rest[0] in _GIT_MUTATING:
-            return True
-        if w in ("sed", "perl") and any(re.fullmatch(r"-\w*i\w*", x) for x in rest):
-            return True
-        if w in _PATH_TOOLS:
-            paths = [x for x in rest if not x.startswith("-")]
-            if not (paths and all(_scratch(x, in_tmp) for x in paths)):
-                return True
-        if w in ("cat", "printf", "echo"):
-            if any(not _scratch(t, in_tmp) for t in REDIRECT.findall(seg)):
-                return True
-    return False
-
-
-def tool_category(calls):
-    """The kind of step an answer takes, from its FIRST tool call (a raw tool_calls list): `look` (read, grep, find,
-    eval, lsp, glob, ls, bash), `wait` (wait, or a read of a proc:// path), `change` (write, edit, or a bash command that modifies files; a write or edit under /tmp is scratch: `look`), `delegate` (task),
-    `plan` (todo), "<text>" without calls, any other tool name as is. Good models differ in which look tool they
-    pick, so the pattern check compares categories, not tool names."""
+def tool_category(calls, vocab=None):
+    """The kind of step an answer takes, from its FIRST tool call (a raw tool_calls list), as the fixture's tool
+    vocabulary (bench/cases/vocabulary.py, sidecar "vocabulary" block) classifies it: `look`, `wait` (its wait
+    list; for omp a read of a proc:// path), `change` (or `look` when the path is scratch), `delegate`, `plan`,
+    `shell` decided by the command, or any other tool name as is; "<text>" without calls. Good models differ in
+    which look tool they pick, so the pattern check compares categories, not tool names."""
     if not calls:
         return TEXT_ONLY
-    fn = calls[0].get("function") or {}
-    name = fn.get("name") or ""
-    if name == "read":
-        try:
-            path = json.loads(fn.get("arguments") or "").get("path")
-        except (ValueError, TypeError, AttributeError):
-            path = None
-        return "wait" if isinstance(path, str) and path.startswith("proc://") else "look"
-    if name == "bash":
-        try:
-            command = json.loads(fn.get("arguments") or "").get("command")
-        except (ValueError, TypeError, AttributeError):
-            command = None
-        return "change" if isinstance(command, str) and bash_changes_files(command) else "look"
-    if name in _LOOK_TOOLS:
-        return "look"
-    if name in _CHANGE_TOOLS:
-        try:
-            path = json.loads(fn.get("arguments") or "").get("path")
-        except (ValueError, TypeError, AttributeError):
-            path = None
-        return "look" if isinstance(path, str) and _scratch(path) else "change"   # a scratch script is not a change
-    return _CATEGORY_OF.get(name, name)
+    return (vocab or vocabulary.default()).category(calls[0])
 
 
 def _strip_intent(tool_schema, args, checks):
@@ -557,117 +480,11 @@ _LEAK_RE = re.compile(r"<parameter=|<function=|</parameter|</function|</?tool_ca
 _XML_EXT = (".xml", ".csproj", ".slnx", ".props", ".targets")
 
 
-_TARGET_FILE_TOOLS = ("read", "write", "edit")
-_TARGET_PATH_TOOLS = ("grep", "find", "glob", "ls", "search", "lsp")
-_SH_HEREDOC = re.compile(r"<<-?\s*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
-_SH_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
-_SH_WRAPPERS = ("sudo", "time", "env", "nohup", "command", "exec")
-_SH_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-
-
-def _strip_heredocs(command):
-    """The command without heredoc bodies (the lines after `<<WORD` up to the closing WORD line; all the rest when
-    the terminator is missing)."""
-    lines = command.split("\n")
-    out = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        out.append(line)
-        i += 1
-        tags = [m.group(1) or m.group(2) or m.group(3) for m in _SH_HEREDOC.finditer(line)]
-        for tag in tags:
-            while i < len(lines) and lines[i].strip() != tag:
-                i += 1
-            i += 1  # the closing line (or past the end)
-    return "\n".join(out)
-
-
-def _newlines_to_semicolons(command):
-    """Unquoted newlines become `;` (shlex would treat them as plain whitespace); a trailing backslash joins lines."""
-    out, quote, i = [], None, 0
-    while i < len(command):
-        c = command[i]
-        if quote:
-            if c == "\\" and quote == '"' and i + 1 < len(command):
-                out.append(c)
-                i += 1
-                c = command[i]
-            elif c == quote:
-                quote = None
-        elif c in "'\"":
-            quote = c
-        elif c == "\\" and i + 1 < len(command):
-            if command[i + 1] == "\n":
-                i += 2
-                continue
-            out.append(c)
-            i += 1
-            c = command[i]
-        elif c == "\n":
-            c = ";"
-        out.append(c)
-        i += 1
-    return "".join(out)
-
-
-def _first_words(segments):
-    words = set()
-    for parts in segments:
-        i = 0
-        while i < len(parts):
-            w = parts[i]
-            if _SH_ASSIGN.match(w) or w in _SH_WRAPPERS or w in ("(", "{", ")", "}", "!"):
-                i += 1
-                continue
-            break
-        if i < len(parts):
-            w = parts[i].lstrip("({")
-            base = os.path.basename(w.rstrip("/")) if w else ""
-            if base and base not in (")", "}"):
-                words.add(base)
-    return words
-
-
-def programs(command):
-    """The sorted set of programs a shell command runs: the first word of each command, split on unquoted ; && || |
-    & and newlines, heredoc bodies dropped, leading VAR=value and sudo/time/env/... skipped, basename only."""
-    if not isinstance(command, str):
-        return ()
-    command = _strip_heredocs(command)
-    try:
-        command = _newlines_to_semicolons(command)
-        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        lex.commenters = ""
-        tokens = list(lex)
-        segments, cur = [], []
-        for tok in tokens:
-            if tok and set(tok) <= set(";&|"):
-                segments.append(cur)
-                cur = []
-            else:
-                cur.append(tok)
-        segments.append(cur)
-    except ValueError:
-        plain = _SH_QUOTED.sub(" ", command)
-        segments = [seg.split() for seg in re.split(r"\n|;|&&|\|\||\||&", plain)]
-    return tuple(sorted(_first_words(segments)))
-
-
-def target(call):
-    """What a call acts on, for target matching: (kind, value). read/write/edit: the file (no `:N-M` range, no
-    whitespace); bash: the programs run; grep/find/glob/ls: the `path` argument, else nothing; others: nothing."""
-    name = (call.get("function") or {}).get("name") or "?"
-    _, args, _ = _call_args(call)
-    args = args or {}
-    if name in _TARGET_FILE_TOOLS:
-        return "file", normalize_path(args.get("path"))
-    if name == "bash":
-        return "programs", programs(args.get("command"))
-    if name in _TARGET_PATH_TOOLS and isinstance(args.get("path"), str) and args["path"].strip():
-        return "path", args["path"].strip()
-    return "none", None
+def target(call, vocab=None):
+    """What a call acts on, for target matching: (kind, value), as the fixture's tool vocabulary defines it:
+    `file`: the file (no `:N-M` range, no whitespace); `programs`: the programs a shell command runs; `path`: the
+    tool's path argument; `patch`: the sorted tuple of paths a patch text touches; `none`: anything else."""
+    return (vocab or vocabulary.default()).target(call)
 
 
 def entry_cwd(fixture, entry):
@@ -698,7 +515,7 @@ def _path_matches(a, b):
     return a in (b, ".") or b == "." or b.startswith(a + "/") or a.startswith(b + "/")
 
 
-def check_accepted_target(calls, acc_targets, cwd=""):
+def check_accepted_target(calls, acc_targets, cwd="", vocab=None):
     """Return ``(accepted_tool, on_target)`` for a replay turn's tool calls against one turn's ``accepted_targets``."""
     if not calls or not isinstance(acc_targets, dict):
         return None, None
@@ -707,7 +524,7 @@ def check_accepted_target(calls, acc_targets, cwd=""):
     acc_tools = acc_targets.get("tools") or []
     accepted_tool = (name in acc_tools) if acc_tools else None
 
-    kind, val = target(first)
+    kind, val = target(first, vocab)
     on_target = None
     if kind == "file":
         nv = normalize_target_path(val, cwd=cwd)
@@ -724,29 +541,44 @@ def check_accepted_target(calls, acc_targets, cwd=""):
         acc_paths = acc_targets.get("path") or []
         if nv and acc_paths:
             on_target = any(_path_matches(nv, normalize_target_path(a, cwd=cwd)) for a in acc_paths)
+    elif kind == "patch":
+        acc_patches = acc_targets.get("patch") or []
+        if val and acc_patches:
+            nv = sorted({normalize_target_path(p, cwd=cwd) for p in val if p})
+            on_target = any(nv == sorted(normalize_target_path(p, cwd=cwd) for p in a if p)
+                            for a in acc_patches if a)
     return accepted_tool, on_target
 
 
-def _path_notes(tools, name, args):
-    """WARN notes for the path argument of a read/write/edit call (tools whose schema has a "path" property): a
-    directory given to write/edit, or glob characters. omp's "path:58-60" line-range suffix on read is fine."""
-    props = (tools.get(name) or {}).get("properties")
-    if name not in ("read", "write", "edit") or not isinstance(props, dict) or "path" not in props:
+def _path_notes(tools, name, args, vocab):
+    """WARN notes for the path argument of a file-tool call (a read/write/edit-role vocabulary entry whose path
+    argument is in the tool schema): a directory given to anything but a read, or glob characters. omp's
+    "path:58-60" line-range suffix on read is fine."""
+    arg = vocab.file_path_arg(name)
+    if arg is None:
         return []
-    path = args.get("path")
+    props = (tools.get(name) or {}).get("properties")
+    if not isinstance(props, dict) or arg not in props:
+        return []
+    path = args.get(arg)
     if not isinstance(path, str):
         return []
-    if name != "read" and path.endswith("/"):
+    if vocab.role(name) != "reader" and path.endswith("/"):
         return [make_note("path_dir", "%s to a directory" % name)]
     if _GLOB_RE.search(path):
         return [make_note("path_glob", "glob in path (%s)" % name)]
     return []
 
 
-def _write_notes(name, args):
-    """WARN note when the content of a write is plainly wrong for the file's extension (.json, .py, XML files)."""
-    path, content = args.get("path"), args.get("content")
-    if name != "write" or not isinstance(path, str) or not isinstance(content, str):
+def _write_notes(name, args, vocab):
+    """WARN note when the content of a write-tool call is plainly wrong for the file's extension (.json, .py,
+    XML files)."""
+    content_arg = vocab.content_arg(name)
+    path_arg = vocab.file_path_arg(name)
+    if not content_arg or path_arg is None:
+        return []
+    path, content = args.get(path_arg), args.get(content_arg)
+    if not isinstance(path, str) or not isinstance(content, str):
         return []
     base = path.rsplit("/", 1)[-1]
     ext = os.path.splitext(base.split(":")[0])[1].lower()
@@ -754,17 +586,17 @@ def _write_notes(name, args):
         try:
             json.loads(content)
         except ValueError:
-            return [make_note("write_syntax", "write %s: not JSON" % base)]
+            return [make_note("write_syntax", "%s %s: not JSON" % (name, base))]
     elif ext == ".py":
         try:
             ast.parse(content)
         except SyntaxError as e:
-            return [make_note("write_syntax", "write %s: SyntaxError line %s" % (base, e.lineno))]
+            return [make_note("write_syntax", "%s %s: SyntaxError line %s" % (name, base, e.lineno))]
         except ValueError:
-            return [make_note("write_syntax", "write %s: not Python" % base)]
+            return [make_note("write_syntax", "%s %s: not Python" % (name, base))]
     elif ext in _XML_EXT:
         if not content.lstrip("\ufeff \t\r\n").startswith("<"):
-            return [make_note("write_syntax", "write %s: not XML" % base)]
+            return [make_note("write_syntax", "%s %s: not XML" % (name, base))]
     return []
 
 
@@ -828,13 +660,14 @@ def grade(case, metrics):
     metrics["matches_recorded"] = sorted(names) == sorted(recorded)
     content = _content(metrics)
     checks = (case["fixture"] or {}).get("checks") or {}
-    category = tool_category(calls)
+    vocab = vocabulary.from_checks(checks)
+    category = tool_category(calls, vocab)
     ek = entry_key(entry)
     accepted = (checks.get("accepted") or {}).get(ek)
     metrics["in_line"] = (category == "look" or category in accepted) if accepted is not None else None
     acc_targets = (checks.get("accepted_targets") or {}).get(ek)
     metrics["accepted_tool"], metrics["on_target"] = check_accepted_target(
-        calls, acc_targets, cwd=entry_cwd(case.get("fixture"), entry))
+        calls, acc_targets, cwd=entry_cwd(case.get("fixture"), entry), vocab=vocab)
     if metrics.get("error"):
         return finish("FAIL", [make_note("error", str(metrics["error"]))])
     if metrics.get("finish_reason") == "length":
@@ -914,7 +747,7 @@ def grade(case, metrics):
     notes += [make_note("markup_args", "markup: tool-call markup leaked into %s arguments (parser)" % n)
               for n in leaked]
     for name, args in parsed:
-        notes += _path_notes(tools, name, args) + _write_notes(name, args)
+        notes += _path_notes(tools, name, args, vocab) + _write_notes(name, args, vocab)
     ctx_counts, ctx_findings = context_checks.check_case(case, parsed)
     if ctx_counts.get("checked"):
         metrics["context"] = ctx_counts

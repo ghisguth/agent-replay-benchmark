@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 
 from . import device, paths, telemetry, utils
 from . import results as R
-from .cases import context_checks, depth, grading, smoke, toolcall
+from .cases import context_checks, depth, grading, smoke, toolcall, vocabulary
 from .cases import replay as replay_cases
 from .presets import is_default_fixture
 from .utils import CASE_SUITES_TEXT, UserError, file_sha256, is_case_suite
@@ -505,6 +505,16 @@ def fixture_lookup(header, state_path=None):
         hit = _fixture_cache[path] = (sha, fixture, cases)
         return "ok", name, (hit[1], hit[2])
     return "changed", name, None
+
+
+def fixture_vocab(header, state_path=None):
+    """The tool vocabulary of the fixture a header names, read through its checks sidecar (the one the run's
+    grading would use), or None for the built-in one: a case-suite run, a header that names no fixture, or a
+    fixture that is missing or has another sha256 than the run was made on."""
+    status, _, found = fixture_lookup(header, state_path=state_path)
+    if status != "ok" or not found:
+        return None
+    return vocabulary.Vocabulary.from_checks(found[0].get("checks") or {})
 
 
 def fixture_missing(header, state_path=None):

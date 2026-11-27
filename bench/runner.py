@@ -16,7 +16,7 @@ from . import reference as reference_mod
 from . import results as R
 from . import state as state_mod
 from .baseline import check_baseline, load_baseline
-from .cases import context_checks, get_warmup_case, grading, select_cases, smoke
+from .cases import context_checks, get_warmup_case, grading, select_cases, smoke, vocabulary
 from .cases import depth as depth_cases
 from .cases import replay as replay_cases
 from .colors import Clr
@@ -434,7 +434,8 @@ def _record_case(ctx, tr, tc, metrics, results, hist, prog, ref_run, deferred):
         tr.writer.write(state_mod.result_record(metrics))  # the normal verdict is stored: a reference is a view
     if ref_run:
         metrics.update(
-            reference_mod.judge(metrics, ref_run.results.get(tc["id"]), ctx.reference.match, ref_run.label))
+            reference_mod.judge(metrics, ref_run.results.get(tc["id"]), ctx.reference.match, ref_run.label,
+                                vocab=ctx.reference.vocab))
     prog["done"], prog["t_last"] = len(results), time.time()
     note_finished(tc, metrics, hist)
     if metrics.get("prompt_tokens"):
@@ -510,6 +511,14 @@ def _select_cases(mode, target_test_ids, replay, out, warm=False):
     return test_cases, summary
 
 
+def _fixture_vocab(replay):
+    """The tool vocabulary of the run's fixture (its checks sidecar), for --reference target matching; None for
+    the built-in one (no replay, or no sidecar)."""
+    if not replay or not replay.get("fixture"):
+        return None
+    return vocabulary.Vocabulary.from_checks(replay_cases.load_checks(replay["fixture"]))
+
+
 def run_benchmark(mode, target_test_ids=None,
                   endpoints=None, model_filters=None, first_model=False,
                   state_file=None, save_state=True, states_dir=None, cmdline=None,
@@ -557,7 +566,8 @@ def run_benchmark(mode, target_test_ids=None,
         check_baseline(baseline, mode, fixture_sha, name=fixture_label)
     reference = None
     if reference_path:
-        reference = reference_mod.load_reference(reference_path, mode, fixture_sha, match, name=fixture_label)
+        reference = reference_mod.load_reference(reference_path, mode, fixture_sha, match, name=fixture_label,
+                                                 vocab=_fixture_vocab(replay))
     floor = None
     if noise_floor_path:
         if not reference_path:

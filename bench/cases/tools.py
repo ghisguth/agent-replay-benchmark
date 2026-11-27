@@ -23,9 +23,8 @@ def canonical_name(name):
 
 
 def call_name(call):
-    """Canonical tool name of an OpenAI tool-call dict, or '?' when missing."""
-    name = (call.get("function") or {}).get("name", "") or "?"
-    return ALIASES.get(name, name)
+    """Tool name of an OpenAI tool-call dict as the model wrote it, or '?' when missing."""
+    return (call.get("function") or {}).get("name", "") or "?"
 
 
 def arg_path(args):

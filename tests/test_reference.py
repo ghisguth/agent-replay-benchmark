@@ -19,7 +19,7 @@ from bench import (
     state,
 )
 from bench import reference as ref
-from bench.cases import grading
+from bench.cases import grading, vocabulary
 
 
 def call(name, **args):
@@ -335,7 +335,7 @@ class Stats(unittest.TestCase):
 
 class Programs(unittest.TestCase):
     def test_cases(self):
-        programs = grading.programs
+        programs = vocabulary.programs
         self.assertEqual(programs("grep -n 'ComputeSlug\\|class' f | head"), ("grep", "head"))
         self.assertEqual(programs('echo "a | b; c" && ls'), ("echo", "ls"))
         self.assertEqual(programs("cat > f <<'EOF'\nfoo | bar\nvar x = 1;\nEOF"), ("cat",))
@@ -359,7 +359,7 @@ class Programs(unittest.TestCase):
         self.assertEqual(diff.kind, "other programs")
 
 
-P2 = grading.programs
+P2 = vocabulary.programs
 
 
 class WarningsAndCoverage(unittest.TestCase):

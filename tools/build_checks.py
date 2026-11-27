@@ -19,7 +19,8 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from bench import state  # noqa: E402
-from bench.cases import compaction, grading, replay  # noqa: E402 needs sys.path set above
+from bench.cases import compaction, grading, replay, vocabulary  # noqa: E402 needs sys.path set above
+from bench.cases.tools import canonical_name  # noqa: E402 needs sys.path set above
 
 MIN_RUNS = 2   # distinct reference models that must have taken a step at a turn for it to be accepted there
 DEFAULT_REFS_GLOB = os.path.join(ROOT, "fixtures", "refs", "*.jsonl")
@@ -167,13 +168,13 @@ def _usable_results(blocks, fixture):
                 yield key_of[cid], m
 
 
-def first_tools(blocks, fixture):
+def first_tools(blocks, fixture, vocab=None):
     """{entry key: first-step category} of the usable answers in a state file's blocks (results are keyed by
     case id)."""
-    return {ek: grading.tool_category(grading.calls_from(m)) for ek, m in _usable_results(blocks, fixture)}
+    return {ek: grading.tool_category(grading.calls_from(m), vocab) for ek, m in _usable_results(blocks, fixture)}
 
 
-def _add_target(buckets, calls, cwd):
+def _add_target(buckets, calls, cwd, vocab=None):
     """Record the first call's tool name and normalized target into `buckets`."""
     if not calls:
         return
@@ -181,7 +182,7 @@ def _add_target(buckets, calls, cwd):
     name = (first.get("function") or {}).get("name") or ""
     if name:
         buckets["tools"].add(name)
-    kind, val = grading.target(first)
+    kind, val = grading.target(first, vocab)
     if kind == "file":
         nv = grading.normalize_target_path(val, cwd=cwd)
         if nv:
@@ -193,30 +194,38 @@ def _add_target(buckets, calls, cwd):
         nv = grading.normalize_target_path(val, cwd=cwd)
         if nv:
             buckets["path"].add(nv)
+    elif kind == "patch":
+        nv = sorted({grading.normalize_target_path(p, cwd=cwd) for p in val if p})
+        if nv:
+            buckets["patch"].add(tuple(nv))
 
 
-def _build_all(fixture, ref_paths, min_runs=MIN_RUNS):
-    """Collect `(accepted, accepted_targets, refs)` from the fixture's recording and the reference states."""
+def _build_all(fixture, ref_paths, min_runs=MIN_RUNS, vocab=None):
+    """Collect `(accepted, accepted_targets, refs)` from the fixture's recording and the reference states, with
+    the categories and targets classified by `vocab` (the fixture's tool vocabulary; omp's built-in one)."""
+    vocab = vocab or vocabulary.Vocabulary.default()
     turns = [e for e in fixture["turns"] if e.get("kind") != "compaction"]
-    accepted_by_key = {grading.entry_key(e): {grading.tool_category((e.get("recorded_answer") or {}).get("tool_calls"))}
+    accepted_by_key = {grading.entry_key(e):
+                       {grading.tool_category((e.get("recorded_answer") or {}).get("tool_calls"), vocab)}
                        for e in turns}
     taken = {ek: {} for ek in accepted_by_key}   # {entry key: {category: model keys that took it}}
     cwds = {grading.entry_key(e): grading.entry_cwd(fixture, e) for e in turns}
-    target_buckets = {grading.entry_key(e): {"file": set(), "programs": set(), "path": set(), "tools": set()}
+    target_buckets = {grading.entry_key(e): {"file": set(), "programs": set(), "path": set(), "patch": set(),
+                                             "tools": set()}
                       for e in turns}
     for e in turns:
         ek = grading.entry_key(e)
         calls = (e.get("recorded_answer") or {}).get("tool_calls") or []
-        _add_target(target_buckets[ek], calls, cwds[ek])
+        _add_target(target_buckets[ek], calls, cwds[ek], vocab)
     refs = []
     for p in ref_paths:
         header, _, blocks = read_header(p)
         mk = model_key(header.get("model"))
         for ek, m in _usable_results(blocks, fixture):
             if ek in accepted_by_key:
-                cat = grading.tool_category(grading.calls_from(m))
+                cat = grading.tool_category(grading.calls_from(m), vocab)
                 taken[ek].setdefault(cat, set()).add(mk)
-                _add_target(target_buckets[ek], grading.calls_from(m), cwds[ek])
+                _add_target(target_buckets[ek], grading.calls_from(m), cwds[ek], vocab)
         refs.append("%s (%s, %s)" % (state.with_note(header.get("model") or "?", header.get("note")), os.path.basename(p),
                                      (header.get("started_at") or "?")[:10]))
     for ek, counts in taken.items():
@@ -230,6 +239,8 @@ def _build_all(fixture, ref_paths, min_runs=MIN_RUNS):
             item["programs"] = sorted([list(x) for x in b["programs"]])
         if b["path"]:
             item["path"] = sorted(b["path"])
+        if b["patch"]:
+            item["patch"] = sorted([list(x) for x in b["patch"]])
         if b["tools"]:
             item["tools"] = sorted(b["tools"])
         if item:
@@ -237,11 +248,11 @@ def _build_all(fixture, ref_paths, min_runs=MIN_RUNS):
     return {ek: sorted(cats) for ek, cats in accepted_by_key.items()}, accepted_targets, refs
 
 
-def build(fixture, ref_paths, min_runs=MIN_RUNS):
+def build(fixture, ref_paths, min_runs=MIN_RUNS, vocab=None):
     """(accepted {entry_key: [category]}, refs [description]) from the fixture's recording and the reference states.
     A category taken by a reference run counts once per distinct model (model_key); it is accepted at a turn when
     min_runs models took it there. The recorded agent's category is always accepted."""
-    accepted, _, refs = _build_all(fixture, ref_paths, min_runs=min_runs)
+    accepted, _, refs = _build_all(fixture, ref_paths, min_runs=min_runs, vocab=vocab)
     return accepted, refs
 
 
@@ -302,19 +313,47 @@ def refs_of_fixture(fixture_path, refs, min_runs=MIN_RUNS):
                         len(refs), len(matched)))
 
 
+def _warn_unmapped(fixture, fixture_path, vocab, out_path):
+    """Print (stderr) the tools a fixture's recording calls that its vocabulary does not cover, with call counts.
+    The name is the one the recording used; the vocabulary covers its own aliases (omp's table covers `read_file`),
+    so a covered alias is never asked for. An unmapped tool grades with its own name as
+    category and no target; whoever builds a fixture for another agent completes the sidecar's "vocabulary" block
+    from this line."""
+    unmapped = {}
+    for e in fixture["turns"]:
+        if e.get("kind") == "compaction":
+            continue
+        for tc in (e.get("recorded_answer") or {}).get("tool_calls") or []:
+            name = (tc.get("function") or {}).get("name") or "?"
+            if not vocab.covers(name):
+                unmapped[name] = unmapped.get(name, 0) + 1
+    if not unmapped:
+        return
+    shown = ", ".join("%s ×%d" % kv for kv in sorted(unmapped.items(), key=lambda kv: (-kv[1], kv[0])))
+    print("%s: %d tool call%s from tools this fixture's vocabulary does not cover (%s): add them to the "
+          '"vocabulary" block of %s' % (replay.fixture_stem(fixture_path), sum(unmapped.values()),
+                                        "" if sum(unmapped.values()) == 1 else "s", shown, out_path),
+          file=sys.stderr)
+
+
 def write_sidecar(fixture_path, matched, out_path, min_runs=MIN_RUNS):
-    """Rebuild `out_path` from a fixture and the reference runs of it in `matched`; print the summary line."""
+    """Rebuild `out_path` from a fixture and the reference runs of it in `matched`; print the summary line.
+    The existing sidecar is loaded first: hand-written keys (a "vocabulary" block) survive the rebuild, and that
+    block is what classifies this fixture's categories and targets."""
     fixture = replay.load_fixture(fixture_path)
     fixture_sha = state.file_sha256(fixture_path)
     paths = [p for p, _, _ in matched]
-    accepted, accepted_targets, refs = _build_all(fixture, paths, min_runs)
-    comp_facts = build_compaction_facts(fixture, [blocks for _, _, blocks in matched])
 
     try:
         with open(out_path, encoding="utf-8") as f:
             checks = json.load(f)
     except FileNotFoundError:
         checks = {}
+    vocab = vocabulary.Vocabulary.from_checks(checks)
+    _warn_unmapped(fixture, fixture_path, vocab, out_path)
+
+    accepted, accepted_targets, refs = _build_all(fixture, paths, min_runs, vocab)
+    comp_facts = build_compaction_facts(fixture, [blocks for _, _, blocks in matched])
 
     checks["fixture_sha256"] = fixture_sha
     checks["accepted"] = accepted

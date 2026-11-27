@@ -17,7 +17,8 @@ import json
 import re
 
 from ..utils import message_text
-from .tools import HEREDOC, QUOTED, REDIRECT, SEGMENTS, arg_path, canonical_name, unquote
+from . import vocabulary
+from .tools import HEREDOC, QUOTED, REDIRECT, SEGMENTS, unquote
 
 FUZZY_THRESHOLD = 0.95  # mirrors omp's 95% edit match threshold (turns 67 & 160 succeed; 53, 74, 159, 161, 200 fail)
 
@@ -378,7 +379,7 @@ def _parse_message_facts(msg):
         for tc in msg.get("tool_calls") or []:
             tid = tc.get("id")
             fn = tc.get("function") or {}
-            name = canonical_name(fn.get("name") or "")
+            name = fn.get("name") or ""
             try:
                 args = json.loads(fn.get("arguments") or "{}")
             except (ValueError, TypeError):
@@ -397,9 +398,10 @@ def _parse_message_facts(msg):
 class ContextIndex:
     """Incremental index of seen file texts and known paths at a replay turn."""
 
-    def __init__(self, cwd="", has_prior_epoch=True):
+    def __init__(self, cwd="", has_prior_epoch=True, vocab=None):
         self.cwd = cwd
         self.has_prior_epoch = has_prior_epoch
+        self.vocab = vocab or vocabulary.Vocabulary.default()
         self.has_context = False
         self.indexed_mids = set()
         self.calls_by_id = {}
@@ -415,7 +417,7 @@ class ContextIndex:
 
     def clone(self, has_prior_epoch=True):
         """Shallow-ish copy of index state for seeding post-compaction epochs."""
-        c = ContextIndex(self.cwd, has_prior_epoch=has_prior_epoch)
+        c = ContextIndex(self.cwd, has_prior_epoch=has_prior_epoch, vocab=self.vocab)
         c.has_context = self.has_context
         c.indexed_mids = set(self.indexed_mids)
         c.calls_by_id = dict(self.calls_by_id)
@@ -494,44 +496,45 @@ class ContextIndex:
             self._ingest_tokens(facts["tokens"])
             if facts["tid"] in self.calls_by_id:
                 name, args = self.calls_by_id[facts["tid"]]
-                handler = self._RESULT_HANDLERS.get(name)
+                handler = self._RESULT_HANDLERS.get(self.vocab.role(name))
                 if handler:
-                    handler(self, args, facts["txt"])
+                    handler(self, name, args, facts["txt"])
 
     def _apply_assistant(self, facts):
         """Remember the assistant's calls by id and the paths they name."""
         for tid, name, args in facts["calls"]:
             if tid:
                 self.calls_by_id[tid] = (name, args)
-            if name in ("read", "write", "edit", "grep", "glob", "find"):
-                for seg in arg_path(args).split(";"):
+            if self.vocab.collect_paths(name):
+                for seg in self.vocab.call_paths(name, args):   # a patch tool marks the paths its text names
                     self._add_path(seg)
-            if name == "write":
-                p = clean_path(arg_path(args), self.cwd)
+            if self.vocab.role(name) == "writer":
+                p = clean_path(self.vocab.path_of(name, args), self.cwd)
                 if p and not _URI_RE.match(p):
                     self.created_paths.add(p)
 
-    def _result_read(self, args, txt):
-        p = clean_path(arg_path(args), self.cwd)
+    def _result_read(self, name, args, txt):
+        p = clean_path(self.vocab.path_of(name, args), self.cwd)
         if p and not _URI_RE.match(p) and not txt.startswith(("Error", "File not found", "ENOENT")):
             cleaned = undo_read_rendering(txt)
             self.base_snaps[p].append(cleaned)
             self.cur_snaps[p].append(cleaned)
 
-    def _result_write(self, args, txt):
-        p = clean_path(arg_path(args), self.cwd)
-        content = args.get("content")
+    def _result_write(self, name, args, txt):
+        p = clean_path(self.vocab.path_of(name, args), self.cwd)
+        content = args.get(self.vocab.content_arg(name))
         if p and not _URI_RE.match(p) and isinstance(content, str) and not txt.startswith("Error"):
             self.created_paths.add(p)
             self.base_snaps[p].append(content)
             self.cur_snaps[p] = [content]
 
-    def _result_edit(self, args, txt):
-        p = clean_path(arg_path(args), self.cwd)
+    def _result_edit(self, name, args, txt):
+        p = clean_path(self.vocab.path_of(name, args), self.cwd)
         if p and not _URI_RE.match(p) and not txt.startswith(("Could not find", "Error")):
-            old_s, new_s = args.get("old_string"), args.get("new_string")
+            keys = self.vocab.edit_keys(name)
+            old_s, new_s = (args.get(keys[0]), args.get(keys[1])) if keys else (None, None)
             if isinstance(old_s, str) and isinstance(new_s, str):
-                rep_all = bool(args.get("replace_all"))
+                rep_all = bool(args.get(keys[2])) if keys[2] else False
                 self.cur_snaps[p] = [
                     (prev.replace(old_s, new_s) if rep_all else prev.replace(old_s, new_s, 1))
                     if (old_s and old_s in prev) else prev
@@ -541,15 +544,15 @@ class ContextIndex:
             for ch in undo_edit_result(txt):
                 self.extra_texts[p].append(ch)
 
-    def _result_grep(self, args, txt):
-        chunks, gpaths = parse_grep_output(txt, arg_path(args), self.cwd)
+    def _result_grep(self, name, args, txt):
+        chunks, gpaths = parse_grep_output(txt, self.vocab.path_of(name, args), self.cwd)
         for gp in gpaths:
             self._add_path(gp)
         for fp, ch in chunks:
             self.extra_texts[fp].append(ch)
 
-    def _result_bash(self, args, txt):
-        cmd = str(args.get("command") or "")
+    def _result_bash(self, name, args, txt):
+        cmd = str(self.vocab.command_of(name, args) or "")
         self._ingest_tokens(_extract_tokens(cmd))
         for lp in parse_ls_paths(cmd, txt, self.cwd):
             self._add_path(lp)
@@ -577,8 +580,9 @@ class ContextIndex:
             for mp in committed_paths:
                 self.bash_texts_by_path[mp].append(stripped if stripped is not None else txt)
 
-    _RESULT_HANDLERS = {"read": _result_read, "write": _result_write, "edit": _result_edit,
-                        "grep": _result_grep, "bash": _result_bash}
+    # the handler of a result is picked by the role the fixture's vocabulary gives the tool, not by its name
+    _RESULT_HANDLERS = {"reader": _result_read, "writer": _result_write, "editor": _result_edit,
+                        "searcher": _result_grep, "shell": _result_bash}
 
     def add_message(self, mid, msg):
         """Convenience for adding an uncached message dict directly (e.g. in unit tests)."""
@@ -609,9 +613,10 @@ class ContextIndex:
                 return True
         return False
 
-    def _check_paths(self, name, raw_p, turn_created, counts, findings):
-        """Count the paths of a read/grep/edit call and flag the unknown ones; True when any path was checked."""
-        segs = [s.strip() for s in raw_p.split(";") if s.strip()] if name == "grep" else ([raw_p] if raw_p else [])
+    def _check_paths(self, call_role, raw_p, turn_created, counts, findings):
+        """Count the paths of a read/search/edit call and flag the unknown ones; True when any path was checked."""
+        splitter = call_role == "searcher"
+        segs = [s.strip() for s in raw_p.split(";") if s.strip()] if splitter else ([raw_p] if raw_p else [])
         checked = False
         for seg in segs:
             if not seg or _URI_RE.match(seg):
@@ -628,10 +633,11 @@ class ContextIndex:
                 findings.append(("path_unknown", f"path not seen in history: {cp}"))
         return checked
 
-    def _check_edit(self, raw_p, args, turn_seen, turn_created, counts, findings):
+    def _check_edit(self, name, raw_p, args, turn_seen, turn_created, counts, findings):
         """Check an edit's old_string against the text seen for its file; True when the edit was checked."""
         p = clean_path(raw_p, self.cwd)
-        old_s, new_s = args.get("old_string"), args.get("new_string")
+        keys = self.vocab.edit_keys(name)
+        old_s, new_s = (args.get(keys[0]), args.get(keys[1])) if keys else (None, None)
         if not (p and not _URI_RE.match(p) and isinstance(old_s, str) and isinstance(new_s, str)):
             return False
         counts["edits"] += 1
@@ -676,24 +682,26 @@ class ContextIndex:
         findings = []
         turn_seen = collections.defaultdict(list)
         turn_created = set()
+        vocab = self.vocab
 
-        for raw_name, args in parsed_calls or ():
+        for name, args in parsed_calls or ():
             if not isinstance(args, dict):
                 continue
-            name = canonical_name(raw_name)
-            if name == "write":
-                p = clean_path(arg_path(args), self.cwd)
+            call_role = vocab.role(name)
+            if call_role == "writer":
+                p = clean_path(vocab.path_of(name, args), self.cwd)
                 if p and not _URI_RE.match(p):
                     turn_created.add(p)
-                    if isinstance(args.get("content"), str):
-                        turn_seen[p].append(args["content"])
+                    content = args.get(vocab.content_arg(name))
+                    if isinstance(content, str):
+                        turn_seen[p].append(content)
                 continue
-            if name not in ("read", "grep", "edit"):
+            if call_role not in ("reader", "searcher", "editor"):
                 continue
 
-            raw_p = arg_path(args)
-            call_checked = self._check_paths(name, raw_p, turn_created, counts, findings)
-            if name == "edit" and self._check_edit(raw_p, args, turn_seen, turn_created, counts, findings):
+            raw_p = vocab.path_of(name, args)
+            call_checked = self._check_paths(call_role, raw_p, turn_created, counts, findings)
+            if call_role == "editor" and self._check_edit(name, raw_p, args, turn_seen, turn_created, counts, findings):
                 call_checked = True
             if call_checked:
                 counts["checked"] += 1
@@ -725,6 +733,7 @@ class _FixtureContextCache:
         self.msg_facts = {}
         self.cursors = {}          # (stream, epoch) -> (ContextIndex, watermark)
         self.last_entry_by_se = {} # (stream, epoch) -> last non-compaction entry
+        self.vocab = vocabulary.Vocabulary.from_checks(fixture.get("checks") or {})
         for e in self.turns:
             if e.get("kind") != "compaction":
                 self.last_entry_by_se[(e.get("stream"), e.get("epoch") or 0)] = e
@@ -745,8 +754,8 @@ class _FixtureContextCache:
                 if prev_entry is not None:
                     prev_idx = self.index_for(prev_entry)
                     return prev_idx.clone(has_prior_epoch=True)
-            return ContextIndex(has_prior_epoch=False)
-        return ContextIndex(has_prior_epoch=True)
+            return ContextIndex(has_prior_epoch=False, vocab=self.vocab)
+        return ContextIndex(has_prior_epoch=True, vocab=self.vocab)
 
     def index_for(self, entry):
         """Return the ContextIndex for `entry`, advancing incrementally or resetting if called out of order."""
