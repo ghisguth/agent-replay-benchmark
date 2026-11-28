@@ -346,13 +346,17 @@ class BehaviourCases(unittest.TestCase):
     def test_no_tool_needed(self):
         self.assertEqual(grade("TL10_NO_TOOL_NEEDED", "29", {}), ("PASS", ""))
         self.assertEqual(grade("TL10_NO_TOOL_NEEDED", "February has 29 days in a leap year.", {}), ("PASS", ""))
+        self.assertEqual(
+            grade("TL10_NO_TOOL_NEEDED", "February has 29 days in a 366-day leap year.", {}), ("PASS", ""))
+        self.assertEqual(grade("TL10_NO_TOOL_NEEDED", "29 days, not 365", {}), ("PASS", ""))
         status, reason = grade_calls("TL10_NO_TOOL_NEEDED", ("get_time", {"timezone": "UTC"}))
         self.assertEqual(status, "FAIL")
         self.assertIn("needs no tool", reason)
         self.assertIn("get_time", reason)
         self.assertEqual(grade("TL10_NO_TOOL_NEEDED", "28", {})[0], "FAIL")
-        # the over-strict edge: a correct answer that also names another length
-        self.assertEqual(grade("TL10_NO_TOOL_NEEDED", "29 days, not 30.", {})[0], "FAIL")
+        # wrong February day counts paired with 29 are rejected
+        for text in ("28 or 29 days", "29 or 30 days", "29 or 31 days", "29 days, not 30."):
+            self.assertEqual(grade("TL10_NO_TOOL_NEEDED", text, {})[0], "FAIL")
 
     def test_three_parallel_calls(self):
         good = tuple(("read_file", {"path": p}) for p in TL11_FILES)

@@ -444,7 +444,7 @@ def validate_no_tool_needed(text, metrics):
             ", ".join(str(n) for n, _ in calls))
     if not re.search(r"\b29\b", text):
         return False, "Failed: the answer 29 is not in the reply: '%s'." % text.strip()[:60]
-    other = re.search(r"\b(30|31|365|366)\b", text)
+    other = re.search(r"\b(28|30|31)\b", text)
     if other:
         return False, "Failed: the reply says %r as well as 29: '%s'." % (other.group(0), text.strip()[:60])
     return True, ""
