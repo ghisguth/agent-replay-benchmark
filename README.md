@@ -490,7 +490,7 @@ server (detection, telemetry, flags, a quickstart report) is in [`docs/servers/`
 | LM Studio | [lmstudio.md](docs/servers/lmstudio.md) | `/api/v0/models` | estimate (`~`) | `stats` via `/api/v0` |
 | OMLX | [omlx.md](docs/servers/omlx.md) | `owned_by`, `/admin/api/stats` | estimate (`~`) | `usage` timings, cached tokens |
 | mlx-dspark | [mlx-dspark.md](docs/servers/mlx-dspark.md) | `Server` header, `/doctor` | estimate (`~`) | `x_mlx_dspark` |
-| mlx_lm.server | [mlx_lm.md](docs/servers/mlx_lm.md) | weak: `Server: BaseHTTP/`, `/health` | estimate (`~`) | client clock, real cache counts |
+| mlx_lm.server | [mlx_lm.md](docs/servers/mlx_lm.md) | weak: `Server: BaseHTTP`, `/health` | estimate (`~`) | client clock, real cache counts |
 
 LM Studio chat requests go to `/api/v0/chat/completions`, the route that carries the `stats` object; `/v1` leaves it
 out. When that route rejects the first request (HTTP 404, 400 or 405, or an empty answer) the benchmark switches to

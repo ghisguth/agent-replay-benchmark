@@ -435,9 +435,13 @@ class MlxServers(unittest.TestCase):
         self.assertIsNone(backend.hf_label(""))
 
     def test_mlx_lm_needs_the_whole_weak_signature(self):
-        info, _ = detect(MLX_LM)  # the Mock's default Server header is BaseHTTP/0.6 Python/x
-        self.assertEqual(info["kind"], "mlx_lm")
-        self.assertEqual(backend.label(info), "mlx_lm.server")
+        # Python's http.server sends `BaseHTTP/0.6 Python/x`, and `BaseHTTP Python/x` since 3.15
+        for server in ("BaseHTTP/0.6 Python/3.11.18", "BaseHTTP Python/3.15.2"):
+            info, _ = detect(MLX_LM, headers={"Server": server})
+            self.assertEqual(info["kind"], "mlx_lm")
+            self.assertEqual(backend.label(info), "mlx_lm.server")
+        info, _ = detect(MLX_LM, headers={"Server": "BaseHTTPX Python/3.15.2"})
+        self.assertEqual(info["kind"], "generic")
         info, _ = detect(MLX_LM, headers={"Server": "uvicorn"})
         self.assertEqual(info["kind"], "generic")
         info, _ = detect({"/v1/models": MLX_LM["/v1/models"], "/health": {"status": "ok", "x": 1}})

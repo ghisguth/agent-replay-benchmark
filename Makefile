@@ -11,6 +11,7 @@ ARGS     ?=
 
 .DEFAULT_GOAL := help
 .PHONY: smoke triage add-ref add-sample help bootstrap test integration lint clean distclean
+.PHONY: check check-task check-release
 
 help: ## Show this help
 	@awk '\
@@ -71,6 +72,20 @@ integration: ## End-to-end tests: real CLI against tools/mock_server.py on 127.0
 
 lint: ## ruff check (skipped when ruff is not installed)
 	@if [ -n "$(RUFF)" ]; then $(RUFF) check .; else echo "ruff not found: run 'make bootstrap' or install ruff"; fi
+
+##@ ✅ Checks (changes are judged on the lines added since BASE; old code is grandfathered)
+check: ## Quick checks on the change since BASE (seconds): ruff, style gate, history, content
+##  BASE=sha  (default: the sha recorded by `tools/check.py start`, else the merge base with main)
+##  V=1  every finding, not 10 per check
+	$(PYTHON) tools/check.py quick $(if $(BASE),--base $(BASE)) $(if $(V),-v)
+
+check-task: ## Everything a task needs before it is done (minutes): check, tests, integration, invariants, autosquash
+##  BASE=sha  EXPECT_CHANGES=verdicts,reasons,json,cases  (kinds of change the invariants may show)  V=1  all findings
+	$(PYTHON) tools/check.py task $(if $(BASE),--base $(BASE)) $(if $(EXPECT_CHANGES),--expect-changes $(EXPECT_CHANGES)) $(if $(V),-v)
+
+check-release: ## Before shipping: check-task from main, no fixups, version
+##  EXPECT_CHANGES=verdicts,reasons,json,cases  V=1  all findings
+	$(PYTHON) tools/check.py release $(if $(EXPECT_CHANGES),--expect-changes $(EXPECT_CHANGES)) $(if $(V),-v)
 
 ##@ 🚀 Runs (ask before running against a server someone else is using)
 smoke: ## Smoke suite against a server

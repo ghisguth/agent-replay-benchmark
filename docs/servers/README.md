@@ -13,7 +13,7 @@ the server flags that matter for a long-context replay. Each page ends with a sa
 | MTPLX | [mtplx.md](mtplx.md) | `/health` | real (polled snapshot) | `mtplx_stats` |
 | OMLX | [omlx.md](omlx.md) | `owned_by` omlx, `/admin/api/stats` | estimate (`~`) | `usage` timings, cached tokens |
 | mlx-dspark | [mlx-dspark.md](mlx-dspark.md) | `Server` header, `owned_by`, `/doctor` | estimate (`~`) | `x_mlx_dspark` |
-| mlx_lm.server | [mlx_lm.md](mlx_lm.md) | weak: `Server: BaseHTTP/`, `/health`, no `owned_by` | estimate (`~`) | client clock, real cache counts |
+| mlx_lm.server | [mlx_lm.md](mlx_lm.md) | weak: `Server: BaseHTTP`, `/health`, no `owned_by` | estimate (`~`) | client clock, real cache counts |
 
 Any other OpenAI-compatible server (vLLM, for one: `/version`) runs as "generic" or by its own probe, with the OpenAI
 `usage` block and client-side timing. `--server-version TEXT` overrides the detected version in labels and file names.

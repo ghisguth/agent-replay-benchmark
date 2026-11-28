@@ -1,0 +1,20 @@
+# Oh My Pi project settings for agent-replay-benchmark. Model choice stays user-level (~/.omp/agent/config.yml):
+# agents in .omp/agents/ set no `model`, so they inherit the session model.
+
+task:
+  # arb-orchestrate runs one subagent at a time; up to 3 only for independent read-only work, never two writers.
+  # 2026-11-27: a fixer spawned 3 children on a one-slot provider and stalled for 7 hours.
+  maxConcurrency: 3
+  # orchestrator -> arb-implement -> arb-falsify; arb-falsify has no `task` tool, so nothing goes deeper.
+  maxRecursionDepth: 2
+  isolation:
+    # Agents work in the checkout they were started in; nobody creates a worktree for a subagent.
+    enabled: false
+
+# Job widgets cost a model call per background job on a single local server.
+async:
+  widgets: false
+
+# The `find` tool is judged by the "judge" model role, which can resolve to a cloud model; grep and glob cover it.
+find:
+  enabled: off

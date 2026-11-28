@@ -1,0 +1,20 @@
+# Strict ruff pass for tools/check.py: applied only to lines ADDED since BASE (old code is grandfathered), on top of
+# the repo-wide ruff.toml. House style is not enforced here: no UP031, Q, PTH, TID252, E731, N812.
+target-version = "py39"
+line-length = 120
+
+[lint]
+preview = true
+select = [
+    "E402", "E501", "E301", "E302", "E303", "E304", "E305", "E306", "W291", "W293", "W391",
+    "F401", "F841", "PLW1514", "SIM102", "RET504", "RET505", "PIE", "C4", "PLR1714", "PLW2901", "PLR0124",
+    "N801", "N802", "N803", "N805", "N806", "N815", "N816", "N818", "A002", "ERA001", "RUF100",
+    "PLC0415", "SLF001", "PLC2701", "ARG001", "ARG002", "ARG005", "UP006", "UP035", "BLE001", "S110", "SIM105",
+    "C901",
+]
+
+[lint.mccabe]
+max-complexity = 15
+
+[lint.per-file-ignores]
+"**/tests/**" = ["PLC0415", "SLF001", "PLC2701", "ARG001", "ARG002", "ARG005", "C901", "BLE001"]

@@ -4,10 +4,10 @@
 timings of its own.
 
 ## How it is detected
-A weak signature, tried last, and only when everything matches: the response header starts with `Server: BaseHTTP/`
-(Python's built-in HTTP server, HTTP/1.0), `GET /health` returns exactly `{"status":"ok"}`, and no `/v1/models` entry has
-`owned_by`. Any other server's detection wins over it, and a server that differs in any part stays "generic". There is
-no version.
+A weak signature, tried last, and only when everything matches: the response header starts with `Server: BaseHTTP/` or
+`Server: BaseHTTP ` (Python's built-in HTTP server, HTTP/1.0; Python 3.15 dropped the version), `GET /health` returns
+exactly `{"status":"ok"}`, and no `/v1/models` entry has `owned_by`. Any other server's detection wins over it, and a
+server that differs in any part stays "generic". There is no version.
 
 Model ids are Hugging Face repo names or local paths. A Hugging Face cache path is shown as `ORG/NAME`, any other path
 as its last component, so a local path (it contains a user name) never reaches a label, a file name or a state.

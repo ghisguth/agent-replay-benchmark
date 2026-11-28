@@ -10,6 +10,7 @@ notes: layout, rules and the design decisions below. User documentation is `READ
 - `bench/`: runner, transport, outputs, live line, display, telemetry, state (JSONL; a `route` line records an LM Studio /api/v0 to /v1 switch after the header), endpoint parsing, `backend.py` (server and model probes), `discovery.py`, `compare.py` (comparison against a baseline), `reference.py` (`--reference`: one answer against another run's answer, the agreement numbers), `report.py` (markdown & TUI tables), `perf.py` (context and append breakdown tables); `bench/cases/` suites and grading (`smoke.py`, `sanity.py`, `replay.py`, `grading.py`, `judge.py`).
 - `tools/`: maintainer tools.
   - Results: `triage_states.py` (incremental triage of states/), `add_ref.py` (scrubs and adds a reference run, or a sample with `--sample`), `build_checks.py` (rebuilds the expectation sidecar from the reference states; counts distinct models), `replay_divergence.py` (divergence matrix and split turns).
+  - Checks: `check.py` with `ruff-strict.toml` (`make check`, `check-task`, `check-release`; see Agent workflow).
   - Testing: `mock_server.py` (llamacpp, mtplx, generic, ollama, lmstudio, mlx-dspark, mlx_lm flavours on 127.0.0.1, used by `make integration`).
   - Capture and fixture build (`docs/capture-traces.md`): `proxy.py` (records request/response pairs), `omp_session.py`, `omp_requests.py`, `omp_tokens.py`, `omp_fixture.py` (session to fixture), `judge_fixture.py` (the `judge` fixture), `omp_session_pii_scan.py` with `pii_patterns.py` (PII scan), `omp-prompt-digest.ts` (independent check of omp's prompt digest).
 - `fixtures/`: built replay fixtures (`conv-3.json.gz` for `coding`, `judge.json.gz` for `judge`), redacted, committed. `fixtures/refs/`: reference runs of high-fidelity models, the expected answers (host names scrubbed before adding; only these feed `conv-3.checks.json`). `fixtures/samples/`: shipped runs of other models and engines, among them the quickstart run of every engine on an M2 Max 64GB, to compare with `--compare-state`, never used for grading. `sources/` is gitignored scratch for raw inputs.
@@ -18,6 +19,9 @@ notes: layout, rules and the design decisions below. User documentation is `READ
 
 ## Rules
 - Small commits with plain messages (`replay: …`, `fixture: …`, `docs: …`, `tools: …`, `tests: …`). Never force-push.
+- **Never amend, rebase, squash or otherwise rewrite a commit unless explicitly asked to.** A fix to work already
+  committed, review follow-ups included, goes in `git commit --fixup=<sha of the commit it fixes>`, touching only
+  code that commit introduced; the user autosquashes when they choose to. Stage with `git add <paths>`, never `-A`.
 - **No raw transcripts, no secrets, no personal data in commits.** Raw agent sessions stay outside the repo or in
   `sources/` (gitignored). Only redacted fixtures are committed; the build rescans them and fails on any hit (see
   Redaction below). Host names in state files are scrubbed by `tools/add_ref.py` before a run is added.
@@ -102,3 +106,28 @@ client-side timing. Estimates are marked `~` in reports.
 ### Not built
 - Teacher-forced token agreement (prompt logprobs) needs a Splash scoring path.
 - `--only-subagents`: not needed so far.
+
+## Agent workflow
+Skills in `.claude/skills/` (Antigravity reads them through the `.agents/skills` symlink, OMP natively):
+`/arb-brief` (one-page brief to `/tmp/agent-replay-benchmark/briefs/`), `/arb-implement` (one task: red test,
+code, `make check`, CODE-GO falsifier pass, `make check-task`, RESULT falsifier pass, report), `/arb-falsify` (the
+reviewer, spawned by arb-implement), `/arb-orchestrate` (spec files or "fix issues 1..N", one item at a time).
+Subagent definitions: `.claude/agents/`, `.agents/agents/`, `.omp/agents/`; `.omp/config.yml` caps OMP at 3
+concurrent subagents. Run files live in `/tmp/agent-replay-benchmark/runs/`, stamps in the per-checkout folder
+`$(git rev-parse --git-path arb)`.
+
+Check levels (`tools/check.py`; style, history and content checks look only at lines added since BASE, so old code
+is grandfathered and new code must be clean):
+- `make check` (seconds): ruff, the strict ruff pass of `tools/ruff-strict.toml`, Markdown wrapping, aliases,
+  test-only code, duplicate constants and functions, fixture vocabulary in `bench/`, commit subjects, fixups that
+  cannot autosquash, undocumented flags, personal data.
+- `make check-task` (minutes, before a task is done): `check`, all tests with zero failures (also under the system
+  Python 3.9 when present), integration, a clean tree after the tests, new tests failing at BASE, verdict, reason
+  and JSON invariants against BASE (`EXPECT_CHANGES=verdicts,reasons,json` to allow them), and the autosquash.
+- `make check-release` (before shipping): `check-task` from `main`, no fixups left, versions and sizes.
+There are no warnings: a finding fails or is an INFO note, and an old problem on a line you touch is yours. A
+`# noqa: CODE` needs a reason after the code; a test that passes at BASE needs `# passes-at-base: <reason>`; a
+deliberate exception to C901 or dup-func (on the def line) or getattr-default (on its line) is
+`# arb-allow: <check> <reason>`, and one without a reason or with another check name fails. Each check prints what it
+runs as it starts (a live timer on a terminal) and its result when it ends; every FAIL prints what it means and what
+to do; `make check V=1` shows every finding, not 10 per check.

@@ -14,7 +14,8 @@ of the real servers (read from their sources):
   OMLX       /v1/models owned_by "omlx"; GET /admin/api/stats: JSON with cli_prefix, engines (mlx, mlx-lm).
   mlx-dspark Response header `Server: mlx-dspark Python/3.11.18`; /v1/models owned_by "mlx-dspark" with an
              x_mlx_dspark {mode, target, drafter} object; GET /doctor: environment {version, device, chip{name}}.
-  mlx_lm     Weak signature, tried last: `Server: BaseHTTP/0.6 Python/3.11.18`, GET /health exactly {"status":"ok"},
+  mlx_lm     Weak signature, tried last: `Server: BaseHTTP/0.6 Python/3.11.18` (`BaseHTTP Python/3.15` since
+             Python 3.15), GET /health exactly {"status":"ok"},
              /v1/models entries without owned_by. Never overrides another detection.
 
 Anything else is "generic". detect() never raises: a probe that fails is a probe that found nothing.
@@ -422,7 +423,7 @@ def _mlx_dspark(root, timeout, models):
 
 def _mlx_lm(root, timeout, models):
     """mlx_lm.server: only the weak signature (see the module doc); None unless every part matches."""
-    if not str(models["headers"].get("server") or "").startswith("BaseHTTP/"):
+    if not re.match(r"BaseHTTP[/ ]", str(models["headers"].get("server") or "")):
         return None
     data = _models_data(models)
     if not data or any(m.get("owned_by") for m in data):

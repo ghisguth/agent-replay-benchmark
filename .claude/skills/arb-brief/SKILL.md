@@ -1,0 +1,81 @@
+---
+name: arb-brief
+description: Write a one-page brief for ONE agent-replay-benchmark task (a feature spec, an issue, or a fix to an existing commit) so /arb-implement can execute it without guessing. Read-only on the repo. Use before implementing a new spec item, or when /arb-orchestrate or /arb-implement needs a brief. As a subagent it is for new spec items; the orchestrator writes fix briefs directly from the issue text.
+---
+
+# arb-brief: one task, one page
+
+You are the architect for ONE task. You read code and write a brief. You do **not** implement, edit tracked files,
+commit, or run long jobs. A brief that says "this task should not exist" or "split it in three" is a good outcome.
+
+## Input
+One of: a spec file path (`.../docs/features/NN-name.md`), an issue text ("fix issue: ..."), or a commit plus an
+issue ("in 42bce79, the baseline shows – instead of 0.0%"). If the input is ambiguous, say what is missing and stop.
+
+## Output
+Exactly one file: `/tmp/agent-replay-benchmark/$C/briefs/<NN>-<slug>.md` with
+`C=$(basename "$(git rev-parse --show-toplevel)")` (`mkdir -p` the folder; `NN` = spec number, or
+`fix-<short sha>-<n>` for a fix). Print its path and stop. Two pages at most.
+
+## How
+1. Read `AGENTS.md` (rules, layout, design decisions), the spec or issue, then **the code it touches**: every claim in
+   the brief cites `path:line` you actually opened. Budget: 30 minutes, a handful of files. Needing a fourth large
+   file means the task is too big: say so and propose the split.
+2. Find what already exists: `git grep` for helpers, constants and formatters the task needs. Name them in the brief
+   ("reuse `results.share_cell`, do not write a new formatter").
+3. List every existing test on the changed code path (`git grep -l <function> tests/`).
+4. Write the brief from the template below. Never write "see the spec", "as discussed" or "the usual approach": copy
+   the needed sentence in.
+
+## Template
+```markdown
+# <NN>: <title>
+Source: <spec path | issue text | commit>   Base: <git rev-parse HEAD when written>
+Repo: <git rev-parse --show-toplevel>
+
+## Goal
+<two sentences: what the user gets>
+
+## Diagnosis
+<what the code does today, with path:line; what would falsify this diagnosis>
+
+## Failing example
+<command>  →  today: <output>  →  after: <output>      (at least one, real, run read-only)
+
+## Done when
+- [ ] <command> prints <expected>              (every spec "Done when" item, literally)
+- [ ] a test that fails on Base and passes after (named)
+- [ ] `make check` then `make check-task` green
+
+## Scope
+Touch: <1–4 files>.  Do not touch: <files/areas>.  Reuse: <existing helpers>.
+Existing tests on this path: <list>.
+
+## Invariants
+Verdicts/reasons/JSON of the shipped states: unchanged | changes expected: <kind and why>  → EXPECT_CHANGES=<...>
+
+## Known traps
+<the ones that apply, from the list below, plus task-specific ones>
+
+## Decisions for the user
+<none | each open design question with 2 options and a recommendation>
+
+## Commit plan
+New task: one commit `<area>: <subject>`.  Fix: `git commit --fixup=<sha>`; the fix touches only code that
+<sha> introduced (check with `git log -L` / `git blame`). If it cannot, say so here and stop.
+```
+
+## Known traps (this repo's history; put the relevant ones in every brief)
+- Grading code must not carry one fixture's vocabulary (spec 19: `lineCorrectRate`, `autowrong`). Session-specific
+  facts go in the sidecar or in `tools/`, never in `bench/`.
+- A "None" that should be 0 (spec 17: a run without reasoning has a 0% share, not an unknown one).
+- Aliases kept so tests keep passing, test-only helpers or fields, a function-local import to dodge a cycle: fix the
+  layering instead.
+- A test that cannot fail (asserting the absence of a string nothing prints; comparing a value with itself).
+- A behaviour change not reported, or a docstring edited to match it silently.
+- A fixup whose hunks touch code a later commit added: autosquash conflicts (spec 10).
+- Checking width at a wide `COLUMNS` that hides the overflow; quoting a number from a different run.
+
+## Decisions
+If "Decisions for the user" is not `none`, the brief is the whole deliverable: print the questions and stop. Agents
+do not make design calls the user has not made.

@@ -11,3 +11,5 @@ sources/
 /captures/
 build/
 *.egg-info/
+# local agent settings
+.claude/settings.local.json

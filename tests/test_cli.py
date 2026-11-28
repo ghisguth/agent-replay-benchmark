@@ -378,7 +378,8 @@ class NoReportFiles(unittest.TestCase):
 
 class HelpFormatting(unittest.TestCase):
     def test_help_width_and_structure(self):
-        env = dict(os.environ, COLUMNS="100")
+        # The help names the states folder; a short fixed one keeps the width independent of the checkout's path.
+        env = dict(os.environ, COLUMNS="100", REPLAY_BENCH_STATES_DIR="/tmp/states")
         out = io.StringIO()
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as cm:
             replay_bench.main(["--help"])
