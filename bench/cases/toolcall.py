@@ -482,12 +482,19 @@ def validate_sequential_dependency(text, metrics):
     return True, ""
 
 
-def validate_tool_result_value(text, metrics):
-    """TL13: the total is already in the tool result, so it goes in the answer, not in another call."""
+def _reply_without_call(text, metrics, again):
+    """(reply text, failure): the failure `again` (with the tool's name) when the answer called a tool again."""
     calls = calls_of(metrics, text)
     if calls:
-        return False, "Failed: called %s again; the total is already in the tool result." % calls[0][0]
-    t = text or ""
+        return "", (False, again % calls[0][0])
+    return text or "", None
+
+
+def validate_tool_result_value(text, metrics):
+    """TL13: the total is already in the tool result, so it goes in the answer, not in another call."""
+    t, failed = _reply_without_call(text, metrics, "Failed: called %s again; the total is already in the tool result.")
+    if failed:
+        return failed
     if TL13_TOTAL not in t and TL13_TOTAL.rstrip("0").rstrip(".") not in t:
         return False, "Failed: the total %s %s is not in the reply: '%s'." % (TL13_TOTAL, TL13_CURRENCY, t.strip()[:60])
     if TL13_CURRENCY not in t.upper():
@@ -510,10 +517,9 @@ def validate_tool_error_correction(text, metrics):
 
 def validate_large_result_answer(text, metrics):
     """TL15: one precise line out of a ~6k-token tool result, quoted, with no new call for it."""
-    calls = calls_of(metrics, text)
-    if calls:
-        return False, "Failed: called %s; the log is already in the tool result." % calls[0][0]
-    t = text or ""
+    t, failed = _reply_without_call(text, metrics, "Failed: called %s; the log is already in the tool result.")
+    if failed:
+        return failed
     if TL15_FAIL_ID not in t:
         return False, "Failed: %s is not in the reply: '%s'." % (TL15_FAIL_ID, t.strip()[:60])
     if TL15_DECOY_ID in t:

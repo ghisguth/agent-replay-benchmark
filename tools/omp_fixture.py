@@ -309,50 +309,35 @@ def load_fixture(path: str) -> dict:
             return json.loads(f.read().decode("utf-8"))
 
 
-def check_fixture(
-    fixture_or_path: Union[dict, str],
-    redact_rules_path: Optional[str] = None,
-    names: Optional[list[str]] = None,
-    forbidden: Optional[list[str]] = None,
-    info: Optional[dict[str, Any]] = None,
-) -> tuple[bool, list[str]]:
-    """Check fixture integrity against its own counts block, reconstruct every entry, and scan for PII.
-
-    `forbidden` are extra regexes (redact-file patterns) and `names` the scanner's --names regexes; any hit fails.
-    `redact_rules_path` is a convenience: its regexes are added to `forbidden`. `info` (if given) receives notes.
-    """
+def _header_errors(fixture):
+    """(errors, fatal) of a fixture's top-level keys, version, provider and its messages / turns types; fatal when
+    nothing else can be checked."""
     errors = []
-    if isinstance(fixture_or_path, str):
-        if not os.path.isfile(fixture_or_path):
-            return False, [f"Fixture file not found: {fixture_or_path}"]
-        try:
-            fixture = load_fixture(fixture_or_path)
-        except Exception as exc:
-            return False, [f"Failed to load fixture JSON: {exc}"]
-    else:
-        fixture = fixture_or_path
-
     required_meta = ["fixture_version", "suite", "case", "session_id", "model", "provider", "counts", "messages", "turns"]
     for k in required_meta:
         if k not in fixture:
             errors.append(f"Missing top-level key: {k}")
     if errors:
-        return False, errors
+        return errors, True
 
     if fixture["fixture_version"] != FIXTURE_VERSION:
         errors.append(f"Unsupported fixture_version {fixture['fixture_version']} (expected {FIXTURE_VERSION})")
     if fixture.get("provider") != "LOCAL-8133":
         errors.append(f"Expected provider LOCAL-8133, got {fixture.get('provider')}")
 
-    pool = fixture["messages"]
-    if not isinstance(pool, list):
+    if not isinstance(fixture["messages"], list):
         errors.append("fixture['messages'] must be a list")
-        return False, errors
-    turns = fixture["turns"]
-    if not isinstance(turns, list):
+        return errors, True
+    if not isinstance(fixture["turns"], list):
         errors.append("fixture['turns'] must be a list")
-        return False, errors
+        return errors, True
+    return errors, False
 
+
+def _count_errors(fixture):
+    """The errors of the fixture's counts block against its turn entries."""
+    errors = []
+    turns = fixture["turns"]
     counts = fixture["counts"]
     turns_count = sum(1 for t in turns if t.get("kind") == "turn")
     comps_count = sum(1 for t in turns if t.get("kind") == "compaction")
@@ -365,47 +350,94 @@ def check_fixture(
         errors.append(f"counts.compactions = {counts.get('compactions')} but fixture has {comps_count}")
     if stream_counts != counts.get("streams"):
         errors.append(f"counts.streams {counts.get('streams')} != actual {stream_counts}")
+    return errors
 
+
+def _turn_token_errors(fixture, t):
+    """The errors of one turn's prompt token count and recorded answer."""
+    tid = t.get("id")
+    errors = []
+    pt = t["prompt_tokens"]
+    if not (isinstance(pt, int) and pt > 0):
+        errors.append(f"Turn {tid} has invalid prompt_tokens: {pt}")
+    elif fixture.get("prompt_tokens_recounted") is False and pt != t["recorded_prompt_tokens"]:
+        errors.append(f"Turn {tid}: prompt_tokens_recounted is false but prompt_tokens != recorded_prompt_tokens")
+    if t["recorded_answer"].get("role") != "assistant":
+        errors.append(f"Turn {tid} recorded_answer role != 'assistant'")
+    return errors
+
+
+def _turn_request_errors(fixture, t):
+    """The errors of one turn's rebuilt request."""
+    tid = t.get("id")
+    errors = []
+    try:
+        req = reconstruct_turn_request(fixture, t)
+    except Exception as exc:  # noqa: BLE001 any failure to rebuild a request is a finding about the fixture
+        return [f"Turn {tid} reconstruction failed: {exc}"]
+    msgs = req.get("messages")
+    if not msgs:
+        errors.append(f"Turn {tid} reconstructed empty messages")
+    elif msgs[-1].get("role") not in ("user", "tool"):
+        errors.append(f"Turn {tid} last message role is {msgs[-1].get('role')!r}, expected user or tool")
+    if t["kind"] == "compaction" and t["params"].get("tool_choice") != "none":
+        errors.append(f"Compaction {tid} params.tool_choice is not 'none'")
+    return errors
+
+
+def _turn_errors(fixture, i, t, seen_ids):
+    """The errors of one turn entry (`seen_ids`: the ids of the turns before it, which it joins)."""
+    tid = t.get("id")
     required_turn_keys = [
         "id", "stream", "label", "kind", "turn", "compaction", "epoch",
         "messages", "tools", "params", "prompt_tokens", "recorded_prompt_tokens", "recorded_output_tokens",
         "recorded_answer", "time",
     ]
-    seen_ids = set()
-    for i, t in enumerate(turns):
-        tid = t.get("id")
-        missing = [k for k in required_turn_keys if k not in t]
-        if missing:
-            errors.append(f"Turn #{i} ({tid}) missing keys: {missing}")
-            continue
-        if tid in seen_ids:
-            errors.append(f"Duplicate turn id: {tid}")
-        seen_ids.add(tid)
+    missing = [k for k in required_turn_keys if k not in t]
+    if missing:
+        return [f"Turn #{i} ({tid}) missing keys: {missing}"]
+    errors = []
+    if tid in seen_ids:
+        errors.append(f"Duplicate turn id: {tid}")
+    seen_ids.add(tid)
 
-        if not all(isinstance(m, int) and 0 <= m < len(pool) for m in t["messages"]):
-            errors.append(f"Turn {tid} references an invalid message index")
-            continue
+    pool = fixture["messages"]
+    if not all(isinstance(m, int) and 0 <= m < len(pool) for m in t["messages"]):
+        errors.append(f"Turn {tid} references an invalid message index")
+        return errors
 
-        pt = t["prompt_tokens"]
-        if not (isinstance(pt, int) and pt > 0):
-            errors.append(f"Turn {tid} has invalid prompt_tokens: {pt}")
-        elif fixture.get("prompt_tokens_recounted") is False and pt != t["recorded_prompt_tokens"]:
-            errors.append(f"Turn {tid}: prompt_tokens_recounted is false but prompt_tokens != recorded_prompt_tokens")
-        if t["recorded_answer"].get("role") != "assistant":
-            errors.append(f"Turn {tid} recorded_answer role != 'assistant'")
+    return errors + _turn_token_errors(fixture, t) + _turn_request_errors(fixture, t)
 
+
+def check_fixture(
+    fixture_or_path: Union[dict, str],
+    redact_rules_path: Optional[str] = None,
+    names: Optional[list[str]] = None,
+    forbidden: Optional[list[str]] = None,
+    info: Optional[dict[str, Any]] = None,
+) -> tuple[bool, list[str]]:
+    """Check fixture integrity against its own counts block, reconstruct every entry, and scan for PII.
+
+    `forbidden` are extra regexes (redact-file patterns) and `names` the scanner's --names regexes; any hit fails.
+    `redact_rules_path` is a convenience: its regexes are added to `forbidden`. `info` (if given) receives notes.
+    """
+    if isinstance(fixture_or_path, str):
+        if not os.path.isfile(fixture_or_path):
+            return False, [f"Fixture file not found: {fixture_or_path}"]
         try:
-            req = reconstruct_turn_request(fixture, t)
+            fixture = load_fixture(fixture_or_path)
         except Exception as exc:
-            errors.append(f"Turn {tid} reconstruction failed: {exc}")
-            continue
-        msgs = req.get("messages")
-        if not msgs:
-            errors.append(f"Turn {tid} reconstructed empty messages")
-        elif msgs[-1].get("role") not in ("user", "tool"):
-            errors.append(f"Turn {tid} last message role is {msgs[-1].get('role')!r}, expected user or tool")
-        if t["kind"] == "compaction" and t["params"].get("tool_choice") != "none":
-            errors.append(f"Compaction {tid} params.tool_choice is not 'none'")
+            return False, [f"Failed to load fixture JSON: {exc}"]
+    else:
+        fixture = fixture_or_path
+
+    errors, fatal = _header_errors(fixture)
+    if fatal:
+        return False, errors
+    errors += _count_errors(fixture)
+    seen_ids = set()
+    for i, t in enumerate(fixture["turns"]):
+        errors += _turn_errors(fixture, i, t, seen_ids)
 
     forbidden = list(forbidden or [])
     if redact_rules_path:

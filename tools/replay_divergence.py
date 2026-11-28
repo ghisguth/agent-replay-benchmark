@@ -70,17 +70,6 @@ def extract_path(r):
     return None
 
 
-def stream_group_of(r):
-    if not r:
-        return "main"
-    if r.get("kind") == "compaction":
-        return "compaction"
-    stream = r.get("stream")
-    if stream == "main" or not stream:
-        return "main"
-    return "subagent"
-
-
 def load_runs(paths_or_args, user_labels=None):
     files_to_load, labels = noise.parse_state_args(paths_or_args, user_labels)
     raw_runs = noise.read_run_blocks(
@@ -198,7 +187,7 @@ def build_splits(runs, checks, min_split=2, stream_filter=None):
 
     for cid in all_cids:
         sample_r = next((r["results"][cid] for r in runs if cid in r["results"]), {})
-        sg = stream_group_of(sample_r)
+        sg = results.stream_group(sample_r)
         if stream_filter and sg != stream_filter:
             continue
 

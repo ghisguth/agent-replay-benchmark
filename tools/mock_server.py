@@ -28,6 +28,7 @@ entry is gone before the first token. --log appends one JSON line per POST
 """
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -35,6 +36,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 if ROOT not in sys.path:
@@ -273,231 +275,292 @@ def _answer(payload, vary=False, breaks=()):
     return ("Mock answer (varied)." if vary else "Mock answer."), []
 
 
+def _completion(payload, req_idx, loop_reasoning, vary_on, breaks):
+    """The canned answer to one chat request: reasoning, content, tool calls, token counts, usage, finish reason and
+    the llama.cpp style timings."""
+    if loop_reasoning:
+        reasoning_text = "Let me check the configuration file again carefully.\n" * 200
+        content, tool_calls = "", []
+        p_tok = _prompt_tokens(payload)
+        c_tok = payload.get("max_tokens") or 4096
+        usage = {"prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": p_tok + c_tok,
+                 "completion_tokens_details": {"reasoning_tokens": c_tok}}
+        finish = "length"
+    else:
+        reasoning_text = ""
+        content, tool_calls = _answer(payload, vary=(vary_on is not None and req_idx == vary_on), breaks=breaks)
+        p_tok = _prompt_tokens(payload)
+        c_tok = 4 if tool_calls else 3
+        usage = {"prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": p_tok + c_tok}
+        finish = "tool_calls" if tool_calls else "stop"
+    timings = {"prompt_n": p_tok, "prompt_ms": 10.0, "prompt_per_second": p_tok / 0.01,
+               "predicted_n": c_tok, "predicted_ms": 20.0, "predicted_per_second": c_tok / 0.02}
+    return SimpleNamespace(reasoning=reasoning_text, content=content, tool_calls=tool_calls, p_tok=p_tok, c_tok=c_tok,
+                           usage=usage, finish=finish, timings=timings)
+
+
+def _plain_response(flavor, no_usage, ans):
+    """The body of a non-streaming chat answer."""
+    msg = {"role": "assistant", "content": ans.content or None}
+    if ans.reasoning:
+        msg["reasoning_content"] = ans.reasoning
+    if ans.tool_calls:
+        msg["tool_calls"] = [{k: v for k, v in tc.items() if k != "index"} for tc in ans.tool_calls]
+    res = {"id": "mock", "object": "chat.completion", "model": MODEL,
+           "choices": [{"index": 0, "message": msg, "finish_reason": ans.finish}],
+           "timings": ans.timings}
+    if not no_usage:
+        res["usage"] = ans.usage
+    if flavor == "lmstudio":
+        res["stats"] = {"tokens_per_second": 25.0, "time_to_first_token": 0.04,
+                        "generation_time": 0.12, "stop_reason": "eosFound"}
+        res["model_info"] = {"arch": "mock_arch", "quant": "4bit"}
+    return res
+
+
+def _add_stall_tool_chunks(chunks, tc_i, tc):
+    """Append the chunks of one tool call to a stream that stalls; the first call is split into pieces. Returns the
+    index of the chunk the stall goes before when this call is the first, else None."""
+    if tc_i:
+        chunks.append({"choices": [{"index": 0, "delta": {"tool_calls": [tc]}}]})
+        return None
+    fn = tc["function"]
+    args = fn["arguments"]
+    has_args = bool(args and args != "{}")
+    chunks.append({"choices": [{"index": 0, "delta": {
+        "tool_calls": [{"index": tc["index"], "id": tc["id"], "type": "function",
+                        "function": {"name": fn["name"] if has_args else "",
+                                     "arguments": ""}}]}}]})
+    field, text = ("arguments", args) if has_args else ("name", fn["name"])
+    for part in _split_chunks(text, 6):
+        chunks.append({"choices": [{"index": 0, "delta": {
+            "tool_calls": [{"index": tc["index"], "function": {field: part}}]}}]})
+    if not has_args and args:
+        chunks.append({"choices": [{"index": 0, "delta": {
+            "tool_calls": [{"index": tc["index"], "function": {"arguments": args}}]}}]})
+    return len(chunks) - 1
+
+
+def _add_stall_chunks(chunks, content, tool_calls):
+    """Append the content and tool-call chunks of a stream that stalls; the index of the chunk the stall goes
+    before (the end of the content, or of the first tool call's first piece), None without either."""
+    stall_at = None
+    if content:
+        for i, part in enumerate(_split_chunks(content, 6)):
+            d = {"role": "assistant", "content": part} if i == 0 else {"content": part}
+            chunks.append({"choices": [{"index": 0, "delta": d}]})
+        stall_at = len(chunks) - 1
+    for tc_i, tc in enumerate(tool_calls or ()):
+        at = _add_stall_tool_chunks(chunks, tc_i, tc)
+        if stall_at is None:
+            stall_at = at
+    return stall_at
+
+
+def _add_plain_chunks(chunks, ans):
+    """Append the reasoning, content and tool-call chunks of an ordinary stream."""
+    if ans.reasoning:
+        chunks.append({"choices": [{"index": 0, "delta": {
+            "role": "assistant", "reasoning_content": ans.reasoning}}]})
+    if ans.content:
+        delta = {"content": ans.content} if ans.reasoning else {"role": "assistant", "content": ans.content}
+        chunks.append({"choices": [{"index": 0, "delta": delta}]})
+    if ans.tool_calls:
+        chunks.append({"choices": [{"index": 0, "delta": {"tool_calls": ans.tool_calls}}]})
+
+
+def _last_chunk(mock, payload, ans, mtplx_stream):
+    """(the stream's last chunk, the cached prompt tokens mtplx reports): usage and the flavor's own statistics."""
+    flavor = mock.flavor
+    p_tok = ans.p_tok
+    last = {"choices": []}
+    if not mock.no_usage:
+        last["usage"] = ans.usage
+    if flavor == "llamacpp":
+        last["timings"] = ans.timings
+    # MTPLX: the share of the prompt the request says is cached (--cached-ratio, overridden per request by a
+    # "mock_cached_ratio" field), which is both what the snapshot shows it prefilled from and what the final
+    # chunk's mtplx_stats reports, so a client can tell a warm request from a cold one.
+    mtplx_cached = 0
+    if mtplx_stream:
+        ratio = payload.get("mock_cached_ratio", mock.cached_ratio)
+        mtplx_cached = min(p_tok - 1, int(p_tok * ratio)) if p_tok > 1 else 0
+        last["mtplx_stats"] = {"ttft_s": max(mock.delay, 0.01), "prefill_tok_s": p_tok / max(mock.delay, 0.01),
+                               "decode_tok_s": 150.0, "cached_tokens": mtplx_cached, "prompt_tokens": p_tok,
+                               "completion_tokens": ans.c_tok}
+    if flavor == "lmstudio":  # a stream carries only the draft counters (no speeds, no cache count)
+        last["stats"] = {"total_draft_tokens_count": 49, "accepted_draft_tokens_count": 21,
+                         "rejected_draft_tokens_count": 28}
+    if flavor == "mlx-dspark":
+        last["x_mlx_dspark"] = {"mode": "dflash", "accept_len": 5.714, "tokens_per_sec": 19.6,
+                                "decode_tokens_per_sec": 50.9, "target_forwards": 15, "cap": 7,
+                                "prompt_tokens": p_tok, "cached_tokens": 0, "completion_tokens": ans.c_tok,
+                                "ttft_seconds": 0.5, "prefill_tokens_per_sec": p_tok / 0.5}
+    return last, mtplx_cached
+
+
+def _stream_chunks(mock, payload, ans, req_idx, mtplx_stream):
+    """(chunks, stall_at, cached tokens) of a streaming answer: the progress, content and finish chunks and the last
+    chunk with the usage. `stall_at` is the index of the chunk the stall goes before, None without a stall."""
+    p_tok = ans.p_tok
+    chunks = []
+    if mock.flavor == "llamacpp" and payload.get("return_progress"):
+        chunks += [{"choices": [{"index": 0, "delta": {}}],
+                    "prompt_progress": {"total": p_tok, "cache": 0, "processed": int(p_tok * f),
+                                        "time_ms": int(10 * f)}} for f in PROGRESS]
+    stall_ms = mock.stall_ms
+    do_stall = bool(stall_ms and stall_ms > 0 and (mock.stall_on is None or req_idx == mock.stall_on))
+    stall_at = None
+    if do_stall:
+        stall_at = _add_stall_chunks(chunks, ans.content, ans.tool_calls)
+    else:
+        _add_plain_chunks(chunks, ans)
+    if mtplx_stream:  # decode progress rides on the content chunks, the stats on the last one
+        for c in chunks:
+            c["mtplx_progress"] = {"completion_tokens": ans.c_tok}
+    chunks.append({"choices": [{"index": 0, "delta": {}, "finish_reason": ans.finish}]})
+    last, mtplx_cached = _last_chunk(mock, payload, ans, mtplx_stream)
+    chunks.append(last)
+    if mock.drop_stream_end:  # the server dies mid-answer: no finish chunk, no usage, no [DONE]
+        chunks = chunks[:-2]
+    return chunks, stall_at, mtplx_cached
+
+
+class MockHandler(BaseHTTPRequestHandler):
+    """The mock server's request handler; `mock` (a namespace of the server's settings and live state) is set on the
+    subclass make_server builds."""
+    protocol_version = "HTTP/1.0"
+    mock = None
+
+    def log_message(self, *a):
+        pass
+
+    def _json(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            self.wfile.write(body)
+
+    def _nap(self, secs):
+        while secs > 0:  # keep-alives about every 0.25 s while "computing"
+            step = min(secs, 0.25)
+            time.sleep(step)
+            secs -= step
+            self.wfile.write(b": keep-alive\n\n")
+            self.wfile.flush()
+
+    def _mtplx_prefill(self, rid, p_tok, cached):
+        """Prefill as MTPLX does it: ": keep-alive" comments on the stream and the state published on the snapshot,
+        `delay` seconds in all: "started", a setup, a chunk reading with no new token, one reading per finished
+        `chunk` tokens of the uncached suffix; the entry is gone before the first token."""
+        in_flight, lock, delay, chunk = self.mock.in_flight, self.mock.lock, self.mock.delay, self.mock.chunk
+        new = p_tok - cached
+        with lock:
+            in_flight[rid] = {"phase": "started", "tokens_total": p_tok}
+        try:
+            self._nap(delay * 0.1)
+            t0 = time.monotonic()
+            state = {"phase": "chunk", "tokens_total": p_tok, "cached_tokens": cached, "new_prefill_tokens": new,
+                     "chunk_size": chunk}
+            with lock:
+                in_flight[rid] = dict(state, tokens_done=cached, elapsed_s=0.0)
+            done = 0
+            while done < new:
+                n = min(chunk, new - done)
+                self._nap(delay * 0.9 * n / new)
+                done += n
+                with lock:
+                    in_flight[rid] = dict(state, tokens_done=cached + done, elapsed_s=time.monotonic() - t0)
+        finally:
+            with lock:
+                in_flight.pop(rid, None)
+
+    def _note_path(self):
+        if self.mock.paths_log:
+            with open(self.mock.paths_log, "a", encoding="utf-8") as f:
+                f.write("%s %s\n" % (self.command, self.path.split("?")[0]))
+
+    def do_GET(self):
+        mock = self.mock
+        path = self.path.split("?")[0]
+        self._note_path()
+        if mock.flavor == "mtplx" and path == "/v1/mtplx/snapshot":
+            with mock.lock:
+                flights = [{"request_id": rid, "prefill_state": dict(ps) if ps else None}
+                           for rid, ps in mock.in_flight.items()]
+            self._json(200, {"active_requests": len(flights), "in_flight": flights})
+        elif path in mock.routes:
+            self._json(200, mock.routes[path])
+        else:
+            self._json(404, {"error": "not found"})
+
+    def _send_stream(self, chunks, stall_at, mtplx_stream, p_tok, mtplx_cached):
+        mock = self.mock
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        try:
+            if mtplx_stream:
+                hint = self.headers.get("x-mtplx-request-id") or uuid.uuid4().hex
+                rid = hint if hint.startswith("chatcmpl-") else "chatcmpl-" + hint
+                self._mtplx_prefill(rid, p_tok, mtplx_cached)
+            for idx, c in enumerate(chunks):
+                if stall_at is not None and idx == stall_at:
+                    time.sleep(mock.stall_ms / 1000.0)
+                c.update(id="mock", object="chat.completion.chunk", model=MODEL)
+                self.wfile.write(b"data: " + json.dumps(c).encode() + b"\n\n")
+                self.wfile.flush()
+            if not mock.drop_stream_end:
+                self.wfile.write(b"data: [DONE]\n\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_POST(self):
+        mock = self.mock
+        self._note_path()
+        payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if mock.log:
+            with open(mock.log, "a", encoding="utf-8") as f:
+                f.write(json.dumps(payload) + "\n")
+        if mock.v0_chat_status and self.path.split("?")[0] == "/api/v0/chat/completions":
+            self._json(mock.v0_chat_status, {"error": "mock: /api/v0/chat/completions is refused"})
+            return
+        if not self.path.split("?")[0].endswith("/chat/completions"):
+            self._json(404, {"error": "not found"})
+            return
+        with mock.lock:
+            mock.state["req_count"] += 1
+            req_idx = mock.state["req_count"]
+        mtplx_stream = mock.flavor == "mtplx" and payload.get("stream")
+        if mock.delay and not mtplx_stream:
+            time.sleep(mock.delay)
+        ans = _completion(payload, req_idx, mock.loop_reasoning, mock.vary_on, mock.breaks)
+        if not payload.get("stream"):
+            self._json(200, _plain_response(mock.flavor, mock.no_usage, ans))
+            return
+        chunks, stall_at, mtplx_cached = _stream_chunks(mock, payload, ans, req_idx, mtplx_stream)
+        self._send_stream(chunks, stall_at, mtplx_stream, ans.p_tok, mtplx_cached)
+
+
 def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0, cached_ratio=CACHED_RATIO, chunk=CHUNK,
                 paths_log=None, v0_chat_status=None, drop_stream_end=False, no_usage=False, vary_on=None,
                 stall_ms=0.0, stall_on=None, loop_reasoning=False, breaks=()):
-    routes = _routes(flavor)
-    in_flight = {}  # flavor mtplx: response id -> prefill_state (or None), what /v1/mtplx/snapshot lists
-    lock = threading.Lock()
-    state = {"req_count": 0}
-    breaks = frozenset(breaks or ())  # BREAK_NAMES: the toolcall answers that are deliberately wrong
-
-    class H(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.0"
-        server_version = {"mlx-dspark": "mlx-dspark", "mlx_lm": "BaseHTTP/0.6"}.get(flavor, "mock-server/1.0")
-        sys_version = "Python/3.11.18" if flavor in ("mlx-dspark", "mlx_lm") else ""
-
-        def log_message(self, *a):
-            pass
-
-        def _json(self, code, obj):
-            body = json.dumps(obj).encode()
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            try:
-                self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-
-        def _nap(self, secs):
-            while secs > 0:  # keep-alives about every 0.25 s while "computing"
-                step = min(secs, 0.25)
-                time.sleep(step)
-                secs -= step
-                self.wfile.write(b": keep-alive\n\n")
-                self.wfile.flush()
-
-        def _mtplx_prefill(self, rid, p_tok, cached):
-            """Prefill as MTPLX does it: ": keep-alive" comments on the stream and the state published on the snapshot,
-            `delay` seconds in all: "started", a setup, a chunk reading with no new token, one reading per finished
-            `chunk` tokens of the uncached suffix; the entry is gone before the first token."""
-            new = p_tok - cached
-            with lock:
-                in_flight[rid] = {"phase": "started", "tokens_total": p_tok}
-            try:
-                self._nap(delay * 0.1)
-                t0 = time.monotonic()
-                state = {"phase": "chunk", "tokens_total": p_tok, "cached_tokens": cached, "new_prefill_tokens": new,
-                         "chunk_size": chunk}
-                with lock:
-                    in_flight[rid] = dict(state, tokens_done=cached, elapsed_s=0.0)
-                done = 0
-                while done < new:
-                    n = min(chunk, new - done)
-                    self._nap(delay * 0.9 * n / new)
-                    done += n
-                    with lock:
-                        in_flight[rid] = dict(state, tokens_done=cached + done, elapsed_s=time.monotonic() - t0)
-            finally:
-                with lock:
-                    in_flight.pop(rid, None)
-
-        def _note_path(self):
-            if paths_log:
-                with open(paths_log, "a") as f:
-                    f.write("%s %s\n" % (self.command, self.path.split("?")[0]))
-
-        def do_GET(self):
-            path = self.path.split("?")[0]
-            self._note_path()
-            if flavor == "mtplx" and path == "/v1/mtplx/snapshot":
-                with lock:
-                    flights = [{"request_id": rid, "prefill_state": dict(ps) if ps else None}
-                               for rid, ps in in_flight.items()]
-                self._json(200, {"active_requests": len(flights), "in_flight": flights})
-            elif path in routes:
-                self._json(200, routes[path])
-            else:
-                self._json(404, {"error": "not found"})
-
-        def do_POST(self):
-            self._note_path()
-            payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-            if log:
-                with open(log, "a") as f:
-                    f.write(json.dumps(payload) + "\n")
-            if v0_chat_status and self.path.split("?")[0] == "/api/v0/chat/completions":
-                self._json(v0_chat_status, {"error": "mock: /api/v0/chat/completions is refused"})
-                return
-            if not self.path.split("?")[0].endswith("/chat/completions"):
-                self._json(404, {"error": "not found"})
-                return
-            with lock:
-                state["req_count"] += 1
-                req_idx = state["req_count"]
-            mtplx_stream = flavor == "mtplx" and payload.get("stream")
-            if delay and not mtplx_stream:
-                time.sleep(delay)
-            if loop_reasoning:
-                reasoning_line = "Let me check the configuration file again carefully.\n"
-                reasoning_text = reasoning_line * 200
-                content, tool_calls = "", []
-                p_tok = _prompt_tokens(payload)
-                c_tok = payload.get("max_tokens") or 4096
-                usage = {"prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": p_tok + c_tok,
-                         "completion_tokens_details": {"reasoning_tokens": c_tok}}
-                finish = "length"
-            else:
-                reasoning_text = ""
-                content, tool_calls = _answer(payload, vary=(vary_on is not None and req_idx == vary_on), breaks=breaks)
-                p_tok = _prompt_tokens(payload)
-                c_tok = 4 if tool_calls else 3
-                usage = {"prompt_tokens": p_tok, "completion_tokens": c_tok, "total_tokens": p_tok + c_tok}
-                finish = "tool_calls" if tool_calls else "stop"
-            timings = {"prompt_n": p_tok, "prompt_ms": 10.0, "prompt_per_second": p_tok / 0.01,
-                       "predicted_n": c_tok, "predicted_ms": 20.0, "predicted_per_second": c_tok / 0.02}
-            if not payload.get("stream"):
-                msg = {"role": "assistant", "content": content or None}
-                if reasoning_text:
-                    msg["reasoning_content"] = reasoning_text
-                if tool_calls:
-                    msg["tool_calls"] = [{k: v for k, v in tc.items() if k != "index"} for tc in tool_calls]
-                res = {"id": "mock", "object": "chat.completion", "model": MODEL,
-                       "choices": [{"index": 0, "message": msg, "finish_reason": finish}],
-                       "timings": timings}
-                if not no_usage:
-                    res["usage"] = usage
-                if flavor == "lmstudio":
-                    res["stats"] = {"tokens_per_second": 25.0, "time_to_first_token": 0.04,
-                                    "generation_time": 0.12, "stop_reason": "eosFound"}
-                    res["model_info"] = {"arch": "mock_arch", "quant": "4bit"}
-                self._json(200, res)
-                return
-            chunks = []
-            if flavor == "llamacpp" and payload.get("return_progress"):
-                chunks += [{"choices": [{"index": 0, "delta": {}}],
-                            "prompt_progress": {"total": p_tok, "cache": 0, "processed": int(p_tok * f),
-                                                "time_ms": int(10 * f)}} for f in PROGRESS]
-            do_stall = bool(stall_ms and stall_ms > 0 and (stall_on is None or req_idx == stall_on))
-            stall_at = None
-            if do_stall:
-                if content:
-                    for i, part in enumerate(_split_chunks(content, 6)):
-                        d = {"role": "assistant", "content": part} if i == 0 else {"content": part}
-                        chunks.append({"choices": [{"index": 0, "delta": d}]})
-                    stall_at = len(chunks) - 1
-                if tool_calls:
-                    for tc_i, tc in enumerate(tool_calls):
-                        fn = tc["function"]
-                        args = fn["arguments"]
-                        if tc_i == 0:
-                            has_args = bool(args and args != "{}")
-                            chunks.append({"choices": [{"index": 0, "delta": {
-                                "tool_calls": [{"index": tc["index"], "id": tc["id"], "type": "function",
-                                                "function": {"name": fn["name"] if has_args else "",
-                                                             "arguments": ""}}]}}]})
-                            field, text = ("arguments", args) if has_args else ("name", fn["name"])
-                            for part in _split_chunks(text, 6):
-                                chunks.append({"choices": [{"index": 0, "delta": {
-                                    "tool_calls": [{"index": tc["index"], "function": {field: part}}]}}]})
-                            if not has_args and args:
-                                chunks.append({"choices": [{"index": 0, "delta": {
-                                    "tool_calls": [{"index": tc["index"], "function": {"arguments": args}}]}}]})
-                            if stall_at is None:
-                                stall_at = len(chunks) - 1
-                        else:
-                            chunks.append({"choices": [{"index": 0, "delta": {"tool_calls": [tc]}}]})
-            else:
-                if reasoning_text:
-                    chunks.append({"choices": [{"index": 0, "delta": {
-                        "role": "assistant", "reasoning_content": reasoning_text}}]})
-                if content:
-                    delta = {"content": content} if reasoning_text else {"role": "assistant", "content": content}
-                    chunks.append({"choices": [{"index": 0, "delta": delta}]})
-                if tool_calls:
-                    chunks.append({"choices": [{"index": 0, "delta": {"tool_calls": tool_calls}}]})
-            if mtplx_stream:  # decode progress rides on the content chunks, the stats on the last one
-                for c in chunks:
-                    c["mtplx_progress"] = {"completion_tokens": c_tok}
-            chunks.append({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
-            last = {"choices": []}
-            if not no_usage:
-                last["usage"] = usage
-            if flavor == "llamacpp":
-                last["timings"] = timings
-            # MTPLX: the share of the prompt the request says is cached (--cached-ratio, overridden per request by a
-            # "mock_cached_ratio" field), which is both what the snapshot shows it prefilled from and what the final
-            # chunk's mtplx_stats reports, so a client can tell a warm request from a cold one.
-            mtplx_cached = 0
-            if mtplx_stream:
-                ratio = payload.get("mock_cached_ratio", cached_ratio)
-                mtplx_cached = min(p_tok - 1, int(p_tok * ratio)) if p_tok > 1 else 0
-                last["mtplx_stats"] = {"ttft_s": max(delay, 0.01), "prefill_tok_s": p_tok / max(delay, 0.01),
-                                       "decode_tok_s": 150.0, "cached_tokens": mtplx_cached, "prompt_tokens": p_tok,
-                                       "completion_tokens": c_tok}
-            if flavor == "lmstudio":  # a stream carries only the draft counters (no speeds, no cache count)
-                last["stats"] = {"total_draft_tokens_count": 49, "accepted_draft_tokens_count": 21,
-                                 "rejected_draft_tokens_count": 28}
-            if flavor == "mlx-dspark":
-                last["x_mlx_dspark"] = {"mode": "dflash", "accept_len": 5.714, "tokens_per_sec": 19.6,
-                                        "decode_tokens_per_sec": 50.9, "target_forwards": 15, "cap": 7,
-                                        "prompt_tokens": p_tok, "cached_tokens": 0, "completion_tokens": c_tok,
-                                        "ttft_seconds": 0.5, "prefill_tokens_per_sec": p_tok / 0.5}
-            chunks.append(last)
-            if drop_stream_end:  # the server dies mid-answer: no finish chunk, no usage, no [DONE]
-                chunks = chunks[:-2]
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            try:
-                if mtplx_stream:
-                    hint = self.headers.get("x-mtplx-request-id") or uuid.uuid4().hex
-                    rid = hint if hint.startswith("chatcmpl-") else "chatcmpl-" + hint
-                    self._mtplx_prefill(rid, p_tok, mtplx_cached)
-                for idx, c in enumerate(chunks):
-                    if stall_at is not None and idx == stall_at:
-                        time.sleep(stall_ms / 1000.0)
-                    c.update(id="mock", object="chat.completion.chunk", model=MODEL)
-                    self.wfile.write(b"data: " + json.dumps(c).encode() + b"\n\n")
-                    self.wfile.flush()
-                if not drop_stream_end:
-                    self.wfile.write(b"data: [DONE]\n\n")
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-
-    httpd = ThreadingHTTPServer((host, port), H)
+    mock = SimpleNamespace(
+        flavor=flavor, delay=delay, log=log, cached_ratio=cached_ratio, chunk=chunk, paths_log=paths_log,
+        v0_chat_status=v0_chat_status, drop_stream_end=drop_stream_end, no_usage=no_usage, vary_on=vary_on,
+        stall_ms=stall_ms, stall_on=stall_on, loop_reasoning=loop_reasoning,
+        breaks=frozenset(breaks or ()),  # BREAK_NAMES: the toolcall answers that are deliberately wrong
+        routes=_routes(flavor),
+        in_flight={},  # flavor mtplx: response id -> prefill_state (or None), what /v1/mtplx/snapshot lists
+        lock=threading.Lock(), state={"req_count": 0})
+    handler = type("H", (MockHandler,), {
+        "mock": mock,
+        "server_version": {"mlx-dspark": "mlx-dspark", "mlx_lm": "BaseHTTP/0.6"}.get(flavor, "mock-server/1.0"),
+        "sys_version": "Python/3.11.18" if flavor in ("mlx-dspark", "mlx_lm") else ""})
+    httpd = ThreadingHTTPServer((host, port), handler)
     httpd.daemon_threads = True
     return httpd
 

@@ -644,11 +644,6 @@ def grade(case, metrics):
     compares with the recording. The fixture's sidecar (``case["fixture"]["checks"]``) holds the expectations that
     belong to one conversation (headings, report parts); the judge suite's final request is graded on its verdict.
     """
-    def finish(verdict, note_list, reason=None):
-        deduped = dedupe_notes(note_list)
-        metrics["notes"] = deduped
-        return verdict, (notes_text(deduped) if reason is None else reason)
-
     entry = case["entry"]
     calls = calls_from(metrics)
     names = [(c.get("function") or {}).get("name", "") for c in calls]
@@ -668,8 +663,54 @@ def grade(case, metrics):
     acc_targets = (checks.get("accepted_targets") or {}).get(ek)
     metrics["accepted_tool"], metrics["on_target"] = check_accepted_target(
         calls, acc_targets, cwd=entry_cwd(case.get("fixture"), entry), vocab=vocab)
+    broken = _broken_answer(entry, metrics, calls, content)
+    if broken:
+        return _finish(metrics, *broken)
+    parsed, broken = _parse_calls(calls, entry)
+    if broken:
+        return _finish(metrics, *broken)
+    broken = _loop_failure(calls, content, parsed)
+    if broken:
+        return _finish(metrics, *broken)
+    top_key, top_n = _top_call(parsed)
+    thinking_warn = _thinking_warn_note(metrics.get("reasoning_repeat"))
+    if case["kind"] == "compaction":
+        return _finish(metrics, *_compaction_result(case, calls, names, content, checks, metrics, thinking_warn))
+    expect = (case["fixture"].get("judge") or {}).get("expect")
+    if entry.get("judge_final") and expect and not calls:
+        # the judge's final request: the verdict is graded, not just the (empty) tool list
+        return _finish(metrics, *_judge_result(expect, content, thinking_warn))
+
+    notes = _call_notes(case, entry, parsed, metrics, checks, vocab)
+    if top_n == 2:
+        notes.append(make_note("call_twice", "same call twice: %s" % top_key[0]))
+    if not calls:
+        notes += _text_answer_notes(case, checks, content, recorded, accepted)
+    if metrics["in_line"] is False and not (recorded and not calls):
+        notes.append(make_note(
+            "off_pattern", "off pattern: %s (reference models: %s)" % (category, "/".join(accepted))))
+    if thinking_warn:
+        notes.append(thinking_warn)
+    if notes:
+        return _finish(metrics, "WARN", notes)
+    if metrics["matches_recorded"]:
+        return _finish(metrics, "PASS", [], "same as recorded: %s" % _tools_phrase(sorted(names)))
+    summary = "other tools: " + ",".join(names) if names else "text"
+    return _finish(metrics, "PASS", [], "%s (recorded %s)" % (summary, _tools_phrase(recorded)))
+
+
+def _finish(metrics, verdict, note_list, reason=None):
+    """The (verdict, reason) of grade(): stores the deduplicated notes in the metrics."""
+    deduped = dedupe_notes(note_list)
+    metrics["notes"] = deduped
+    return verdict, (notes_text(deduped) if reason is None else reason)
+
+
+def _broken_answer(entry, metrics, calls, content):
+    """The FAIL (verdict, notes) of an answer that errored, was cut at the token cap or is empty; None otherwise.
+    Sets metrics["cut_in"] on a cutoff."""
     if metrics.get("error"):
-        return finish("FAIL", [make_note("error", str(metrics["error"]))])
+        return "FAIL", [make_note("error", str(metrics["error"]))]
     if metrics.get("finish_reason") == "length":
         cap = (metrics.get("usage") or {}).get("completion_tokens") or metrics.get("tokens") \
             or entry["params"].get("max_completion_tokens")
@@ -678,57 +719,82 @@ def grade(case, metrics):
         if what == "thinking":
             detail = _thinking_loop_detail(metrics.get("reasoning_repeat"))
             if detail:
-                return finish("FAIL", [make_note("repeat_thinking",
-                                                 "looped in thinking (%s), cut at %s tokens" % (detail, cap))])
-        return finish("FAIL", [make_note("length", "cut at %s tokens (%s)" % (cap, what))])
+                return "FAIL", [make_note("repeat_thinking",
+                                          "looped in thinking (%s), cut at %s tokens" % (detail, cap))]
+        return "FAIL", [make_note("length", "cut at %s tokens (%s)" % (cap, what))]
     if not content.strip() and not calls:
         if (metrics.get("reasoning_chars") or 0) > 0 or metrics.get("reasoning_repeat") is not None:
             metrics["cut_in"] = "thinking"
             detail = _thinking_loop_detail(metrics.get("reasoning_repeat"))
             if detail:
-                return finish("FAIL", [make_note("repeat_thinking",
-                                                 "looped in thinking (%s), empty answer" % detail)])
+                return "FAIL", [make_note("repeat_thinking", "looped in thinking (%s), empty answer" % detail)]
             extra = ", only reasoning"
         else:
             extra = ""
-        return finish("FAIL", [make_note("empty", "Empty response (no content and no tool calls%s)" % extra)])
+        return "FAIL", [make_note("empty", "Empty response (no content and no tool calls%s)" % extra)]
+    return None
+
+
+def _parse_calls(calls, entry):
+    """([(name, args)], failure): the parsed calls, or a FAIL (verdict, notes) for the first call with invalid
+    arguments or a tool the request's schemas do not have."""
     allowed = set(schema_tool_names(entry))
     parsed = []
     for c in calls:
         name, args, problem = _call_args(c)
         if problem:
-            return finish("FAIL", [make_note("bad_json", problem)])
+            return parsed, ("FAIL", [make_note("bad_json", problem)])
         if name not in allowed:
-            return finish("FAIL", [make_note("unknown_tool", "tool %r is not in the request's tool schemas" % name)])
+            return parsed, ("FAIL", [make_note("unknown_tool", "tool %r is not in the request's tool schemas" % name)])
         parsed.append((name, args))
-    if not calls and markup_leak(content):
-        return finish("FAIL", [make_note("markup_text", "tool call written as text")])
+    return parsed, None
+
+
+def _top_call(parsed):
+    """((name, arguments JSON), count) of the call made most often."""
     seen = collections.Counter((n, json.dumps(a, sort_keys=True)) for n, a in parsed)
     (top_key, top_n), = seen.most_common(1) if seen else [(("", ""), 0)]
+    return top_key, top_n
+
+
+def _loop_failure(calls, content, parsed):
+    """The FAIL (verdict, notes) of tool-call markup written as text, a call repeated REPEAT_CALL_FAIL times or
+    mostly repeated text; None otherwise."""
+    if not calls and markup_leak(content):
+        return "FAIL", [make_note("markup_text", "tool call written as text")]
+    top_key, top_n = _top_call(parsed)
     if top_n >= REPEAT_CALL_FAIL:
-        return finish("FAIL", [make_note("repeat_calls", "same call %s repeated %d times" % (top_key[0], top_n))])
+        return "FAIL", [make_note("repeat_calls", "same call %s repeated %d times" % (top_key[0], top_n))]
     rep = _repetition(content)
     if rep:
-        return finish("FAIL", [make_note("repeat_text", rep)])
-    thinking_warn = _thinking_warn_note(metrics.get("reasoning_repeat"))
-    if case["kind"] == "compaction":
-        if calls:
-            return finish("FAIL", [make_note("compaction_calls", "tool calls in a compaction: %s" % ",".join(names))])
-        comp = _grade_compaction(case, content, checks, metrics)
-        if comp and comp[0] == "FAIL":
-            return finish(*comp)
-        comp_notes = list(comp[1]) if comp else []
-        if thinking_warn:
-            comp_notes.append(thinking_warn)
-        return finish("WARN", comp_notes) if comp_notes else finish("PASS", [], "")
-    expect = (case["fixture"].get("judge") or {}).get("expect")
-    if entry.get("judge_final") and expect and not calls:
-        # the judge's final request: the verdict is graded, not just the (empty) tool list
-        ok, why = judge_verdict_check(expect, content)
-        if not ok:
-            return finish("FAIL", [make_note("judge_verdict", why)])
-        return finish("WARN", [thinking_warn]) if thinking_warn else finish("PASS", [], "")
+        return "FAIL", [make_note("repeat_text", rep)]
+    return None
 
+
+def _compaction_result(case, calls, names, content, checks, metrics, thinking_warn):
+    """The (verdict, notes, reason) of a compaction answer."""
+    if calls:
+        return "FAIL", [make_note("compaction_calls", "tool calls in a compaction: %s" % ",".join(names))]
+    comp = _grade_compaction(case, content, checks, metrics)
+    if comp and comp[0] == "FAIL":
+        return comp
+    comp_notes = list(comp[1]) if comp else []
+    if thinking_warn:
+        comp_notes.append(thinking_warn)
+    return ("WARN", comp_notes) if comp_notes else ("PASS", [], "")
+
+
+def _judge_result(expect, content, thinking_warn):
+    """The (verdict, notes, reason) of the judge's final request, graded on its verdict."""
+    ok, why = judge_verdict_check(expect, content)
+    if not ok:
+        return "FAIL", [make_note("judge_verdict", why)]
+    return ("WARN", [thinking_warn]) if thinking_warn else ("PASS", [], "")
+
+
+def _call_notes(case, entry, parsed, metrics, checks, vocab):
+    """The WARN notes of the calls' arguments: intent, leaked markup, paths, written content, context, schema.
+    Sets metrics["context"] when the context checks ran."""
     notes = []
     tools = {(t.get("function") or {}).get("name"): (t.get("function") or {}).get("parameters")
              for t in entry.get("tools") or []}
@@ -755,32 +821,26 @@ def grade(case, metrics):
     if problems:
         tail = " (+%d more)" % (len(problems) - MAX_SCHEMA_NOTES) if len(problems) > MAX_SCHEMA_NOTES else ""
         notes.append(make_note("schema", "schema: " + "; ".join(problems[:MAX_SCHEMA_NOTES]) + tail, items=problems))
-    if top_n == 2:
-        notes.append(make_note("call_twice", "same call twice: %s" % top_key[0]))
+    return notes
+
+
+def _text_answer_notes(case, checks, content, recorded, accepted):
+    """The WARN notes of an answer with no tool call: text where the recording called a tool, or a report that
+    lacks its parts."""
+    notes = []
     spec = _report_spec(case, checks) if case["stream"] != "main" else None
-    if not calls:
-        if recorded and accepted is not None and TEXT_ONLY in accepted:
-            pass   # a reference model also answered in text here
-        elif recorded:
-            if spec is not None and re.search(spec.get("detect") or "$^", content):
-                notes.append(make_note("reported_early", "reported early (recorded %s)" % _tools_phrase(recorded)))
-            elif case["stream"] == "main":
-                notes.append(make_note(
-                    "stopped", "stopped: text where the agent continued (recorded %s)" % _tools_phrase(recorded)))
-            else:
-                notes.append(make_note("text_for_call", "text where the recording called %s" % _tools_phrase(recorded)))
-        elif spec is not None:
-            missing = _report_missing(spec, content)
-            if missing:
-                notes.append(make_note("report_parts", "final report lacks: %s" % ", ".join(missing)))
-    if metrics["in_line"] is False and not (recorded and not calls):
-        notes.append(make_note(
-            "off_pattern", "off pattern: %s (reference models: %s)" % (category, "/".join(accepted))))
-    if thinking_warn:
-        notes.append(thinking_warn)
-    if notes:
-        return finish("WARN", notes)
-    if metrics["matches_recorded"]:
-        return finish("PASS", [], "same as recorded: %s" % _tools_phrase(sorted(names)))
-    summary = "other tools: " + ",".join(names) if names else "text"
-    return finish("PASS", [], "%s (recorded %s)" % (summary, _tools_phrase(recorded)))
+    if recorded and accepted is not None and TEXT_ONLY in accepted:
+        pass   # a reference model also answered in text here
+    elif recorded:
+        if spec is not None and re.search(spec.get("detect") or "$^", content):
+            notes.append(make_note("reported_early", "reported early (recorded %s)" % _tools_phrase(recorded)))
+        elif case["stream"] == "main":
+            notes.append(make_note(
+                "stopped", "stopped: text where the agent continued (recorded %s)" % _tools_phrase(recorded)))
+        else:
+            notes.append(make_note("text_for_call", "text where the recording called %s" % _tools_phrase(recorded)))
+    elif spec is not None:
+        missing = _report_missing(spec, content)
+        if missing:
+            notes.append(make_note("report_parts", "final report lacks: %s" % ", ".join(missing)))
+    return notes

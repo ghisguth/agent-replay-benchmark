@@ -565,10 +565,15 @@ def pred_fail(r):
     return None if r.get("eval_result") == "SKIP" else r.get("eval_result") == "FAIL"
 
 
+def _unjudged_turn(r):
+    """True for a result the per-turn judgements skip: a compaction, a SKIP or an error."""
+    return r.get("kind") == "compaction" or r.get("eval_result") == "SKIP" or bool(r.get("error"))
+
+
 def pred_ref(key):
     """Return a predicate extracting boolean ``r['ref'][key]`` for valid non-compaction reference-judged turns."""
     def _pred(r):
-        if r.get("kind") == "compaction" or r.get("eval_result") == "SKIP" or r.get("error"):
+        if _unjudged_turn(r):
             return None
         ref = r.get("ref")
         if not isinstance(ref, dict) or not ref.get("ok") or ref.get(key) is None:
@@ -579,7 +584,7 @@ def pred_ref(key):
 
 def pred_edit_no_match(r):
     """True/False for whether a turn with edit calls had an ``edit_no_match`` context failure; ``None`` otherwise."""
-    if r.get("kind") == "compaction" or r.get("eval_result") == "SKIP" or r.get("error"):
+    if _unjudged_turn(r):
         return None
     ctx = r.get("context")
     if not isinstance(ctx, dict) or not (ctx.get("edits") or 0) > 0:

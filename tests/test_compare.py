@@ -446,8 +446,9 @@ class QualityPerfTableTests(unittest.TestCase):
             self.assertFalse(cmp.partial)
 
             from bench import results as R
-            from bench.baseline import BaselineRun
-            brun = BaselineRun(raw_b[targets_b[0]["key"]], {"backend": "h:1", "model": "mB"}, state_b, "mB")
+            from bench.baseline import BaselineRun, ModelResults
+            brun = BaselineRun(ModelResults(raw_b[targets_b[0]["key"]]), {"backend": "h:1", "model": "mB"},
+                               state_b, "mB")
             line = R.compared_line(brun, ["R001", "R001", "R002"])
             self.assertIn("2 common requests", line)
 

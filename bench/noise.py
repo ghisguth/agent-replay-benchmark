@@ -250,17 +250,6 @@ def _group_summary(cids, cases):
     return levels
 
 
-def _runs_vocab(runs):
-    """The tool vocabulary of the fixture the runs were made on (read through its checks sidecar, the same way the
-    regrade finds it), or None for the built-in one: the levels the floor measures are the ones `--reference`
-    judges, so they must be judged with the fixture's own vocabulary."""
-    for r in runs:
-        vocab = state.fixture_vocab(r.get("header"), r.get("path"))
-        if vocab is not None:
-            return vocab
-    return None
-
-
 def measure(runs, vocab=None):
     """Compute pairwise agreement, Wilson intervals, per-turn stability, band/tool breakdowns, and t=0 diffs.
     `vocab` is the fixture's tool vocabulary for the per-level agreement (omp's built-in one when not given and
@@ -268,7 +257,7 @@ def measure(runs, vocab=None):
     if len(runs) < 2:
         raise UserError("need at least two runs to measure noise floor (got %d)" % len(runs))
     if vocab is None:
-        vocab = _runs_vocab(runs)
+        vocab = state.runs_vocab(runs)
     ordered_cids = list(runs[0]["results"].keys())
     seen_cids = set(ordered_cids)
     extra_cids = sorted(set().union(*(r["results"].keys() for r in runs[1:])) - seen_cids)

@@ -61,6 +61,13 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def relative_inside(real, root):
+    """`real` relative to `root` when it is root or below it (both real paths), else None."""
+    if real == root or real.startswith(root + os.sep):
+        return os.path.relpath(real, root)
+    return None
+
+
 def sanitize_argv(argv, cwd=None):
     """The command line as recorded in a state file: `--api-key VALUE` / `--api-key=VALUE` dropped, and
     `--state-file` / `--export-cases` paths made relative to the current directory when under it, else just their
@@ -72,10 +79,8 @@ def sanitize_argv(argv, cwd=None):
     cwd = os.path.realpath(cwd or os.getcwd())
 
     def clean(path):
-        full = os.path.realpath(os.path.abspath(os.path.expanduser(path)))
-        if full == cwd or full.startswith(cwd + os.sep):
-            return os.path.relpath(full, cwd)
-        return os.path.basename(path)
+        rel = relative_inside(os.path.realpath(os.path.abspath(os.path.expanduser(path))), cwd)
+        return os.path.basename(path) if rel is None else rel
 
     out, skip = [], None
     for t in argv:
@@ -207,24 +212,27 @@ def decoded_model(model, model_info):
     return label if isinstance(label, str) and label else model
 
 
+def model_and_quant(model, model_info):
+    """(the decoded model id, the server's quant of it when it is not already part of the id, else None)."""
+    model = decoded_model(model, model_info)
+    quant = (model_info or {}).get("quant") if isinstance(model_info, dict) else None
+    if quant and isinstance(quant, str) and model and quant.lower() not in model.lower():
+        return model, quant
+    return model, None
+
+
 def model_label(model, model_info=None):
     """The model's display label: appends the quant (`qwen3.8:27b-256k · Q4_K_M`) when not already in the model id."""
     if not model:
         return model
-    model = decoded_model(model, model_info)
-    quant = (model_info or {}).get("quant") if isinstance(model_info, dict) else None
-    if quant and isinstance(quant, str) and quant.lower() not in model.lower():
-        return "%s \u00b7 %s" % (model, quant)
-    return model
+    model, quant = model_and_quant(model, model_info)
+    return "%s \u00b7 %s" % (model, quant) if quant else model
 
 
 def model_file_slug(model, model_info=None):
     """Filesystem slug for the model: appends quant when not already in model id."""
-    model = decoded_model(model, model_info)
-    quant = (model_info or {}).get("quant") if isinstance(model_info, dict) else None
-    if quant and isinstance(quant, str) and model and quant.lower() not in model.lower():
-        return slug("%s-%s" % (model, quant))
-    return slug(model)
+    model, quant = model_and_quant(model, model_info)
+    return slug("%s-%s" % (model, quant)) if quant else slug(model)
 
 
 def default_path(states_dir, info, model, suite, when=None, request=None, dev=None, preset=None, note=None,
@@ -472,10 +480,8 @@ def _fixture_search_dirs(state_path=None):
 def _shown_dir(d):
     """A folder as a warning says it: relative to the checkout when it is in one (`.` for the checkout itself), else
     with ~ for the home folder."""
-    real, repo = os.path.realpath(d), os.path.realpath(REPO)
-    if real == repo or real.startswith(repo + os.sep):
-        return os.path.relpath(real, repo)
-    return paths.tilde(d)
+    rel = relative_inside(os.path.realpath(d), os.path.realpath(REPO))
+    return paths.tilde(d) if rel is None else rel
 
 
 def _fixture_candidates(name, state_path=None):
@@ -550,6 +556,17 @@ def fixture_vocab(header, state_path=None):
     if status != "ok" or not found:
         return None
     return vocabulary.Vocabulary.from_checks(found[0].get("checks") or {})
+
+
+def runs_vocab(runs):
+    """The tool vocabulary of the fixture the runs were made on (read through its checks sidecar, the same way the
+    regrade finds it), or None for the built-in one: the levels a leaderboard group or the noise floor measure are the
+    ones `--reference` judges, so they must be judged with the fixture's own vocabulary."""
+    for r in runs:
+        vocab = fixture_vocab(r.get("header"), r.get("path"))
+        if vocab is not None:
+            return vocab
+    return None
 
 
 def fixture_missing(header, state_path=None):
@@ -720,13 +737,7 @@ def read_blocks(path):
     file that cannot be read or is not a schema 1 JSONL state. The fixture a header records is looked for in the shipped
     folder, next to this file and in the current directory (or given as --fixture FILE); one line on stderr says which
     block could not be re-graded and why."""
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            text = f.read()
-    except OSError as e:
-        raise UserError("cannot read state file %s: %s" % (path, e.strerror or e))
-    except UnicodeDecodeError:
-        raise UserError("%s is not a state file (not text)" % path)
+    text = _read_state_text(path)
     first = next((ln for ln in text.splitlines() if ln.strip()), "")
     try:
         head = json.loads(first)
@@ -743,22 +754,8 @@ def read_blocks(path):
             rec = json.loads(ln)
         except ValueError:
             continue  # a line torn by a crash
-        if not isinstance(rec, dict):
-            continue
-        kind = rec.get("type")
-        if kind == "run":
-            blocks.append({"header": rec, "results": {}, "end": None, "resumes": []})
-        elif kind == "resume" and blocks:
-            blocks[-1]["resumes"].append(rec)
-            if rec.get("note"):  # the last note given wins
-                blocks[-1]["header"] = dict(blocks[-1]["header"], note=rec["note"])
-            blocks[-1]["end"] = None  # continued: the block's end is the one written after this line
-        elif kind == "route" and blocks and rec.get("endpoint"):  # the chat route changed after the header was written
-            blocks[-1]["header"] = dict(blocks[-1]["header"], endpoint=rec["endpoint"])
-        elif kind == "result" and blocks and rec.get("id") is not None:
-            blocks[-1]["results"][rec["id"]] = _metrics_from_record(rec, header=blocks[-1]["header"])
-        elif kind == "end" and blocks:
-            blocks[-1]["end"] = rec
+        if isinstance(rec, dict):
+            _add_record(blocks, rec)
     check_explicit_fixture(blocks, path)
     warned, total_failed, first_error = set(), 0, None
     for b in blocks:
@@ -768,16 +765,50 @@ def read_blocks(path):
         first_error = first_error or err
         if fixture_name and fixture_status in ("missing", "changed") and (fixture_status, fixture_name) not in warned:
             warned.add((fixture_status, fixture_name))
-            if fixture_status == "missing":
-                where = ", ".join(_shown_dir(d) for d in _fixture_search_dirs(path))
-                print(f"warning: {path}: fixture {fixture_name} not found (looked in {where}): showing stored "
-                      f"verdicts; pass --fixture FILE to regrade", file=sys.stderr)
-            else:
-                print(f"warning: {path}: fixture {fixture_name} changed since this run; showing stored verdicts",
-                      file=sys.stderr)
+            _warn_fixture(path, fixture_status, fixture_name)
     if total_failed > 0:
         print(f"warning: {path}: {total_failed} results could not be re-graded ({first_error})", file=sys.stderr)
     return blocks
+
+
+def _read_state_text(path):
+    """The text of a state file; a UserError for a file that cannot be read or is not text."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read()
+    except OSError as e:
+        raise UserError("cannot read state file %s: %s" % (path, e.strerror or e))
+    except UnicodeDecodeError:
+        raise UserError("%s is not a state file (not text)" % path)
+
+
+def _add_record(blocks, rec):
+    """Fold one record of a state file into the blocks read so far."""
+    kind = rec.get("type")
+    if kind == "run":
+        blocks.append({"header": rec, "results": {}, "end": None, "resumes": []})
+    elif kind == "resume" and blocks:
+        blocks[-1]["resumes"].append(rec)
+        if rec.get("note"):  # the last note given wins
+            blocks[-1]["header"] = dict(blocks[-1]["header"], note=rec["note"])
+        blocks[-1]["end"] = None  # continued: the block's end is the one written after this line
+    elif kind == "route" and blocks and rec.get("endpoint"):  # the chat route changed after the header was written
+        blocks[-1]["header"] = dict(blocks[-1]["header"], endpoint=rec["endpoint"])
+    elif kind == "result" and blocks and rec.get("id") is not None:
+        blocks[-1]["results"][rec["id"]] = _metrics_from_record(rec, header=blocks[-1]["header"])
+    elif kind == "end" and blocks:
+        blocks[-1]["end"] = rec
+
+
+def _warn_fixture(path, fixture_status, fixture_name):
+    """One stderr line for a run whose fixture is missing or changed, so its stored verdicts are shown."""
+    if fixture_status == "missing":
+        where = ", ".join(_shown_dir(d) for d in _fixture_search_dirs(path))
+        print(f"warning: {path}: fixture {fixture_name} not found (looked in {where}): showing stored "
+              f"verdicts; pass --fixture FILE to regrade", file=sys.stderr)
+    else:
+        print(f"warning: {path}: fixture {fixture_name} changed since this run; showing stored verdicts",
+              file=sys.stderr)
 
 
 def load_resume(path):

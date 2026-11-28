@@ -568,6 +568,108 @@ def _fixture_vocab(replay):
     return vocabulary.Vocabulary.from_checks(replay_cases.load_checks(replay["fixture"]))
 
 
+def _load_floor(noise_floor_path, reference_path, mode, fixture_sha, replay):
+    """The noise floor --noise-floor names (None without the flag), checked against the run."""
+    if not noise_floor_path:
+        return None
+    if not reference_path:
+        raise UserError("--noise-floor needs --reference")
+    # this run is an own run when it asked for the mode: `_own_compaction` raises before any request is sent on
+    # a selection the mode cannot use, so the flag is the condition the run will carry in its header.
+    return noise.load_floor(noise_floor_path, mode, fixture_sha, own=bool(replay and replay.get("own_compaction")))
+
+
+def _discover_targets(endpoints, model_filters, spinner, first_model, server_version):
+    """The models to run, probed on the endpoints, with the server version override applied."""
+    chatter = _chatter()
+    with chatter:
+        targets = discover_and_report(endpoints or resolve_endpoints(None), model_filters, spinner=spinner,
+                                      first_model=first_model)
+    if not targets:
+        if chatter.text:
+            print(chatter.text, file=sys.stderr, end="")
+        raise UserError("no models to benchmark: check --endpoint / --model and that the servers are up")
+    for t in targets:
+        t["backend_info"] = backend.apply_version_override(t.get("backend_info"), server_version)
+    return targets
+
+
+def _replay_selection(replay, own_compaction):
+    """The selection a replay run records in its header; None without a replay."""
+    if replay is None:
+        return None
+    selection = {"max_context": replay.get("max_context"), "no_subagents": replay.get("no_subagents", False),
+                 "turns": list(replay["turns"]) if replay.get("turns") else None}
+    if own_compaction is not None:  # an own-compaction run is another condition than a teacher-forced one
+        selection["own_compaction"] = True
+    return selection
+
+
+def _pass_target(ctx, target, pass_idx, repeat):
+    """The target of one pass: with --repeat a copy keyed per pass, whose info is registered in ctx."""
+    if repeat <= 1:
+        return target
+    pass_target = dict(
+        target,
+        key="%s#r%d" % (target["key"], pass_idx),
+        base_key=target["key"],
+        repeat={"index": pass_idx, "of": repeat},
+        cache_warm_start=pass_idx > 1,
+    )
+    ctx.infos[pass_target["key"]] = dict(
+        ctx.infos[target["key"]],
+        repeat=pass_target["repeat"],
+        cache_warm_start=pass_target["cache_warm_start"],
+    )
+    return pass_target
+
+
+def _run_targets(ctx, targets, rules, progress):
+    """Every pass of every target, in order; progress.tr is the model in flight, progress.gate_blocks collects the
+    gate blocks of the finished ones."""
+    repeat, seed = ctx.repeat, ctx.seed
+    for target in targets:
+        warm = _warm_up(ctx, target)
+        for pass_idx in range(1, repeat + 1):
+            pass_target = _pass_target(ctx, target, pass_idx, repeat)
+            pass_seed = (seed + pass_idx - 1) if seed is not None else None
+            progress.tr = SimpleNamespace(
+                target=pass_target, writer=None, path=None, base_run=None, has_stats=False, started=False,
+                warm=warm, pass_index=pass_idx if repeat > 1 else None, seed=pass_seed,
+            )
+            gate_block = _run_target(ctx, progress.tr, rules)
+            if gate_block:
+                progress.gate_blocks.append(gate_block)
+            target["url"] = pass_target["url"]
+            if warm is None and progress.tr.has_stats:
+                warm = True
+            progress.tr = None
+
+
+def _stop_run(ctx, tr, interrupted, rules):
+    """Stop cleanly: record why in the state, then report everything that finished."""
+    print(f"\n{Clr.BYEL}⚠ {interrupted}: stopping, reporting the finished cases{Clr.RST}",
+          file=sys.stderr, flush=True)
+    if not tr:
+        return
+    key = tr.target["key"]
+    try:
+        if tr.writer:
+            tr.writer.write(state_mod.end_record(ctx.raw_results[key], interrupted=interrupted))
+            tr.writer.close()
+        if tr.started:
+            context_checks.attach_recorded(
+                tr.target, ctx.test_cases[0].get("fixture") if ctx.test_cases else None,
+                ctx.raw_results.get(key))
+            finish_target(ctx.out, tr.target, ctx.targets, ctx.raw_results, tr.base_run, tr.has_stats, ctx.mdcat,
+                          rules=rules, interrupted=interrupted)
+        else:  # nothing shown for it yet
+            ctx.targets.remove(tr.target)
+            del ctx.raw_results[key]
+    except Exception:  # noqa: BLE001 reporting an interrupted run must never hide the interruption itself
+        traceback.print_exc()
+
+
 def run_benchmark(mode, target_test_ids=None,
                   endpoints=None, model_filters=None, first_model=False,
                   state_file=None, save_state=True, states_dir=None, cmdline=None,
@@ -617,28 +719,12 @@ def run_benchmark(mode, target_test_ids=None,
     if reference_path:
         reference = reference_mod.load_reference(reference_path, mode, fixture_sha, match, name=fixture_label,
                                                  vocab=_fixture_vocab(replay))
-    floor = None
-    if noise_floor_path:
-        if not reference_path:
-            raise UserError("--noise-floor needs --reference")
-        # this run is an own run when it asked for the mode: `_own_compaction` raises before any request is sent on
-        # a selection the mode cannot use, so the flag is the condition the run will carry in its header.
-        floor = noise.load_floor(noise_floor_path, mode, fixture_sha,
-                                 own=bool(replay and replay.get("own_compaction")))
+    floor = _load_floor(noise_floor_path, reference_path, mode, fixture_sha, replay)
     test_cases, selection_summary, fixture = _select_cases(mode, target_test_ids, replay, out, warm=depth_warm)
     own_compaction = _own_compaction(replay, fixture, test_cases) if replay and replay.get("own_compaction") else None
 
     spinner = ProgressAnimation()
-    chatter = _chatter()
-    with chatter:
-        targets = discover_and_report(endpoints or resolve_endpoints(None), model_filters, spinner=spinner,
-                                      first_model=first_model)
-    if not targets:
-        if chatter.text:
-            print(chatter.text, file=sys.stderr, end="")
-        raise UserError("no models to benchmark: check --endpoint / --model and that the servers are up")
-    for t in targets:
-        t["backend_info"] = backend.apply_version_override(t.get("backend_info"), server_version)
+    targets = _discover_targets(endpoints, model_filters, spinner, first_model, server_version)
 
     request_settings = {"temperature": temperature, "reasoning_effort": reasoning_effort,
                         "thinking": thinking, "seed": seed}
@@ -646,12 +732,7 @@ def run_benchmark(mode, target_test_ids=None,
         request_settings["save_reasoning"] = True
     if mode == depth_cases.SUITE:  # the suite's own cap: every request sends max_tokens (see cases/depth.py)
         request_settings["max_tokens"] = depth_cases.MAX_OUTPUT_TOKENS
-    selection = None
-    if replay is not None:
-        selection = {"max_context": replay.get("max_context"), "no_subagents": replay.get("no_subagents", False),
-                     "turns": list(replay["turns"]) if replay.get("turns") else None}
-        if own_compaction is not None:  # an own-compaction run is another condition than a teacher-forced one
-            selection["own_compaction"] = True
+    selection = _replay_selection(replay, own_compaction)
     resume_plan = _resume_plan(resume, mode, replay, targets, test_cases) if resume else None
     infos = [R.run_info(mode, t, request_settings, selection, selection_summary, run_note, preset) for t in targets]
     if repeat > 1:
@@ -673,40 +754,10 @@ def run_benchmark(mode, target_test_ids=None,
 
     interrupted = None  # why the run stopped early: "Ctrl+C" or "error: ..."
     exit_code = 0
-    gate_blocks = []  # one (label, lines, failed) per model that finished, shown after the final output
-    tr = None  # the model being run
+    progress = SimpleNamespace(tr=None, gate_blocks=[])  # tr: the model being run; one gate block per model finished
     with _interrupt_guard():
         try:
-            for target in targets:
-                warm = _warm_up(ctx, target)
-                for pass_idx in range(1, repeat + 1):
-                    if repeat > 1:
-                        pass_target = dict(
-                            target,
-                            key="%s#r%d" % (target["key"], pass_idx),
-                            base_key=target["key"],
-                            repeat={"index": pass_idx, "of": repeat},
-                            cache_warm_start=pass_idx > 1,
-                        )
-                        ctx.infos[pass_target["key"]] = dict(
-                            ctx.infos[target["key"]],
-                            repeat=pass_target["repeat"],
-                            cache_warm_start=pass_target["cache_warm_start"],
-                        )
-                    else:
-                        pass_target = target
-                    pass_seed = (seed + pass_idx - 1) if seed is not None else None
-                    tr = SimpleNamespace(
-                        target=pass_target, writer=None, path=None, base_run=None, has_stats=False, started=False,
-                        warm=warm, pass_index=pass_idx if repeat > 1 else None, seed=pass_seed,
-                    )
-                    gate_block = _run_target(ctx, tr, rules)
-                    if gate_block:
-                        gate_blocks.append(gate_block)
-                    target["url"] = pass_target["url"]
-                    if warm is None and tr.has_stats:
-                        warm = True
-                    tr = None
+            _run_targets(ctx, targets, rules, progress)
         except KeyboardInterrupt:
             interrupted, exit_code = "Ctrl+C", 130
         except Exception as e:
@@ -715,33 +766,16 @@ def run_benchmark(mode, target_test_ids=None,
         spinner.stop()
 
         if interrupted:
-            # Stop cleanly: record why in the state, then report everything that finished.
-            print(f"\n{Clr.BYEL}⚠ {interrupted}: stopping, reporting the finished cases{Clr.RST}", file=sys.stderr, flush=True)
-            if tr:
-                key = tr.target["key"]
-                try:
-                    if tr.writer:
-                        tr.writer.write(state_mod.end_record(ctx.raw_results[key], interrupted=interrupted))
-                        tr.writer.close()
-                    if tr.started:
-                        context_checks.attach_recorded(
-                            tr.target, ctx.test_cases[0].get("fixture") if ctx.test_cases else None,
-                            ctx.raw_results.get(key))
-                        finish_target(out, tr.target, ctx.targets, ctx.raw_results, tr.base_run, tr.has_stats, mdcat,
-                                      rules=rules, interrupted=interrupted)
-                    else:  # nothing shown for it yet
-                        ctx.targets.remove(tr.target)
-                        del ctx.raw_results[key]
-                except Exception:
-                    traceback.print_exc()
+            _stop_run(ctx, progress.tr, interrupted, rules)
 
         state_mod.flush_all()
         print_final(out, ctx.targets, ctx.raw_results, ctx.base_runs, mdcat, ctx.state_paths, interrupted,
                     export_cases_path=export_cases_path)
+        tr = progress.tr
         if interrupted and tr and tr.path:  # only the model that was interrupted can be continued
             hint = resume_hint([tr.path], sys.argv[0], len(test_cases))
             if hint:
                 print(hint, file=sys.stderr, flush=True)
     if exit_code:
         sys.exit(exit_code)
-    return print_gate_blocks(gate_blocks)
+    return print_gate_blocks(progress.gate_blocks)

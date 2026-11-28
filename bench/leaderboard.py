@@ -22,7 +22,7 @@ from . import reference as ref
 from . import results as R
 from . import stats as S
 from .report import Cell, Line, Note, Table
-from .utils import UserError
+from .utils import UserError, add_new
 
 SORT_KEYS = ("quality", "decode", "prefill", "ttft", "date", "model")
 BAND_METRICS = ("decode", "prefill", "ttft", "targets", "calls", "fail")
@@ -58,9 +58,7 @@ def _dir_jsonl(folder):
 
 def _append_unique(out, seen, path):
     """Append ``path`` to ``out`` unless its ``realpath`` is already in ``seen``."""
-    real = os.path.realpath(path)
-    if real not in seen:
-        seen.add(real)
+    if add_new(seen, os.path.realpath(path)):
         out.append(path)
 
 
@@ -525,22 +523,12 @@ def _group_matches_ref(g_suite, g_sha, ref_suite, ref_sha):
     return bool(ref_sha and g_sha and ref_sha == g_sha)
 
 
-def _group_vocab(g_runs):
-    """The tool vocabulary of the fixture a leaderboard group's runs were made on, read through its checks sidecar
-    (the same resolution `--state --reference` makes), or None for the built-in one."""
-    for r in g_runs:
-        vocab = state.fixture_vocab(r["header"], r["path"])
-        if vocab is not None:
-            return vocab
-    return None
-
-
 def _group_reference(ref_obj, g_runs, match):
     """The `--reference` view of one leaderboard group: the already-loaded reference judging with the fixture's own
     tool vocabulary, so the first-step and target agreement columns and the agreement rank move with the sidecar's
     `vocabulary` block exactly as they do for `--state --reference` (the file stays parsed once; only the vocabulary
     is per group)."""
-    vocab = _group_vocab(g_runs)
+    vocab = state.runs_vocab(g_runs)
     return ref_obj if vocab is None else ref.Reference(ref_obj.baseline, match, vocab=vocab)
 
 

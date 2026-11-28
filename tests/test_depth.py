@@ -336,7 +336,8 @@ class PresetGate(unittest.TestCase):
 
     def test_resolve_lays_an_explicit_limit_under_the_depth_preset_only(self):
         def ns(**kw):
-            base = {"preset": None, "suite": None, "max_context": None, "no_subagents": False, "turns": None}
+            base = {"preset": None, "suite": None, "max_context": None, "no_subagents": False, "turns": None,
+                    "fixture": None}
             base.update(kw)
             return argparse.Namespace(**base)
 

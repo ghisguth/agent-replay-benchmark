@@ -11,7 +11,7 @@ from . import state as state_mod
 from .baseline import Comparison, check_baseline, fixture_name, load_baseline
 from .outputs import output
 from .state import load_state
-from .utils import CASE_SUITES_TEXT, UserError, is_case_suite
+from .utils import CASE_SUITES_TEXT, UserError, add_new, is_case_suite
 
 
 def finish_target(out, target, ordered_targets, raw_results, base_run, has_stats, mdcat, interrupted=None,
@@ -131,8 +131,7 @@ def _narrow_and_check(load_state_path, raw_results, targets, target_test_ids, ba
 def _warn_floor_once(floor, ref_run, warned_floor):
     """The noise floor's config warning for this reference run, printed once per distinct text."""
     fw = noise.config_warning(floor, ref_run)
-    if fw and fw not in warned_floor:
-        warned_floor.add(fw)
+    if fw and add_new(warned_floor, fw):
         report.warn(fw)
 
 

@@ -250,7 +250,7 @@ def has_stored_reasoning(text):
     return False
 
 
-def main(argv=None):
+def parse_args(argv):
     ap = argparse.ArgumentParser(description="Add runs to the reference set (fixtures/refs) or, with --sample, to fixtures/samples.")
     ap.add_argument("states", nargs="+", help="state files")
     ap.add_argument("--dry-run", action="store_true", help="scrub and scan only; print what would be replaced")
@@ -268,89 +268,99 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.refs_dir is None:   # --refs-dir names the target directory, whichever kind it is
         args.refs_dir = SAMPLES_DIR if args.sample else REFS_DIR
+    return args
 
-    aliases = load_aliases(args.hosts)
-    plans = []
-    for path in args.states:
-        with open(path, encoding="utf-8") as f:
-            text = f.read()
-        if own_compaction_run(text):      # asked before anything else is done with the file: no scrub, no copy, no link
-            print("%s: BLOCKED own compaction: an --own-compaction run continues after its compaction on a summary "
-                  "that run wrote, which no other run has, so the requests past it are not comparable with the "
-                  "fixture's recorded steps and such a run is not a reference" % os.path.basename(path),
-                  file=sys.stderr)
-            print("not added: %s" % path, file=sys.stderr)
-            return 1
-        text, found = scrub(text, aliases)
-        if found:
-            for host, ph in sorted(found.items()):
-                print("%s: %s -> %s" % (os.path.basename(path), host, ph))
-        else:
-            print("%s: no host names to replace" % os.path.basename(path))
-        try:
-            argv_in_header = json.loads(text.split("\n", 1)[0]).get("argv") or []
-        except ValueError:
-            argv_in_header = []
-        if any(isinstance(a, str) and (a == "--api-key" or a.startswith("--api-key=")) for a in argv_in_header):
-            print("%s: BLOCKED header argv contains --api-key (remove the key from the header first)"
-                  % os.path.basename(path), file=sys.stderr)
-            print("not added: %s" % path, file=sys.stderr)
-            return 1
-        if has_stored_reasoning(text) and not args.allow_reasoning:
-            print("%s: BLOCKED state contains stored reasoning (pass --allow-reasoning to add anyway)"
-                  % os.path.basename(path), file=sys.stderr)
-            print("not added: %s" % path, file=sys.stderr)
-            return 1
-        bad = blocked_hits(text)
-        if bad:
-            for name, v, n in bad:
-                print("%s: BLOCKED %s %r x%d" % (os.path.basename(path), name, v, n), file=sys.stderr)
-            print("not added: %s" % path, file=sys.stderr)
-            return 1
-        dest = os.path.join(args.refs_dir, os.path.basename(path))
-        if not args.dry_run and os.path.exists(dest) and not args.force:
-            print("%s already exists (use --force to overwrite)" % dest, file=sys.stderr)
-            return 1
-        plans.append((dest, text, path))
-    if args.dry_run:
-        return 0
 
-    # Which sidecars to rebuild: one per fixture the added runs were made on (their header says), unless --fixture
-    # names it. A sample is never graded against, so its checks are not rebuilt.
-    rebuilds = []
-    if not args.sample:
-        fixtures, problem = fixtures_of_runs(plans, args.fixture)
-        if problem:
-            print("BLOCKED %s" % problem, file=sys.stderr)
+def header_passes_api_key(text):
+    """True when the run header's recorded command line passes --api-key."""
+    try:
+        argv_in_header = json.loads(text.split("\n", 1)[0]).get("argv") or []
+    except ValueError:
+        argv_in_header = []
+    return any(isinstance(a, str) and (a == "--api-key" or a.startswith("--api-key=")) for a in argv_in_header)
+
+
+def plan_run(args, path, aliases):
+    """((destination, scrubbed text, source path), 0) for one state file, or (None, exit code) when it is blocked."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    if own_compaction_run(text):      # asked before anything else is done with the file: no scrub, no copy, no link
+        print("%s: BLOCKED own compaction: an --own-compaction run continues after its compaction on a summary "
+              "that run wrote, which no other run has, so the requests past it are not comparable with the "
+              "fixture's recorded steps and such a run is not a reference" % os.path.basename(path),
+              file=sys.stderr)
+        print("not added: %s" % path, file=sys.stderr)
+        return None, 1
+    text, found = scrub(text, aliases)
+    if found:
+        for host, ph in sorted(found.items()):
+            print("%s: %s -> %s" % (os.path.basename(path), host, ph))
+    else:
+        print("%s: no host names to replace" % os.path.basename(path))
+    if header_passes_api_key(text):
+        print("%s: BLOCKED header argv contains --api-key (remove the key from the header first)"
+              % os.path.basename(path), file=sys.stderr)
+        print("not added: %s" % path, file=sys.stderr)
+        return None, 1
+    if has_stored_reasoning(text) and not args.allow_reasoning:
+        print("%s: BLOCKED state contains stored reasoning (pass --allow-reasoning to add anyway)"
+              % os.path.basename(path), file=sys.stderr)
+        print("not added: %s" % path, file=sys.stderr)
+        return None, 1
+    bad = blocked_hits(text)
+    if bad:
+        for name, v, n in bad:
+            print("%s: BLOCKED %s %r x%d" % (os.path.basename(path), name, v, n), file=sys.stderr)
+        print("not added: %s" % path, file=sys.stderr)
+        return None, 1
+    dest = os.path.join(args.refs_dir, os.path.basename(path))
+    if not args.dry_run and os.path.exists(dest) and not args.force:
+        print("%s already exists (use --force to overwrite)" % dest, file=sys.stderr)
+        return None, 1
+    return (dest, text, path), 0
+
+
+def plan_rebuilds(args, plans):
+    """([(fixture, sidecar)], reference paths, exit code or None): which sidecars to rebuild, one per fixture the
+    added runs were made on (their header says), unless --fixture names it. A sample is never graded against, so
+    its checks are not rebuilt. The exit code is set when the add is blocked."""
+    if args.sample:
+        return [], None, None
+    fixtures, problem = fixtures_of_runs(plans, args.fixture)
+    if problem:
+        print("BLOCKED %s" % problem, file=sys.stderr)
+        print("not added: %s" % " ".join(args.states), file=sys.stderr)
+        return None, None, 1
+    if len(fixtures) > 1 and args.checks:
+        print("BLOCKED --checks names one sidecar, but the added runs are on %d fixtures "
+              "(%s): rebuild them one fixture at a time, or pass --checks with --fixture"
+              % (len(fixtures), ", ".join(replay.fixture_stem(f) for f in fixtures)), file=sys.stderr)
+        print("not added: %s" % " ".join(args.states), file=sys.stderr)
+        return None, None, 1
+    rebuilds = [(fixture, args.checks or replay.checks_path(fixture)) for fixture in fixtures]
+
+    # A fixture's sidecar is rebuilt from at least two reference runs of its own (tools/build_checks.py); asked
+    # here, before anything is written, because adding the first reference run of a new fixture is the ordinary
+    # case: refusing after the copy leaves the run in fixtures/refs/ with its source never symlinked, and the
+    # next try answers "already exists".
+    ref_paths = ref_paths_after(args.refs_dir, [dest for dest, _, _ in plans])
+    try:
+        known = known_refs(ref_paths, plans)
+    except ValueError as e:  # a reference run already in the folder cannot be read
+        print("BLOCKED %s" % e, file=sys.stderr)
+        print("not added: %s" % " ".join(args.states), file=sys.stderr)
+        return None, None, 2
+    for fixture in fixtures:
+        shortfall = build_checks.refs_of_fixture(fixture, known)[1]
+        if shortfall:
+            print("BLOCKED %s" % shortfall, file=sys.stderr)
             print("not added: %s" % " ".join(args.states), file=sys.stderr)
-            return 1
-        if len(fixtures) > 1 and args.checks:
-            print("BLOCKED --checks names one sidecar, but the added runs are on %d fixtures "
-                  "(%s): rebuild them one fixture at a time, or pass --checks with --fixture"
-                  % (len(fixtures), ", ".join(replay.fixture_stem(f) for f in fixtures)), file=sys.stderr)
-            print("not added: %s" % " ".join(args.states), file=sys.stderr)
-            return 1
-        for fixture in fixtures:
-            rebuilds.append((fixture, args.checks or replay.checks_path(fixture)))
+            return None, None, 2
+    return rebuilds, ref_paths, None
 
-        # A fixture's sidecar is rebuilt from at least two reference runs of its own (tools/build_checks.py); asked
-        # here, before anything is written, because adding the first reference run of a new fixture is the ordinary
-        # case: refusing after the copy leaves the run in fixtures/refs/ with its source never symlinked, and the
-        # next try answers "already exists".
-        ref_paths = ref_paths_after(args.refs_dir, [dest for dest, _, _ in plans])
-        try:
-            known = known_refs(ref_paths, plans)
-        except ValueError as e:  # a reference run already in the folder cannot be read
-            print("BLOCKED %s" % e, file=sys.stderr)
-            print("not added: %s" % " ".join(args.states), file=sys.stderr)
-            return 2
-        for fixture in fixtures:
-            shortfall = build_checks.refs_of_fixture(fixture, known)[1]
-            if shortfall:
-                print("BLOCKED %s" % shortfall, file=sys.stderr)
-                print("not added: %s" % " ".join(args.states), file=sys.stderr)
-                return 2
 
+def write_plans(args, plans, aliases):
+    """Copy the scrubbed runs into the target directory and save the host alias table."""
     os.makedirs(args.refs_dir, exist_ok=True)
     for dest, text, _ in plans:
         with open(dest, "w", encoding="utf-8") as f:
@@ -362,6 +372,10 @@ def main(argv=None):
         print("added %s%s" % (dest, " (note: %s)" % note if note else ""))
     if aliases is not None:
         save_aliases(args.hosts, aliases)
+
+
+def rebuild_checks(rebuilds, ref_paths):
+    """Rebuild the sidecars; the exit code of the rebuilds."""
     rc = 0
     for fixture, checks_path in rebuilds:
         before = accepted_of(checks_path)
@@ -370,6 +384,25 @@ def main(argv=None):
         changed = sum(1 for k in set(before) | set(after) if before.get(k) != after.get(k))
         print("%d accepted entries changed (of %d)%s"
               % (changed, len(after), " for %s" % checks_path if len(rebuilds) > 1 else ""))
+    return rc
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    aliases = load_aliases(args.hosts)
+    plans = []
+    for path in args.states:
+        plan, rc = plan_run(args, path, aliases)
+        if plan is None:
+            return rc
+        plans.append(plan)
+    if args.dry_run:
+        return 0
+    rebuilds, ref_paths, rc = plan_rebuilds(args, plans)
+    if rc is not None:
+        return rc
+    write_plans(args, plans, aliases)
+    rc = rebuild_checks(rebuilds, ref_paths)
     if rc == 0:
         for dest, _, src in plans:
             kept = link_source(os.path.abspath(src), dest, args.states_dir)

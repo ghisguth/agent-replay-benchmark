@@ -432,16 +432,8 @@ _LEADERBOARD_INCOMPATIBLE = (
 )
 
 
-def _main(argv=None):
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    auth.set_api_key(args.api_key)
-    resume = None
-    if args.resume:
-        args, resume = apply_resume(parser, args, argv)
-    report.set_nerd_font(True if args.icons else (False if args.no_nerd_font else None))
-    report.set_all_anomalies(args.all_anomalies)  # _main runs many times in one process (the tests): never inherit
-
+def _check_leaderboard_flags(parser, args):
+    """The usage errors of the flags that only apply with --leaderboard or --by-band."""
     if args.leaderboard is None:
         for attr, flag in (("sort", "--sort"), ("latest", "--latest"), ("common", "--common"),
                            ("by_band", "--by-band")):
@@ -449,55 +441,60 @@ def _main(argv=None):
                 parser.error("%s needs --leaderboard" % flag)
     if args.metric is not None and not args.by_band:
         parser.error("--metric needs --by-band")
-    if args.leaderboard is not None:
-        if args.report_format in report.CHAT_FORMATS:
-            parser.error("--leaderboard is not supported with --report-format %s (use tui, markdown or json)"
-                         % args.report_format)
-        bad = [flag for attr, flag in _LEADERBOARD_INCOMPATIBLE if getattr(args, attr)]
-        if args.max_context is not UNSET:
-            bad.append("--max-context")
-        if bad:
-            parser.error("--leaderboard cannot be combined with %s" % ", ".join(bad))
-        if args.match and not args.reference:
-            parser.error("--match needs --reference")
-        metric = args.metric or "decode"
-        if metric in leaderboard.REF_BAND_METRICS and not args.reference:
-            parser.error("--metric %s needs --reference" % metric)
-        state.set_explicit_fixture(None)
-        if args.fixture:
-            given = replay_cases.resolve_fixture_arg(args.fixture)
-            if not os.path.isfile(given):
-                raise UserError("fixture file not found: %s" % given)
-            state.set_explicit_fixture(given, checked=False)
-        ref_path = resolve_state(args.reference, states_dir=STATES_DIR) if args.reference else None
-        report.configure(args.report_format)
-        leaderboard.run_leaderboard(
-            args.leaderboard,
-            sort_key=args.sort or "quality",
-            latest=args.latest,
-            common=args.common,
-            reference_path=ref_path,
-            match=args.match or "step",
-            by_band=args.by_band,
-            metric=metric,
-            mdcat=not args.no_mdcat,
-            states_dir=STATES_DIR,
-        )
-        return
 
-    # --list-fixtures: what is there to replay, offline, before anything is resolved or contacted.
-    if args.list_fixtures:
-        state.set_explicit_fixture(None)
-        print("fixtures: %s" % paths.tilde(paths.FIXTURES_DIR))
-        print(replay_cases.fixtures_table() or "no fixtures to show (see docs/capture-traces.md to build one)")
-        return
 
-    # Validate incompatible flag combos
+def _run_leaderboard(parser, args):
+    """--leaderboard: rank saved runs, offline."""
+    if args.report_format in report.CHAT_FORMATS:
+        parser.error("--leaderboard is not supported with --report-format %s (use tui, markdown or json)"
+                     % args.report_format)
+    bad = [flag for attr, flag in _LEADERBOARD_INCOMPATIBLE if getattr(args, attr)]
+    if args.max_context is not UNSET:
+        bad.append("--max-context")
+    if bad:
+        parser.error("--leaderboard cannot be combined with %s" % ", ".join(bad))
+    if args.match and not args.reference:
+        parser.error("--match needs --reference")
+    metric = args.metric or "decode"
+    if metric in leaderboard.REF_BAND_METRICS and not args.reference:
+        parser.error("--metric %s needs --reference" % metric)
+    state.set_explicit_fixture(None)
+    if args.fixture:
+        given = replay_cases.resolve_fixture_arg(args.fixture)
+        if not os.path.isfile(given):
+            raise UserError("fixture file not found: %s" % given)
+        state.set_explicit_fixture(given, checked=False)
+    ref_path = resolve_state(args.reference, states_dir=STATES_DIR) if args.reference else None
+    report.configure(args.report_format)
+    leaderboard.run_leaderboard(
+        args.leaderboard,
+        sort_key=args.sort or "quality",
+        latest=args.latest,
+        common=args.common,
+        reference_path=ref_path,
+        match=args.match or "step",
+        by_band=args.by_band,
+        metric=metric,
+        mdcat=not args.no_mdcat,
+        states_dir=STATES_DIR,
+    )
+
+
+def _list_fixtures():
+    """--list-fixtures: what is there to replay, offline, before anything is resolved or contacted."""
+    state.set_explicit_fixture(None)
+    print("fixtures: %s" % paths.tilde(paths.FIXTURES_DIR))
+    print(replay_cases.fixtures_table() or "no fixtures to show (see docs/capture-traces.md to build one)")
+
+
+def _resolve_state_flags(parser, args):
+    """Validate incompatible flag combos and resolve the state names --state, --compare-state, --reference."""
     if args.compare_state and args.report_format in report.CHAT_FORMATS:
         parser.error("--compare-state is not supported with --report-format %s (use tui, markdown or json)"
                      % args.report_format)
     if args.load_state and len(args.load_state) > 1:
-        parser.error("--state takes one file (it shows one saved run); to compare two runs use --state A --compare-state B")
+        parser.error("--state takes one file (it shows one saved run); "
+                     "to compare two runs use --state A --compare-state B")
     state.set_explicit_fixture(None)  # _main runs many times in one process (the tests): never inherit a fixture
     if args.load_state:
         if (args.preset is not None or args.turns is not None
@@ -522,6 +519,9 @@ def _main(argv=None):
     if args.repeat and args.dry_run:
         parser.error("--repeat cannot be combined with --dry-run")
 
+
+def _gate_rules(parser, args):
+    """The --gate rules, checked against the other flags."""
     gate_rules = []
     for group in args.gate or []:
         gate_rules += group
@@ -533,7 +533,11 @@ def _main(argv=None):
         if rule.significant and not (rule.relative and rule.metric in gate.GATE_RELATIVE_METRICS):
             parser.error("gate rule %r: `!` is only allowed on a relative rule "
                          "(wall, ttft_p50, decode_tps, prefill_tps)" % rule.text)
+    return gate_rules
 
+
+def _resolve_suite(parser, args):
+    """(preset, suite_key, suite) of the run, with the selection options validated and stored on args."""
     # No suite, preset or fixture: the default preset (the smoke suite for --test, --state, --list, which need no replay).
     preset, suite_key, max_context, no_subagents, turns = resolve_selection(
         args, default=not (args.load_state or args.list))
@@ -563,10 +567,13 @@ def _main(argv=None):
     if args.depth_warm and suite_key != "depth" and not args.test:
         parser.error("--depth-warm only applies to the depth suite (--suite depth, or --preset depth)")
     args.max_context, args.no_subagents, args.turns = max_context, no_subagents, turns
+    return preset, suite_key, suite
 
-    # --fixture names the fixture to replay, by name or by path, and the one saved runs are looked up on: a state
-    # records the fixture it ran on by name and sha256 only, so --compare-state and --reference files made on it are
-    # found through here as well.
+
+def _set_fixture(args):
+    """--fixture names the fixture to replay, by name or by path, and the one saved runs are looked up on: a state
+    records the fixture it ran on by name and sha256 only, so --compare-state and --reference files made on it are
+    found through here as well."""
     if args.fixture:
         given = replay_cases.resolve_fixture_arg(args.fixture)
         if args.load_state and not os.path.isfile(given):
@@ -574,18 +581,67 @@ def _main(argv=None):
         args.fixture = given
         state.set_explicit_fixture(given, checked=bool(args.load_state))  # with --state, its sha256 must be the run's
 
-    replay = None
-    fixture_path = None
-    if suite:
-        fixture_path = args.fixture or replay_cases.default_fixture(suite)
-        replay = {"fixture": fixture_path,
-                  "max_context": args.max_context, "no_subagents": args.no_subagents,
-                  "turns": args.turns, "own_compaction": args.own_compaction}
-        if args.dry_run:
-            report.configure(args.report_format)
-            if preset:
-                print(preset_line(preset, fixture_path), file=sys.stderr)
-            sys.exit(dry_run(replay, suite, mdcat=not args.no_mdcat))
+
+def _replay_request(args, suite, preset):
+    """(replay, fixture_path) of a replay suite ((None, None) for the others); --dry-run prints the plan and exits."""
+    if not suite:
+        return None, None
+    fixture_path = args.fixture or replay_cases.default_fixture(suite)
+    replay = {"fixture": fixture_path,
+              "max_context": args.max_context, "no_subagents": args.no_subagents,
+              "turns": args.turns, "own_compaction": args.own_compaction}
+    if args.dry_run:
+        report.configure(args.report_format)
+        if preset:
+            print(preset_line(preset, fixture_path), file=sys.stderr)
+        sys.exit(dry_run(replay, suite, mdcat=not args.no_mdcat))
+    return replay, fixture_path
+
+
+def _list_models(args, endpoints):
+    """--list: probe the servers and print their models; exits 1 when nothing matched."""
+    print(f"states: {paths.tilde(STATES_DIR)}")
+    targets = discover_and_report(endpoints, args.model, spinner=ProgressAnimation(), first_model=args.first_model)
+    if not targets:
+        print(f"{Clr.BYEL}No reachable models matched the current selection.{Clr.RST}")
+        sys.exit(1)
+    describe_targets(targets)
+    sys.exit(0)
+
+
+def _temperature(args, replay):
+    """The temperature to send: none with --no-temperature or on a replay unless given, else 0."""
+    if args.no_temperature:
+        return None
+    if args.temperature is not None:
+        return args.temperature
+    return None if replay else 0.0
+
+
+def _main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    auth.set_api_key(args.api_key)
+    resume = None
+    if args.resume:
+        args, resume = apply_resume(parser, args, argv)
+    report.set_nerd_font(True if args.icons else (False if args.no_nerd_font else None))
+    report.set_all_anomalies(args.all_anomalies)  # _main runs many times in one process (the tests): never inherit
+
+    _check_leaderboard_flags(parser, args)
+    if args.leaderboard is not None:
+        _run_leaderboard(parser, args)
+        return
+
+    if args.list_fixtures:
+        _list_fixtures()
+        return
+
+    _resolve_state_flags(parser, args)
+    gate_rules = _gate_rules(parser, args)
+    preset, suite_key, suite = _resolve_suite(parser, args)
+    _set_fixture(args)
+    replay, fixture_path = _replay_request(args, suite, preset)
     if preset and not args.load_state and not args.list:
         print(preset_line(preset, fixture_path), file=sys.stderr)
 
@@ -598,22 +654,11 @@ def _main(argv=None):
 
     report.configure(args.report_format)
     if args.list:
-        print(f"states: {paths.tilde(STATES_DIR)}")
-        targets = discover_and_report(endpoints, args.model, spinner=ProgressAnimation(), first_model=args.first_model)
-        if not targets:
-            print(f"{Clr.BYEL}No reachable models matched the current selection.{Clr.RST}")
-            sys.exit(1)
-        describe_targets(targets)
-        sys.exit(0)
+        _list_models(args, endpoints)
 
     # smoke is the default suite; sanity is the other one without a replay
     mode = suite or suite_key
-    if args.no_temperature:
-        temperature = None
-    elif args.temperature is not None:
-        temperature = args.temperature
-    else:
-        temperature = None if replay else 0.0
+    temperature = _temperature(args, replay)
     # The depth suite measures cold prefill, and its number is time to first token: a thinking phase would sit in
     # front of it and measure the wrong thing, so enable_thinking is sent false unless --thinking on asks for it.
     # The value chosen here is what the header's `request` records, as for the other request options. The answer is

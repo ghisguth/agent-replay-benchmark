@@ -268,7 +268,7 @@ def load_fixture(path):
     return fixture
 
 
-def recorded_prompt_tokens(entry):
+def recorded_prompt_tokens(entry):  # arb-allow: dup-func recorded count first, the other takes the live count first
     """The original (pre-redaction) prompt token count when the fixture has it, else the re-counted one."""
     v = entry.get("recorded_prompt_tokens")
     return v if v is not None else entry.get("prompt_tokens", 0)

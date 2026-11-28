@@ -288,8 +288,7 @@ def resolve_selection(ns, default=True):
     the explicit options. A UserError when an explicit option differs from what the preset sets. No suite, preset
     or fixture and no --test: the default preset, or the coding suite when selection options are given."""
     suite, preset = ns.suite, ns.preset
-    # A hand-built namespace (a test, a caller of a small part of the CLI) need not carry every selection option.
-    fixture = getattr(ns, "fixture", None)
+    fixture = ns.fixture
     mc_given = ns.max_context is not UNSET
     mc = None if ns.max_context is UNSET else ns.max_context
     sel_given = mc_given or ns.no_subagents or ns.turns is not None or fixture is not None

@@ -83,7 +83,7 @@ from redaction import (  # noqa: E402 sys.path is set above
 from bench import report, state  # noqa: E402 sys.path is set above
 from bench.cases import replay, vocabulary  # noqa: E402 sys.path is set above
 from bench.transport import assemble_stream  # noqa: E402 sys.path is set above
-from bench.utils import CHARS_PER_TOKEN, UserError  # noqa: E402 sys.path is set above
+from bench.utils import CHARS_PER_TOKEN, UserError, content_text  # noqa: E402 sys.path is set above
 
 # A chat request with no tools and a prompt smaller than this, under a system prompt no tool-carrying request
 # uses, is treated as a title-generation or other side call.
@@ -92,15 +92,6 @@ TINY_PROMPT_CHARS = 2000
 COMPACT_MIN_CHARS = 32
 
 _PAIR = re.compile(r"^(\d+)_(req|resp)\.json$")
-
-
-def _content_text(content: Any) -> str:
-    """The text of a message `content` field: a string as-is, a list of blocks joined by their text parts."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
-    return ""
 
 
 def _first_line(text: str) -> str:
@@ -113,9 +104,9 @@ def sys_prompt_line(req: dict) -> str:
     msgs = req.get("messages") or []
     for m in msgs:
         if isinstance(m, dict) and m.get("role") == "system":
-            return _first_line(_content_text(m.get("content")))
+            return _first_line(content_text(m.get("content"), ""))
     if msgs and isinstance(msgs[0], dict):
-        return _first_line(_content_text(msgs[0].get("content")))
+        return _first_line(content_text(msgs[0].get("content"), ""))
     return ""
 
 
@@ -146,7 +137,7 @@ def messages_text(msgs: list[dict]) -> str:
     for m in msgs:
         if not isinstance(m, dict):
             continue
-        out.append(_content_text(m.get("content")))
+        out.append(content_text(m.get("content"), ""))
         for tc in m.get("tool_calls") or []:
             out.append(json.dumps(tc.get("function") or {}, sort_keys=True))
     return "\n".join(out)
@@ -240,7 +231,7 @@ def answer_from_body(body: Any) -> tuple[dict, Optional[str]]:
             return answer, None
         choice = choices[0] if isinstance(choices[0], dict) else {}
         msg = choice.get("message") or {}
-        answer["content"] = _content_text(msg.get("content")) or None
+        answer["content"] = content_text(msg.get("content"), "") or None
         answer["tool_calls"] = msg.get("tool_calls") or None
         answer["reasoning_content"] = msg.get("reasoning_content") or msg.get("reasoning") or None
         answer["stopReason"] = choice.get("finish_reason")
@@ -256,7 +247,7 @@ def answer_from_body(body: Any) -> tuple[dict, Optional[str]]:
 def answer_has_substance(answer: dict) -> bool:
     """Whether an assembled answer is something to replay and grade against: text, a tool call or a finish reason.
     None of the three means the body was an error page, a JSON error, or empty — no turn out of it."""
-    return bool(_content_text(answer.get("content")) or answer.get("tool_calls") or answer.get("stopReason"))
+    return bool(content_text(answer.get("content"), "") or answer.get("tool_calls") or answer.get("stopReason"))
 
 
 def sse_truncated(body: Any, usage: Optional[dict]) -> bool:
@@ -432,8 +423,8 @@ def _stream_names(streams, rules) -> list[str]:
             names.append("main")
             continue
         first = st.entries[0]["_msgs"]
-        text = next((_content_text(m.get("content")) for m in first if isinstance(m, dict)
-                     and m.get("role") == "user" and _content_text(m.get("content")).strip()), "") or st.sys_line
+        text = next((content_text(m.get("content"), "") for m in first if isinstance(m, dict)
+                     and m.get("role") == "user" and content_text(m.get("content"), "").strip()), "") or st.sys_line
         name = _slug(redact_obj(text, rules))
         n, suffix = 2, ""
         while name + suffix in used:
@@ -628,7 +619,7 @@ def _restart_stream(streams: list[_Stream], keys: tuple[str, ...], sys_key: tupl
     for e in reversed(candidate.entries):
         if e["kind"] != "turn":
             continue
-        answer = _content_text(e["recorded_answer"].get("content")).strip()
+        answer = content_text(e["recorded_answer"].get("content"), "").strip()
         if len(answer) >= COMPACT_MIN_CHARS and answer in head:
             marker = e
             break

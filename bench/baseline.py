@@ -30,7 +30,7 @@ class BaselineRun:
 
     def __init__(self, results, header, path, label):
         self.results, self.header, self.path, self.label = results, header or {}, path, label
-        self.interrupted = bool(getattr(results, "interrupted", False))
+        self.interrupted = bool(results.interrupted)
 
     def get(self, case_id):
         return self.results.get(case_id)

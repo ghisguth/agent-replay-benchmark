@@ -152,14 +152,26 @@ def version_string():
     return "%s (%s)" % (info["version"], info["git_commit"]) if info["git_commit"] else info["version"]
 
 
+def content_text(content, sep="\n"):
+    """The text of a message `content` field: a string as-is, a list of parts as their text parts joined by `sep`."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return sep.join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+    return ""
+
+
 def message_text(msg):
     """The text of a chat message whose content is a string or a list of parts."""
-    c = (msg or {}).get("content")
-    if isinstance(c, str):
-        return c
-    if isinstance(c, list):
-        return "\n".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
-    return ""
+    return content_text((msg or {}).get("content"))
+
+
+def add_new(seen, key):
+    """Add `key` to the set `seen`; True when it was not in it yet."""
+    if key in seen:
+        return False
+    seen.add(key)
+    return True
 
 
 def normalize_path(path):
