@@ -328,7 +328,7 @@ def _validator(code, size_label, position):
     so a failure names the depth that was missed."""
     where = "nominal %s haystack, needle at %d%%" % (size_label, position)
 
-    def validate(text):
+    def validate(text, _metrics=None):
         if code in (text or ""):
             return True, "found the code (%s)" % where
         return False, "Failed: code %s not found (%s)." % (code, where)

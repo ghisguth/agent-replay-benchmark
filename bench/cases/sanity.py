@@ -30,7 +30,7 @@ def tool_calls_in(text):
     return found
 
 
-def validate_count_stop(text):
+def validate_count_stop(text, _metrics=None):
     """Exactly '1, 2, 3, 4, 5' (a trailing full stop or newline is fine, nothing else, no counting past 5)."""
     t = text.strip().rstrip(".")
     if t == "1, 2, 3, 4, 5":
@@ -41,7 +41,7 @@ def validate_count_stop(text):
     return False, "Failed: expected '1, 2, 3, 4, 5', got '%s'." % text.strip()[:60]
 
 
-def validate_two_calls(text):
+def validate_two_calls(text, _metrics=None):
     calls = tool_calls_in(text)
     cities = sorted(str(a.get("location", "")).split(",")[0].strip().lower() for n, a in calls if n == "get_weather")
     if len(calls) != 2:
@@ -51,7 +51,7 @@ def validate_two_calls(text):
     return True, ""
 
 
-def validate_tool_choice(text):
+def validate_tool_choice(text, _metrics=None):
     calls = tool_calls_in(text)
     if len(calls) != 1:
         return False, "Failed: expected exactly 1 tool call, got %d." % len(calls)
@@ -66,7 +66,7 @@ def validate_tool_choice(text):
     return (True, "") if ok else (False, "Failed: wrong arguments %s." % json.dumps(args)[:80])
 
 
-def validate_arithmetic(text):
+def validate_arithmetic(text, _metrics=None):
     # 3 crates of 24 apples = 72, 18 rotten -> 54, packed in bags of 6 -> 9 bags, at 4 each = 36
     nums = re.findall(r"-?\d[\d,]*\.?\d*", text.replace("$", " "))
     if not nums:
@@ -95,7 +95,7 @@ def _haystack(paragraphs=150):
     return "\n".join(out)
 
 
-def validate_needle(text):
+def validate_needle(text, _metrics=None):
     if NEEDLE_CODE in text:
         return True, ""
     return False, "Failed: the hidden code was not found in the answer."
@@ -104,7 +104,7 @@ def validate_needle(text):
 UNICODE_TEXT = "naïve café — Zürich → 東京 ✓ 🙂 ñ"
 
 
-def validate_unicode(text):
+def validate_unicode(text, _metrics=None):
     t = text.strip().strip('"')
     if t == UNICODE_TEXT:
         return True, ""

@@ -2,7 +2,6 @@
 the one grading routine (evaluate_response) that live runs and saved states both use."""
 
 import copy
-import inspect
 import json
 import re
 
@@ -10,7 +9,7 @@ from ..utils import safe_json, strip_code_fence, verdict
 from . import grading
 
 
-def validate_tc01_git_commit(text):
+def validate_tc01_git_commit(text, _metrics=None):
     """Validates TC01 text summarization against Conventional Commits spec."""
     t = text.strip()
 
@@ -49,7 +48,7 @@ SMOKE_CASES = [
         "system": "You are a routing agent. Respond ONLY with a valid JSON object matching this schema: {\"route\": \"string\", \"confidence\": float, \"args\": {}}. No markdown wrapping.",
         "prompt": "Route this user command: 'Drop the local postgres container, rebuild the docker image from scratch, and spin up the cluster on port 5432.'",
         "is_json": True,
-        "validator": lambda t: safe_json(t) is not None and "route" in safe_json(t),
+        "validator": lambda t, _m=None: safe_json(t) is not None and "route" in safe_json(t),
     },
     {
         "id": "TT01_WEATHER_TOOL",
@@ -73,7 +72,7 @@ SMOKE_CASES = [
             }
         ],
         "is_json": False,
-        "validator": lambda t: "get_weather" in t and "Seattle" in t,
+        "validator": lambda t, _m=None: "get_weather" in t and "Seattle" in t,
     },
     {
         "id": "TT02_TOOL_CONV_BASIC",
@@ -86,7 +85,9 @@ SMOKE_CASES = [
             {"role": "user", "content": "Return the capital as a JSON object, schema: {\"capital\": string}."},
         ],
         "is_json": True,
-        "validator": lambda t: safe_json(t) is not None and isinstance(safe_json(t), dict) and safe_json(t).get("capital") == "Paris",
+        "validator": lambda t, _m=None: (
+            safe_json(t) is not None and isinstance(safe_json(t), dict) and safe_json(t).get("capital") == "Paris"
+        ),
     },
 ]
 
@@ -98,35 +99,14 @@ def build_messages(tc):
     return copy.deepcopy(tc["messages"])
 
 
-# validator -> whether it takes the metrics dict as a second argument; cached, so the signature is read once per
-# validator and not once per request.
-_METRICS_ARITY = {}
-
-
-def _takes_metrics(validator):
-    """Whether `validator` accepts a second argument for the metrics (the assembled tool_calls, the pure content). One
-    argument means text only, as every validator of smoke and sanity does."""
-    try:
-        return _METRICS_ARITY[validator]
-    except KeyError:
-        pass
-    try:
-        arity = len(inspect.signature(validator).parameters)
-    except (TypeError, ValueError):
-        arity = 1  # a callable with no readable signature gets the text only, as before
-    _METRICS_ARITY[validator] = arity >= 2
-    return _METRICS_ARITY[validator]
-
-
 def evaluate_response(tc, text, metrics=None):
     """Grade an answer to a smoke case: (PASS | WARN | FAIL, reason). JSON cases recover a markdown-fenced answer
-    as WARN. `metrics` is the request's metrics dict; a validator that takes a second argument gets it, for the
-    assembled tool calls and the content without them."""
+    as WARN. Every validator takes `(text, metrics)`, where `metrics` is the request's metrics dict (carrying the
+    assembled tool calls and the content without them)."""
 
     def run_val(t):
-        val = tc["validator"]
         try:
-            return verdict(val(t, metrics) if _takes_metrics(val) else val(t))
+            return verdict(tc["validator"](t, metrics))
         except Exception as e:
             return "FAIL", f"Validator crash: {str(e)}"
 

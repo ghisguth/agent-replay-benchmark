@@ -459,24 +459,37 @@ class BehaviourCases(unittest.TestCase):
 
 
 class GradingPath(unittest.TestCase):
-    def test_a_one_argument_validator_still_gets_the_text_only(self):
+    def test_every_case_validator_takes_text_and_metrics(self):
+        import inspect
+
+        from bench.cases import depth, sanity, smoke
+        self.assertFalse(hasattr(smoke, "_takes_metrics"))
+        self.assertFalse(hasattr(smoke, "_METRICS_ARITY"))
+        all_cases = list(smoke.SMOKE_CASES) + list(sanity.SANITY_CASES) + list(TOOLCALL_CASES) + [
+            depth.build_case("DP_008K_P50"),
+        ]
+        for tc in all_cases:
+            val = tc["validator"]
+            with self.subTest(case=tc["id"]):
+                self.assertEqual(len(inspect.signature(val).parameters), 2)
+                val("", {})
+
+    def test_evaluate_response_passes_text_and_metrics_directly(self):
         seen = []
 
-        def one_arg(text):
-            seen.append(text)
+        def two_arg(text, metrics):
+            seen.append((text, metrics))
             return "ok" in text
 
-        tc = {"id": "T_ONE_ARG", "is_json": False, "validator": one_arg}
-        self.assertEqual(evaluate_response(tc, "ok", {"tool_calls": [], "content": "ok"}), ("PASS", ""))
-        self.assertEqual(seen, ["ok"])
+        tc = {"id": "T_TWO_ARG", "is_json": False, "validator": two_arg}
+        metrics = {"tool_calls": [], "content": "ok"}
+        self.assertEqual(evaluate_response(tc, "ok", metrics), ("PASS", ""))
+        self.assertEqual(seen, [("ok", metrics)])
         self.assertEqual(evaluate_response(tc, "no", {})[0], "FAIL")
-
-    def test_metrics_reach_the_two_argument_validators(self):
-        from bench.cases import smoke
-        from bench.cases.toolcall import validate_no_markup_leak, validate_write_exact
-        self.assertTrue(smoke._takes_metrics(validate_write_exact))
-        self.assertTrue(smoke._takes_metrics(validate_no_markup_leak))
-        self.assertFalse(smoke._takes_metrics(lambda t: True))
+        bad_tc = {"id": "T_ONE_ARG", "is_json": False, "validator": lambda t: True}
+        status, reason = evaluate_response(bad_tc, "ok", metrics)
+        self.assertEqual(status, "FAIL")
+        self.assertIn("Validator crash:", reason)
 
     def test_grade_into_sets_the_note(self):
         tc = case("TL07_INTEGER_FIELD")
