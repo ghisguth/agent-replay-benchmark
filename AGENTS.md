@@ -112,6 +112,9 @@ Detail and reasons for each are in `docs/design.md`.
   the block does not name returns its own name (never `unknown_tool`); `Vocabulary.canonical_name` resolves
   `aliases`; `claude-code` and `codex` tables are read off documentation and **UNVERIFIED** until a real recording
   exists. A malformed block warns once and keeps the default.
+- **Bash corpus.** `tests/data/bash_corpus.jsonl.gz` and `tests/data/conv3_tool_categories.json` pin bash parsing and
+  conv-3 categories; regenerate with `.venv/bin/python tools/bash_corpus.py --update` and explain each diff class in
+  the commit.
 - **Redaction.** Every string passes through rules kept outside git (`sources/redact.json`) via `tools/redaction.py`,
   the one implementation shared by `tools/omp_fixture.py`, `tools/judge_fixture.py` and `tools/capture_fixture.py`:
   home paths to `/Users/standard.analyst`, e-mail addresses to `dev@example.com`, machine and provider names to
