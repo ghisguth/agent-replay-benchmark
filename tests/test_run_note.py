@@ -21,8 +21,9 @@ import add_ref  # noqa: E402
 import isolation  # noqa: E402,F401
 import test_resume  # noqa: E402
 import triage_states  # noqa: E402
+from helpers import run_code  # noqa: E402 sys.path is set up above
 from test_report import write_state  # noqa: E402
-from test_resume import N_CASES, run_code  # noqa: E402
+from test_resume import N_CASES  # noqa: E402 sys.path is set up above
 from test_state import SplashLike, behaviour  # noqa: E402
 
 import replay_bench  # noqa: E402
