@@ -363,12 +363,17 @@ class BandTests(unittest.TestCase):
 
     def test_boundaries_use_1024(self):
         r = lambda n: rich("T", "PASS", n)
-        got = {lb: len(p) for lb, p in compare.band_groups(
+        got = {lb: len(p) for lb, p in R.band_groups(
             [r(65535), r(65536), r(131071), r(131072), r(196607), r(196608)])}
         self.assertEqual(got, {"32-64k": 1, "64-96k": 1, "96-128k": 1, "128-160k": 1, "160-192k": 1, "192-224k": 1})
 
     def test_empty_bands_skipped_and_single_band_hidden(self):
-        self.assertEqual([lb for lb, _ in compare.band_groups(self.rs()[:2])], ["0-32k", "64-96k"])
+        self.assertEqual([lb for lb, _ in R.band_groups(self.rs()[:2])], ["0-32k", "64-96k"])
+        skip_only = [{"id": "s", "eval_result": "SKIP", "recorded_prompt_tokens": 40000}]
+        self.assertEqual(R.band_groups(skip_only), [])
+        self.assertEqual([lb for lb, _ in R.band_groups(skip_only, include_skip=True)], ["32-64k"])
+        self.assertEqual([(sg, lb) for sg, lb, _ in R.band_groups(skip_only, by_stream=True, include_skip=True)],
+                         [("main", "32-64k")])
         self.assertIsNone(R.breakdown_table([rich("T", "PASS", 10), rich("U", "PASS", 20)]))
         self.assertNotIn("By context", run_markdown(rent("m", [rich("T", "PASS", 10)])))
 

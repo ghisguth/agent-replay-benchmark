@@ -245,23 +245,6 @@ def labels(entries):
     return [with_note(n, e.get("note")) for n, e in zip(F.short_names(names), entries)]
 
 
-# Context bands by prompt tokens (k = 1024, as in --max-context): (label, lower bound inclusive, upper exclusive).
-BANDS = R.BANDS
-
-
-def band_groups(results):
-    """[(label, [results])] for the bands that have requests (SKIP left out), by each request's prompt_tokens."""
-    ran = [r for r in results if r.get("eval_result") != "SKIP"]
-    band_indices = sorted({((r.get("prompt_tokens") or 0) // R.BAND_STEP) for r in ran})
-    out = []
-    for b in band_indices:
-        label = R.band_label(b * R.BAND_STEP)
-        part = [r for r in ran if ((r.get("prompt_tokens") or 0) // R.BAND_STEP) == b]
-        if part:
-            out.append((label, part))
-    return out
-
-
 def _pwf(s):
     """PASS/WARN/FAIL counts of one group in a cell: 1/5/0."""
     return "%d/%d/%d" % (s["pass"], s["warn"], s["fail"])
@@ -1191,7 +1174,7 @@ def client_perf(entries, bi):
 def bands_summary(entries, bi):
     """Per-band comparison across models (rows: band x model), deltas vs the baseline's same band; None when
     fewer than two bands have requests anywhere."""
-    per = [dict(band_groups(list(e["results"].values()))) for e in entries]
+    per = [dict(R.band_groups(list(e["results"].values()))) for e in entries]
     names = labels(entries)
     all_bands = {}
     for p in per:

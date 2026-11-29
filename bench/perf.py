@@ -124,16 +124,12 @@ def context_stats(results):
 
 def context_rows(runs):
     """[{bucket, run, index, **context_stats}] for runs = [(name, results list)], bucket-major, runs in order."""
-    band_indices = sorted({
-        ((r.get("prompt_tokens") or 0) // R.BAND_STEP)
-        for _, results in runs
-        for r in completed(results)
-    })
+    per_run = [dict(R.band_groups(completed(results))) for _, results in runs]
+    all_labels = sorted({lb for d in per_run for lb in d}, key=lambda lb: int(lb.split("-", 1)[0]))
     rows = []
-    for b in band_indices:
-        label = R.band_label(b * R.BAND_STEP)
-        for i, (name, results) in enumerate(runs):
-            part = [r for r in completed(results) if R.band_label(r.get("prompt_tokens") or 0) == label]
+    for label in all_labels:
+        for i, (name, _) in enumerate(runs):
+            part = per_run[i].get(label)
             if part:
                 rows.append(dict(context_stats(part), bucket=label, run=name, index=i))
     return rows

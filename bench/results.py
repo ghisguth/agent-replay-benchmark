@@ -688,7 +688,6 @@ def band_label(prompt_tokens):
     return "%d-%dk" % (b * 32, (b + 1) * 32)
 
 
-BANDS = [("%d-%dk" % (i * 32, (i + 1) * 32), i * BAND_STEP, (i + 1) * BAND_STEP) for i in range(8)]
 STREAM_GROUPS = ("main", "compaction", "subagent")
 BREAKDOWN_SHRINK = (("Stream", 8),)
 
@@ -729,22 +728,36 @@ def prompt_tokens(r):
     return r.get("recorded_prompt_tokens") or 0
 
 
-def breakdown_groups(results):
-    """[(stream_group, band_label, [subset_results])] for combinations that have cases."""
-    if isinstance(results, dict):
-        results = list(results.values())
+def _group_by_band(rs):
+    """[(band_label, [subset_results])] for non-empty 32k bands using `prompt_tokens(r)`."""
+    by_idx = {}
+    for r in rs:
+        by_idx.setdefault(max(0, prompt_tokens(r)) // BAND_STEP, []).append(r)
+    return [(band_label(b * BAND_STEP), by_idx[b]) for b in sorted(by_idx)]
+
+
+def band_groups(results, by_stream=False, include_skip=False):
+    """Group results into 32k prompt-token bands using `prompt_tokens(r)` (falls back to `recorded_prompt_tokens`).
+
+    Returns `[(band_label, [results])]` when `by_stream` is False, or `[(stream_group, band_label, [results])]`
+    when `by_stream` is True. Drops SKIP results unless `include_skip` is True.
+    """
+    seq = list(results.values()) if isinstance(results, dict) else list(results or ())
+    if not include_skip:
+        seq = [r for r in seq if r.get("eval_result") != "SKIP"]
+    if not by_stream:
+        return _group_by_band(seq)
     out = []
     for sg in STREAM_GROUPS:
-        sg_res = [r for r in results if stream_group(r) == sg]
-        if not sg_res:
-            continue
-        band_indices = sorted({(prompt_tokens(r) // BAND_STEP) for r in sg_res})
-        for b in band_indices:
-            label = "%d-%dk" % (b * 32, (b + 1) * 32)
-            part = [r for r in sg_res if (prompt_tokens(r) // BAND_STEP) == b]
-            if part:
-                out.append((sg, label, part))
+        sg_res = [r for r in seq if stream_group(r) == sg]
+        for label, part in _group_by_band(sg_res):
+            out.append((sg, label, part))
     return out
+
+
+def breakdown_groups(results):
+    """[(stream_group, band_label, [subset_results])] for combinations that have cases (including SKIP)."""
+    return band_groups(results, by_stream=True, include_skip=True)
 
 
 def _breakdown_spec(res_list, base_results=None):
