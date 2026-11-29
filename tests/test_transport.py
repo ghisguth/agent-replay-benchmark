@@ -10,6 +10,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -214,6 +215,54 @@ class Stub:
     def __exit__(self, *a):
         self.srv.shutdown()
         self.srv.server_close()
+
+
+class SilentAfterOneLine:
+    """Sends one SSE line, then stays silent until stopped: a server whose handler is gone."""
+
+    def __init__(self):
+        self.release = threading.Event()
+        release = self.release
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    release.wait(15)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d/v1/chat/completions" % self.srv.server_address[1]
+
+    def __enter__(self):
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *a):
+        self.release.set()
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class StallTimeout(unittest.TestCase):
+    """_set_read_timeout reaches into a private attribute chain of http.client: this fails on a Python where it no
+    longer bounds the read."""
+
+    def test_silent_server_is_a_stalled_error(self):
+        with SilentAfterOneLine() as s, mock.patch.dict(os.environ, {"REPLAY_BENCH_STALL_SECONDS": "1"}):
+            t0 = time.time()
+            r = transport._send(s.url, {"model": "m", "messages": [], "stream": True}, {}, {})
+        self.assertTrue(r["error"].startswith("stalled: no data for 1s after"), r)
+        self.assertLess(time.time() - t0, 10)
 
 
 def send(chunks):

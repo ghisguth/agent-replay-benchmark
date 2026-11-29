@@ -5,6 +5,9 @@ Layout, rules and design decisions are in [AGENTS.md](AGENTS.md); read it first.
 - Run `make test lint integration` before sending a change. All three run offline (the integration tests use
   `tools/mock_server.py` on 127.0.0.1). `make bootstrap` sets up a `.venv` with ruff.
 - Python 3.9+, standard library only, no runtime dependencies.
+- CI (`.github/workflows/ci.yml`) runs the unit and integration tests on Linux with Python 3.9 to 3.14, on macOS and
+  on Windows (3.14 on both; the Windows job is marked `continue-on-error` until its first green run), lint once, the
+  unit tests once with an ASCII console, and a wheel check (`tools/check_wheel.py`, then an install in a clean venv).
 - No raw transcripts, secrets or personal data in commits. Ask before running anything against a server someone else
   is using.
 - Bug reports: include the output of `replay-bench --discover --endpoint URL` for the server in question and a

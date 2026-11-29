@@ -1,9 +1,12 @@
 """Tests for compaction fact extraction, scoring, sidecar determinism, and reporting."""
 
 import ast
+import contextlib
 import glob
+import io
 import os
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -228,6 +231,17 @@ class SidecarAndRealFixtureTests(unittest.TestCase):
             with open(tmp_checks, "rb") as f:
                 rebuilt = f.read()
         self.assertEqual(rebuilt, committed)
+
+    def test_build_checks_report_survives_an_ascii_console(self):
+        committed_path = os.path.join(ROOT, "fixtures", "conv-3.checks.json")
+        with tempfile.TemporaryDirectory() as d:
+            tmp_checks = os.path.join(d, "conv-3.checks.json")
+            shutil.copy(committed_path, tmp_checks)
+            out = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+            err = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = build_checks.main(["--fixture", "conv-3", "--checks", tmp_checks])
+        self.assertEqual(rc, 0)
 
     def test_build_compaction_facts_in_build_checks_filters_junk_and_requires_ref_agreement_for_counts(self):
         fx = {

@@ -27,7 +27,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import ref_report  # noqa: E402 sys.path is set above
 
-from bench import report, state  # noqa: E402 sys.path is set above
+from bench import report, state, utils  # noqa: E402 sys.path is set above
 from bench.cases import compaction, grading, replay, vocabulary  # noqa: E402 sys.path is set above
 
 MIN_RUNS = 2   # distinct reference models that must have taken a step at a turn for it to be accepted there
@@ -601,6 +601,7 @@ def _every_fixture(args, refs):
 
 
 def main(argv=None):
+    utils.degrade_stdio()
     ap = _parser()
     args = ap.parse_args(argv)
     report.configure(args.format)

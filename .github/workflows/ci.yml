@@ -16,16 +16,78 @@ jobs:
         python-version: ["3.9", "3.13"]
     steps:
       - uses: actions/checkout@v4
+      # Lint once, on the newest container job: the rules do not depend on the interpreter.
       - name: Install ruff
+        if: matrix.python-version == '3.13'
         run: pip install ruff==0.17.6
       - name: Lint
+        if: matrix.python-version == '3.13'
         run: ruff check .
       - name: Unit tests
         run: python -m unittest discover -s tests
       - name: Integration tests (mock server on 127.0.0.1)
         run: python -m unittest discover -s tests/integration
+      # A console that cannot encode the box-drawing characters must get degraded output, not UnicodeEncodeError.
+      - name: Unit tests with an ASCII console
+        if: matrix.python-version == '3.13'
+        run: python -m unittest discover -s tests
+        env:
+          PYTHONIOENCODING: ascii
       - name: Install and dry run
         run: |
           pip install .
           cd /tmp
           replay-bench --dry-run --preset quickstart
+
+  # The other interpreters and operating systems, from the runner images (the containers above cover 3.9 and 3.13).
+  host:
+    name: test (${{ matrix.os }}, ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    # First iteration for Windows: nobody has run the tests there yet, so a red job must not make the run red.
+    # Remove `experimental` from that entry once the job is green.
+    continue-on-error: ${{ matrix.experimental == true }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python-version: "3.10"}
+          - {os: ubuntu-latest, python-version: "3.11"}
+          - {os: ubuntu-latest, python-version: "3.12"}
+          - {os: ubuntu-latest, python-version: "3.14"}
+          - {os: macos-latest, python-version: "3.14"}
+          - {os: windows-latest, python-version: "3.14", experimental: true}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Unit tests
+        run: python -m unittest discover -s tests
+      - name: Integration tests (mock server on 127.0.0.1)
+        run: python -m unittest discover -s tests/integration
+
+  # What is in the wheel, and that an installed copy finds its packaged fixtures and samples.
+  wheel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build
+        run: |
+          pip install build
+          python -m build --wheel --outdir dist
+      - name: Check the contents
+        run: python tools/check_wheel.py dist/*.whl
+      - name: Install in a clean venv outside the checkout and run
+        run: |
+          sample=$(python tools/check_wheel.py dist/*.whl --print-sample)
+          wheel=$(realpath dist/*.whl)
+          cd "$RUNNER_TEMP"
+          python -m venv wheel-venv
+          wheel-venv/bin/pip install "$wheel"
+          wheel-venv/bin/replay-bench --version
+          wheel-venv/bin/replay-bench --dry-run --preset quickstart
+          wheel-venv/bin/replay-bench --state "$sample" --no-mdcat

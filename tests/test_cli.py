@@ -730,3 +730,27 @@ class ShowRunOnCustomFixture(unittest.TestCase):
         code, _, err = self.show("--turns", "1-3")
         self.assertEqual(code, 2)
         self.assertIn("selection options don't apply to --state", err)
+
+
+class AsciiConsole(unittest.TestCase):
+    """A console that cannot encode the box-drawing characters degrades the output instead of raising."""
+
+    def test_dry_run_with_an_ascii_stdout(self):
+        import subprocess
+        e = dict(os.environ, PYTHONIOENCODING="ascii")
+        e.pop("PYTHONUTF8", None)
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "replay_bench.py")
+        p = subprocess.run([sys.executable, script, "--dry-run", "--preset", "quickstart"], capture_output=True,
+                           text=True, env=e)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertNotIn("UnicodeEncodeError", p.stderr)
+        self.assertIn("selection", p.stdout)
+
+    def test_degrade_stdio_sets_replace(self):
+        from bench import utils
+        out = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            utils.degrade_stdio()
+            print("─")
+        out.flush()
+        self.assertEqual(out.buffer.getvalue(), b"?\n")

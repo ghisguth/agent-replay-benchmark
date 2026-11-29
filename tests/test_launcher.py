@@ -11,7 +11,7 @@ LAUNCHER = os.path.join(ROOT, "replay-bench")
 SH = shutil.which("sh")
 
 
-@unittest.skipUnless(SH, "no sh")
+@unittest.skipUnless(os.name == "posix" and SH, "POSIX sh script; on Windows the pip entry point is used")
 class Launcher(unittest.TestCase):
     def run_sh(self, path, *args, env=None):
         return subprocess.run([SH, path, *args], capture_output=True, text=True, timeout=60, env=env)

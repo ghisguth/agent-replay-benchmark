@@ -43,7 +43,7 @@ from bench.progress import ProgressAnimation
 from bench.resume import apply_resume, resolve_state
 from bench.runner import run_benchmark
 from bench.tls import configure as configure_tls
-from bench.utils import CASE_SUITES_TEXT, UserError, version_string
+from bench.utils import CASE_SUITES_TEXT, UserError, degrade_stdio, version_string
 
 
 def parse_suite(value):
@@ -85,6 +85,7 @@ def main(argv=None):
     """Run the CLI. A UserError (a missing file, a bad option combination, no reachable server) is one line on stderr
     and exit code 2; any other unexpected exception is one line and exit code 1. REPLAY_BENCH_DEBUG=1 shows the
     traceback instead."""
+    degrade_stdio()
     try:
         _main(argv)
     except UserError as e:

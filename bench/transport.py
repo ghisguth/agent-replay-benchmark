@@ -24,15 +24,13 @@ from .utils import CHARS_PER_TOKEN, measure_repetition
 # Seconds a streaming response may send nothing, once it has sent its first line, before the
 # request counts as stalled. Splash writes an SSE keepalive every 2 s while it works (prefill
 # included), so silence means its handler is gone; a server that sends nothing until its first
-# token still gets the full 3600 s for prefill. REPLAY_BENCH_STALL_SECONDS overrides it.
+# token still gets the full 3600 s for prefill. REPLAY_BENCH_STALL_SECONDS overrides it (read per request).
 def _stall_seconds():
     v = os.environ.get("REPLAY_BENCH_STALL_SECONDS")
     if v is not None:
         return float(v)
     return 300.0
 
-
-STALL_SECONDS = _stall_seconds()
 
 # A server that goes away mid-run (idle sleep, a restart) is not a model failure: these errors of query_model are
 # retried after the server answers again. REPLAY_BENCH_SERVER_WAIT = seconds to wait for it per retry.
@@ -633,7 +631,7 @@ def _consume_stream(response, acc, state, start_time):
         state["last"] = now
         state["lines"] += 1
         if state["lines"] == 1:
-            _set_read_timeout(response, STALL_SECONDS)
+            _set_read_timeout(response, _stall_seconds())
         line_str = line.decode("utf-8").strip()
         if not line_str.startswith("data:"):
             continue
@@ -687,7 +685,7 @@ def _send(endpoint_url, payload, tc, state, headers=None, save_reasoning=False):
         return _error(f"Inference failure: {e.reason}", "unreachable")
     except (TimeoutError, socket.timeout):
         if state["lines"]:
-            return _error(f"stalled: no data for {STALL_SECONDS:.0f}s after {state['lines']} lines", "stalled")
+            return _error(f"stalled: no data for {_stall_seconds():.0f}s after {state['lines']} lines", "stalled")
         return _error("timeout", "timeout")
     except (OSError, http.client.HTTPException, ValueError) as e:  # a dropped connection, a truncated or undecodable body
         return _error(f"Exception: {e}", "exception")

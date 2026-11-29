@@ -1,11 +1,13 @@
 """Parsing and error helpers shared across the benchmark."""
 
 import collections
+import contextlib
 import hashlib
 import json
 import os
 import re
 import subprocess
+import sys
 import zlib
 from importlib import metadata
 
@@ -144,6 +146,14 @@ def tool_info():
             pass
     commit = git_commit(paths.ROOT) if checkout else None
     return {"name": "replay-bench", "version": version or "unknown", "git_commit": commit}
+
+
+def degrade_stdio():
+    """Make stdout and stderr replace what their encoding cannot represent (the box-drawing characters in a cp1252
+    or ASCII console) instead of raising UnicodeEncodeError in the middle of a report."""
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(AttributeError, ValueError):  # not a TextIOWrapper (a StringIO), or detached
+            stream.reconfigure(errors="replace")
 
 
 def version_string():

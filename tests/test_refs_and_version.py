@@ -124,6 +124,7 @@ class ResolveState(unittest.TestCase):
         self.assertIn("x-1.jsonl", str(cm.exception))
         self.assertIn("x-2.jsonl", str(cm.exception))
 
+    @unittest.skipUnless(os.name == "posix", "os.symlink needs a privilege on Windows; tools/add_ref.py links on POSIX")
     def test_symlink_and_target_count_once(self):
         r = touch(os.path.join(self.refs, "ref-a.jsonl"))
         os.symlink(os.path.relpath(r, self.states), os.path.join(self.states, "ref-a.jsonl"))
@@ -150,6 +151,7 @@ class AddRefLink(unittest.TestCase):
         self.src = touch(os.path.join(self.states, "x.jsonl"), "orig\n")
         self.dest = touch(os.path.join(self.refs, "x.jsonl"), "scrubbed\n")
 
+    @unittest.skipUnless(os.name == "posix", "os.symlink needs a privilege on Windows; tools/add_ref.py links on POSIX")
     def test_regular_file_is_replaced_by_relative_symlink(self):
         kept = add_ref.link_source(self.src, self.dest, self.states)
         self.assertEqual(kept, os.path.join(self.states, "review", "refs-originals", "x.jsonl"))
@@ -160,6 +162,7 @@ class AddRefLink(unittest.TestCase):
         with open(kept) as f:
             self.assertEqual(f.read(), "orig\n")
 
+    @unittest.skipUnless(os.name == "posix", "os.symlink needs a privilege on Windows; tools/add_ref.py links on POSIX")
     def test_skips_symlink_and_outside_states(self):
         add_ref.link_source(self.src, self.dest, self.states)
         self.assertIsNone(add_ref.link_source(self.src, self.dest, self.states))
@@ -209,6 +212,7 @@ class AddRefLink(unittest.TestCase):
 
 
 class TriageRefs(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "os.symlink needs a privilege on Windows; tools/add_ref.py links on POSIX")
     def test_ref_symlink_shown_as_ref_and_review_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
             states, refs = os.path.join(tmp, "states"), os.path.join(tmp, "refs")
@@ -225,6 +229,7 @@ class TriageRefs(unittest.TestCase):
             self.assertNotIn("smoke", text)
             self.assertNotIn("unchanged", text)
 
+    @unittest.skipUnless(os.name == "posix", "os.symlink needs a privilege on Windows; tools/add_ref.py links on POSIX")
     def test_sample_symlink_shown_as_sample(self):
         with tempfile.TemporaryDirectory() as tmp:
             states, samples = os.path.join(tmp, "states"), os.path.join(tmp, "samples")
