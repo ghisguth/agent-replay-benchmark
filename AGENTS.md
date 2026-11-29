@@ -8,7 +8,8 @@ notes: layout, rules and the design decisions below. User documentation is `READ
 - `replay_bench.py`: the CLI. `--suite NAME`: `smoke` (the first four sanity cases), `sanity` (ten generic cases
   graded by validators, no replay), `toolcall` (sixteen generic tool-call cases graded by validators, no replay),
   `depth` (eighteen generated needle prompts from 8k to 192k nominal tokens, graded on the planted code, no replay;
-  sizes are character-count estimates and `--max-context` skips the ones that do not fit), `coding` (replay
+  sizes are character-count estimates, 3.2 chars per token with digits under 6% of the haystack, and
+  `--max-context` skips the ones that do not fit), `coding` (replay
   `fixtures/conv-3.json.gz`, 470 requests), `judge` (one recorded match-judge case, `fixtures/judge.json.gz`);
   `--fixture NAME|FILE` overrides the suite's fixture (a name is a file in `fixtures/` without its suffix), and with
   `--state` names the saved run's fixture. `--preset NAME` (quickstart = coding turns 1-5, small, medium, large = the

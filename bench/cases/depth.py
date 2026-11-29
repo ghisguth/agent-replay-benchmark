@@ -6,8 +6,8 @@ and one question asking for that code. Sizes: 8k, 16k, 32k, 64k, 128k, 192k toke
 … `DP_192K_P90`; `--depth-warm` adds the probe family `DW_...`, the same text with a different question, to measure
 the cached time-to-first-token at that depth.
 
-The sizes are nominal. The standard library has no tokenizer, so a prompt is sized by characters at about
-CHARS_PER_TOKEN with SIZE_MARGIN below the nominal size, and the case carries that estimate as
+The sizes are nominal. The standard library has no tokenizer, so a prompt is sized by characters at
+HAYSTACK_CHARS_PER_TOKEN (3.2) with SIZE_MARGIN below the nominal size, and the case carries that estimate as
 `prompt_tokens_est`; the report calls a size by its nominal name and shows the prompt tokens the server actually
 reported.
 
@@ -23,15 +23,18 @@ prefix cache hide it (see flag_warm_prefill).
 """
 
 import hashlib
+import math
 import random
 import re
 
-from ..utils import CHARS_PER_TOKEN
 from . import grading
 from .smoke import grade_into
 
-# Sizing: characters at about CHARS_PER_TOKEN per token, SIZE_MARGIN under the nominal size. Nominal, never
-# counted: `prompt_tokens_est` is the estimate, the truth is the prompt tokens the server reports.
+# Sizing: characters at HAYSTACK_CHARS_PER_TOKEN per token, SIZE_MARGIN under the nominal size. Nominal, never
+# counted: `prompt_tokens_est` is the estimate, the truth is the prompt tokens the server reports. 3.2, below the
+# generic ratio, because a tokenizer that counts one token per digit (Qwen) turns a numeric log into more tokens than
+# 3.5 characters each; the haystack's lines keep digits under 6% of the text for the same reason.
+HAYSTACK_CHARS_PER_TOKEN = 3.2
 SIZE_MARGIN = 0.90
 
 # The answer is one code: with thinking off cap the generation (as the warmup does) so TTFT is the prefill, not a long
@@ -114,7 +117,10 @@ _ACTIONS = ("cleared", "re-counted", "relabelled", "re-calibrated", "re-routed",
             "logged", "audited", "re-sorted", "chilled", "restocked", "weighed in")
 _STATUS = ("nominal", "holding", "delayed", "cleared", "queued", "degraded", "waiting on parts", "re-checked",
            "under watch")
-_MEASURES = ("t", "kg", "m3", "L", "boxes", "units")
+_WATCHES = ("first watch", "morning watch", "forenoon watch", "afternoon watch", "dog watch", "evening watch",
+            "middle watch", "night watch", "early shift", "late shift", "dawn watch")
+_REMARKS = ("nothing to add", "nothing more", "lead was told", "see next round", "all put back", "papers in the tray",
+            "usual gate delay", "quiet by the end", "put aside")
 _BANDS = ("A", "B", "C", "D", "E")
 _CODE_WORDS = ("AMBER", "COBALT", "IVORY", "OCHRE", "SEPIA", "UMBER", "VERDIGRIS", "AZURE")
 _CODE_TAILS = ("HERON", "KETTLE", "MARLIN", "OXBOW", "PLAIT", "QUARRY", "RIVET", "SPUR", "TALLOW", "VESEL")
@@ -131,12 +137,12 @@ def size_label(size):
 
 def target_chars(size):
     """How many characters of haystack a nominal size asks for: the margin under the nominal tokens, in characters."""
-    return int(size * SIZE_MARGIN * CHARS_PER_TOKEN)
+    return int(size * SIZE_MARGIN * HAYSTACK_CHARS_PER_TOKEN)
 
 
-def estimate_tokens(size):
-    """The nominal size as it is stored in a case dict (`prompt_tokens_est`): nominal, with the margin."""
-    return int(size * SIZE_MARGIN)
+def estimate_tokens(chars):
+    """The tokens a prompt of `chars` characters (system text included) is estimated at (`prompt_tokens_est`)."""
+    return math.ceil(chars / HAYSTACK_CHARS_PER_TOKEN)
 
 
 def _seed(tid):
@@ -153,60 +159,52 @@ def _stamp(rng):
     return "%02d:%02d:%02d" % (rng.randint(0, 23), rng.randint(0, 59), rng.randint(0, 59))
 
 
+def _watch(rng):
+    return rng.choice(_WATCHES)
+
+
 def _line(rng, n):
     """One log/notes line of the haystack: one of a dozen shapes, every slot drawn from this case's stream, with an
-    entry number so the text reads as an ordered record rather than a wall of words."""
+    entry number so the text reads as an ordered record rather than a wall of words. Each shape carries at most two
+    short numbers and the rest is words, so digits stay a few percent of the text (see HAYSTACK_CHARS_PER_TOKEN)."""
     kind = rng.randrange(12)
+    pick = rng.choice
     if kind == 0:
-        return "[%s] %s %d: %d %s %s, queue %d, average %.1f s, %s" % (
-            _stamp(rng), rng.choice(_UNITS), rng.randint(1, 48), rng.randint(4, 400), rng.choice(_ITEMS),
-            rng.choice(_ACTIONS), rng.randint(0, 60), rng.uniform(0.4, 18.9), rng.choice(_STATUS))
+        return "In the %s, %s %d %s %s, queue %s; %s" % (
+            _watch(rng), pick(_UNITS), rng.randint(1, 48), pick(_ITEMS), pick(_ACTIONS), pick(_STATUS),
+            pick(_REMARKS))
     if kind == 1:
-        return ("Entry %d - %s of %s says the %s %d drifted by %.2f over %.1f hours; %s signed the correction off "
-                "at %s." % (n, _name(rng), rng.choice(_PLACES), rng.choice(_UNITS), rng.randint(1, 48),
-                            rng.uniform(0.01, 3.4), rng.uniform(0.5, 11.0), _name(rng), _stamp(rng)))
+        return "Rotation of %s at %s covered the site; next check in the %s, %s on call." % (
+            _name(rng), pick(_PLACES), _watch(rng), pick(_ROLES))
     if kind == 2:
-        return ("Shipment %d of %d %s left %s at %s; manifest signed by %s, %d %s short." % (
-            rng.randint(10000, 99999), rng.randint(6, 300), rng.choice(_ITEMS), rng.choice(_PLACES), _stamp(rng),
-            _name(rng), rng.randint(0, 9), rng.choice(_ITEMS)))
+        return "Weighbridge at %s booked %s in and %s out in the %s; %s, seal checked." % (
+            pick(_PLACES), pick(_ITEMS), pick(_ITEMS), _watch(rng), pick(_STATUS))
     if kind == 3:
-        return ("Ticket %d (%s): %s the %s at %s before the next shift; %d %s expected by the morning." % (
-            rng.randint(1000, 999999), rng.choice(_ROLES), rng.choice(_ACTIONS), rng.choice(_UNITS),
-            rng.choice(_PLACES), rng.randint(2, 90), rng.choice(_ITEMS)))
+        return "Ticket from the %s: %s the %s at %s by next shift; %s." % (
+            pick(_ROLES), pick(_ACTIONS), pick(_UNITS), pick(_PLACES), pick(_REMARKS))
     if kind == 4:
-        samples = rng.randint(60, 900)
-        within = rng.randint(samples // 2, samples)
-        return ("%s log for %s, %d samples, %d within tolerance, highest %.2f, %d outside, %s." % (
-            rng.choice(_ROLES).capitalize(), rng.choice(_PLACES), samples, within, rng.uniform(0.5, 99.0),
-            samples - within, rng.choice(_STATUS)))
+        return "Maintenance on the %s at %s: %s, parts at the %s store; bay %d free." % (
+            pick(_UNITS), pick(_PLACES), pick(_ACTIONS), pick(_PLACES), rng.randint(1, 24))
     if kind == 5:
-        return ("Rotation of %s at %s covered %d sites; the next check is due %s, %s %d on call." % (
-            _name(rng), rng.choice(_PLACES), rng.randint(2, 60), _stamp(rng), rng.choice(_ROLES),
-            rng.randint(1, 12)))
+        return "Entry %d - %s of %s says the %s drifted in the %s; %s signed off." % (
+            n, _name(rng), pick(_PLACES), pick(_UNITS), _watch(rng), _name(rng))
     if kind == 6:
-        return ("Invoiced %d %s from %s on %s: %d settled, %d disputed, total %.2f %s." % (
-            rng.randint(4, 1200), rng.choice(_MEASURES), rng.choice(_PLACES), _stamp(rng), rng.randint(1, 900),
-            rng.randint(0, 80), rng.uniform(10, 99000), rng.choice(_MEASURES)))
+        return "Invoiced %s from %s in the %s: most settled, %d disputed, %s signed the rest." % (
+            pick(_ITEMS), pick(_PLACES), _watch(rng), rng.randint(1, 9), _name(rng))
     if kind == 7:
-        return ("Sensor %d/%d in %s read %.2f at %s; %s, band %s runs %.2f to %.2f." % (
-            rng.randint(1, 64), rng.randint(1, 64), rng.choice(_PLACES), rng.uniform(0.1, 120.0), _stamp(rng),
-            rng.choice(_STATUS).capitalize(), rng.choice(_BANDS), rng.uniform(0.0, 1.5), rng.uniform(2.0, 40.0)))
+        return "Count of %s in the %s %d agrees, %s, reconciled by %s in the %s." % (
+            pick(_ITEMS), pick(_UNITS), rng.randint(1, 48), pick(_STATUS), _name(rng), _watch(rng))
     if kind == 8:
-        return ("Maintenance on %s %d at %s: %s, %d minutes, parts held at the %s store, bay %d." % (
-            rng.choice(_UNITS), rng.randint(1, 48), rng.choice(_PLACES), rng.choice(_ACTIONS),
-            rng.randint(10, 480), rng.choice(_PLACES), rng.randint(1, 24)))
+        return "%s log for %s, %d samples in the %s, within tolerance, %s." % (
+            pick(_ROLES).capitalize(), pick(_PLACES), rng.randint(2, 90), _watch(rng), pick(_STATUS))
     if kind == 9:
-        return ("Round %d for %s: %s, %d exceptions, %d notes left by %s at %s." % (
-            rng.randint(1, 999), rng.choice(_PLACES), rng.choice(_ACTIONS), rng.randint(0, 30), rng.randint(0, 20),
-            _name(rng), _stamp(rng)))
+        return "Round for %s in the %s: %s, notes left by %s for the %s." % (
+            pick(_PLACES), _watch(rng), pick(_ACTIONS), _name(rng), pick(_ROLES))
     if kind == 10:
-        return ("Weighbridge %d booked %d %s inbound and %d %s outbound from %s; "
-                "driver %s, seal %d read at the gate." % (
-            rng.randint(1, 12), rng.randint(1, 300), rng.choice(_MEASURES), rng.randint(1, 300),
-            rng.choice(_MEASURES), rng.choice(_PLACES), _name(rng), rng.randint(100000, 999999)))
-    return ("Count of %s in %s %d: %d recorded, %d expected, %s with the %s, reconciled by %s at %s." % (
-        rng.choice(_ITEMS), rng.choice(_UNITS), rng.randint(1, 48), rng.randint(10, 900), rng.randint(10, 900),
-        rng.choice(_STATUS), rng.choice(_ROLES), _name(rng), _stamp(rng)))
+        return "Shipment of %s left %s in the %s; signed by %s, %d %s short." % (
+            pick(_ITEMS), pick(_PLACES), _watch(rng), _name(rng), rng.randint(0, 9), pick(_ITEMS))
+    return "Sensor in %s read steady in the %s; %s, band %s, read by %s." % (
+        pick(_PLACES), _watch(rng), pick(_STATUS), pick(_BANDS), _name(rng))
 
 
 def _code(rng):
@@ -323,14 +321,15 @@ def build_case(tid):
     opening = OPENINGS[SIZES.index(size) * len(POSITIONS) + POSITIONS.index(position)]
     text, code, _ = generate(cold, size, position)
     label = size_label(size)
+    prompt = "\n".join((opening, text, (WARM_QUESTION if warm else COLD_QUESTION)))
     case = _MEMO[tid] = {
         "id": tid,
         "type": "Depth recall (nominal %s)" % label,
         "system": SYSTEM,
-        "prompt": "\n".join((opening, text, (WARM_QUESTION if warm else COLD_QUESTION))),
+        "prompt": prompt,
         "is_json": False,
         "max_tokens": MAX_OUTPUT_TOKENS,
-        "prompt_tokens_est": estimate_tokens(size),
+        "prompt_tokens_est": estimate_tokens(len(SYSTEM) + len(prompt)),
         "needle": code,
         "size": size,
         "position": position,

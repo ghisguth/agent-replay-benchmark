@@ -1,7 +1,9 @@
 """The depth suite (--suite depth), offline: determinism, nominal size, needle depth, cold-prefix properties,
-validators, lazy registry, the warm-prefill flag and the report block. Never builds a 128k or 192k prompt."""
+validators, lazy registry, the warm-prefill flag and the report block. Never builds a 128k or 192k case: the digit
+test generates their haystacks through `depth.generate`, which the registry memo never holds."""
 
 import argparse
+import math
 import subprocess
 import sys
 import unittest
@@ -49,6 +51,12 @@ class Naming(unittest.TestCase):
             self.assertEqual(depth.parse_case_id(depth.warm_id(tid)), depth.parse_case_id(tid)[:2] + (True,))
 
 
+class Filler(unittest.TestCase):
+    def test_remarks_hold_no_hyphenated_word(self):
+        """A hyphenated remark is a word the fixture-vocab check looks up in the fixtures; the filler stays clear."""
+        self.assertEqual([r for r in depth._REMARKS if "-" in r], [])
+
+
 class Generation(unittest.TestCase):
     def test_the_same_id_builds_byte_identical_text(self):
         a = depth.build_case("DP_016K_P50")["prompt"]
@@ -77,29 +85,58 @@ class Generation(unittest.TestCase):
         for size in SMALL:
             tid = depth.case_id(size, 50)
             case = depth.build_case(tid)
-            ratio = len(case["prompt"]) / (size * CHARS_PER_TOKEN)
+            ratio = len(case["prompt"]) / (size * depth.HAYSTACK_CHARS_PER_TOKEN)
             self.assertGreaterEqual(ratio, 0.8, "%s too small (%.2f)" % (tid, ratio))
             self.assertLessEqual(ratio, 1.0, "%s over the nominal size (%.2f)" % (tid, ratio))
-            self.assertEqual(case["prompt_tokens_est"], depth.estimate_tokens(size))
-            self.assertEqual(case["prompt_tokens_est"], int(size * depth.SIZE_MARGIN))
+            # the estimate is a measurement of the text built, at the ratio that sized it
+            chars = len(depth.SYSTEM) + len(case["prompt"])
+            self.assertEqual(case["prompt_tokens_est"], depth.estimate_tokens(chars))
+            self.assertEqual(case["prompt_tokens_est"], math.ceil(chars / depth.HAYSTACK_CHARS_PER_TOKEN))
             self.assertLess(case["prompt_tokens_est"], size)
         # the sizes the tests do not build follow the same arithmetic
         for size in depth.SIZES[3:]:
-            self.assertLess(depth.estimate_tokens(size), size)
             self.assertGreater(depth.target_chars(size), 0)
+
+    def test_haystack_is_sized_at_three_point_two_chars_per_token(self):
+        self.assertEqual(depth.HAYSTACK_CHARS_PER_TOKEN, 3.2)
+        for size in depth.SIZES:
+            self.assertEqual(depth.target_chars(size), int(size * depth.SIZE_MARGIN * depth.HAYSTACK_CHARS_PER_TOKEN))
+
+    def test_digits_stay_under_six_percent_at_every_size(self):
+        # a tokenizer that counts one token per digit (Qwen) pays for every digit: the haystack keeps them rare.
+        # `generate`, not `build_case`: the memo then never holds the 128k and 192k text
+        for size in depth.SIZES:
+            for position in depth.POSITIONS:
+                tid = depth.case_id(size, position)
+                text = depth.generate(tid, size, position)[0]
+                share = sum(c.isdigit() for c in text) / len(text)
+                self.assertLess(share, 0.06, "%s: %.2f%% digits" % (tid, 100 * share))
+
+    def test_a_digit_per_token_count_fits_the_32k_size(self):
+        # a Qwen-like proxy: one token per digit, the other characters at the generic ratio
+        for position in depth.POSITIONS:
+            tid = depth.case_id(32768, position)
+            case = depth.build_case(tid)
+            text = depth.SYSTEM + case["prompt"]
+            digits = sum(c.isdigit() for c in text)
+            tokens = digits + (len(text) - digits) / CHARS_PER_TOKEN
+            self.assertLessEqual(case["prompt_tokens_est"] + depth.OUTPUT_RESERVE, 32768, tid)
+            self.assertLessEqual(tokens + depth.OUTPUT_RESERVE, 32768, "%s: ~%d tokens" % (tid, tokens))
 
     def test_needle_sits_at_the_asked_depth(self):
         # the haystack is what has a depth: the opening line and the question are outside it. The plant happens at
-        # the first line that reaches the nominal depth, so the needle is never early and at most a line late --
-        # against the nominal fraction, at most 4.3% (8k P10, 4.0% at 16k, 2.0% at 32k, and shrinking with the
-        # size). The old bound of 10% of the whole prompt was about twice a line at 8k and could never bind.
+        # the first line that reaches the nominal depth, so the needle line starts at or after its depth and at most
+        # a line late -- measured at the start of the needle line, the unit the plant rule works in (the code sits
+        # about 110 characters into the line, which at 8k P10 alone is 4.6% of the haystack and would make the bound
+        # depend on wording luck). The old bound of 10% of the whole prompt could never bind.
         for size in SMALL:
             for position in depth.POSITIONS:
                 tid = depth.case_id(size, position)
                 case = depth.build_case(tid)
                 haystack = "\n".join(case["prompt"].split("\n")[1:-1])
-                offset = haystack.index(case["needle"])
-                want = len(haystack) * position / 100.0
+                at = haystack.index(case["needle"])
+                offset = haystack.rfind("\n", 0, at) + 1
+                want = int(depth.target_chars(size) * position / 100)
                 self.assertGreaterEqual(offset, want, "%s needle planted before its depth" % tid)
                 self.assertLess((offset - want) / want, 0.05,
                                 "%s needle at %.4f not %.2f of the haystack" % (tid, offset / len(haystack),

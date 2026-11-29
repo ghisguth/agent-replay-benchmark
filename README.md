@@ -989,8 +989,11 @@ without `--suite depth`. Temperature defaults to 0 as for the other case suites,
 phase; the header's `request.max_tokens` records the value sent.
 
 **The sizes are nominal.** There is no tokenizer in the standard library, so a prompt is sized by characters at
-about 3.5 characters per token, 10% under the nominal size, and the table reports the prompt tokens the server
-actually sent back. The size label in the report is nominal; the token column is the truth.
+3.2 characters per token, 10% under the nominal size, and the table reports the prompt tokens the server
+actually sent back. The ratio is below the usual 3.5 because some tokenizers (Qwen) count one token per digit, so
+the haystack's lines are mostly words and digits stay under 6% of the text. The size label in the report is nominal;
+the token column is the truth. Depth runs made before this sizing, at 3.5 characters per token, sent longer prompts
+and are not comparable size for size.
 
 **Each case is a cold prefill on purpose.** Consecutive prompts share no prefix: every case opens with a different
 sentence and is generated from a different seed, so the server's prefix cache cannot hide the prefill. If the server
