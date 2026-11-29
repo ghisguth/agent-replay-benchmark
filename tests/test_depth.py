@@ -13,7 +13,7 @@ sys.path.insert(0, ROOT)
 from bench import depth as depth_report  # noqa: E402 the repo root is put on sys.path above
 from bench import fmt as F  # noqa: E402 the repo root is put on sys.path above
 from bench import presets, state  # noqa: E402 the repo root is put on sys.path above
-from bench.cases import depth, smoke  # noqa: E402 the repo root is put on sys.path above
+from bench.cases import depth, grading, smoke  # noqa: E402 the repo root is put on sys.path above
 from bench.utils import CHARS_PER_TOKEN  # noqa: E402 the repo root is put on sys.path above
 
 SMALL = (8192, 16384, 32768)  # sizes these tests build; the two large ones are checked by arithmetic only
@@ -192,17 +192,49 @@ class Grading(unittest.TestCase):
                                    "prompt_tokens": 6624, "cached_tokens": 5961}}
         depth.regrade(results)
         m = results["DP_008K_P50"]
-        self.assertEqual(m["eval_result"], "PASS")
+        self.assertEqual(m["eval_result"], "WARN")
         self.assertEqual(m["fail_reason"], "cache hit, not a cold prefill (cached 5961 of 6624 prompt tokens)")
+        self.assertEqual([n["code"] for n in m["notes"]], ["warm_prefill"])
+
+    def test_a_pre_change_state_regrades_to_one_warn_note(self):
+        # a state saved when the flag only wrote the reason: PASS, the cache text, no notes
+        text = depth.build_case("DP_008K_P10")["needle"]
+        results = {"DP_008K_P10": {"id": "DP_008K_P10", "text": text, "eval_result": "PASS", "notes": [],
+                                   "fail_reason": "cache hit, not a cold prefill (cached 5961 of 6624 prompt tokens)",
+                                   "prompt_tokens": 6624, "cached_tokens": 5961}}
+        doc = {"header": {"suite": "depth"}, "results": results}
+        for _ in range(2):  # idempotent: a second regrade must not add the note again
+            state.regrade(doc)
+            m = results["DP_008K_P10"]
+            self.assertEqual(m["eval_result"], "WARN")
+            self.assertEqual(m["notes"], [grading.make_note(
+                "warm_prefill", "cache hit, not a cold prefill (cached 5961 of 6624 prompt tokens)")])
+            self.assertEqual(m["fail_reason"], grading.notes_text(m["notes"]))
 
 
 class WarmPrefillFlag(unittest.TestCase):
-    def test_a_warm_prefix_is_flagged_without_changing_the_verdict(self):
+    def test_a_warm_prefix_makes_a_found_code_a_warn(self):
         case = depth.build_case("DP_008K_P50")
-        metrics = {"eval_result": "PASS", "fail_reason": "", "prompt_tokens": 6624, "cached_tokens": 5961}
-        depth.flag_warm_prefill(case, metrics)
+        metrics = {"text": case["needle"], "prompt_tokens": 6624, "cached_tokens": 5961}
+        smoke.grade_into(case, metrics)
         self.assertEqual(metrics["eval_result"], "PASS")
+        depth.flag_warm_prefill(case, metrics)
+        self.assertEqual(metrics["eval_result"], "WARN")
+        self.assertEqual([n["code"] for n in metrics["notes"]], ["warm_prefill"])
+        self.assertEqual(metrics["fail_reason"], grading.notes_text(metrics["notes"]))
         self.assertEqual(metrics["fail_reason"], "cache hit, not a cold prefill (cached 5961 of 6624 prompt tokens)")
+        depth.flag_warm_prefill(case, metrics)  # applying it again adds nothing
+        self.assertEqual(len(metrics["notes"]), 1)
+
+    def test_a_missed_code_stays_a_fail_and_the_flag_follows_the_validator(self):
+        case = depth.build_case("DP_008K_P50")
+        metrics = {"text": "no idea", "prompt_tokens": 6624, "cached_tokens": 5961}
+        smoke.grade_into(case, metrics)
+        depth.flag_warm_prefill(case, metrics)
+        self.assertEqual(metrics["eval_result"], "FAIL")
+        self.assertEqual([n["code"] for n in metrics["notes"]], ["validator", "warm_prefill"])
+        self.assertTrue(metrics["fail_reason"].startswith("Failed: code "), metrics["fail_reason"])
+        self.assertEqual(metrics["fail_reason"], grading.notes_text(metrics["notes"]))
 
     def test_a_cold_request_is_left_alone(self):
         case = depth.build_case("DP_016K_P50")
@@ -221,6 +253,7 @@ class WarmPrefillFlag(unittest.TestCase):
             self.assertEqual(depth.warm_prefill_hit(metrics) is not None, want, cached)
             depth.flag_warm_prefill(case, metrics)
             self.assertEqual(bool(metrics["fail_reason"]), want, cached)
+            self.assertEqual(metrics["eval_result"], "WARN" if want else "PASS", cached)
 
     def test_a_reason_is_appended_not_overwritten(self):
         case = depth.build_case("DP_016K_P50")
@@ -229,6 +262,7 @@ class WarmPrefillFlag(unittest.TestCase):
         depth.flag_warm_prefill(case, metrics)
         self.assertTrue(metrics["fail_reason"].startswith("Failed: code X not found.; "))
         self.assertIn("cache hit, not a cold prefill", metrics["fail_reason"])
+        self.assertEqual(metrics["eval_result"], "FAIL")
 
     def test_probes_errors_and_skips_are_never_flagged(self):
         probe = depth.build_case("DW_008K_P10")
@@ -394,6 +428,18 @@ class ReportBlock(unittest.TestCase):
         self.assertIn("!", prefill)
         self.assertIn("cache hit", str(block[1]))
         self.assertIn("16k", str(block[1]))
+
+    def test_a_cache_hit_warn_still_shows_the_code_found(self):
+        hit = {"prompt_tokens": 6624, "cached_tokens": 5961}
+        results = {"DP_008K_P10": dict(hit, id="DP_008K_P10", text=depth.build_case("DP_008K_P10")["needle"],
+                                       eval_result="PASS", fail_reason="", notes=[]),
+                   "DP_008K_P50": dict(hit, id="DP_008K_P50", text="no idea", eval_result="PASS", fail_reason="",
+                                       notes=[])}
+        state.regrade({"header": {"suite": "depth"}, "results": results})
+        self.assertEqual(results["DP_008K_P10"]["eval_result"], "WARN")
+        self.assertEqual(results["DP_008K_P50"]["eval_result"], "FAIL")
+        row = depth_report.block(list(results.values()))[0].rows[0]
+        self.assertEqual([str(c) for c in row[1:4]], ["\u2713", "\u2717", "\u2013"])
 
     def test_a_client_clock_prefill_is_marked(self):
         res = [self.result("DP_016K_P10", "PASS", native_prefill_tps=None, ttft_ms=1000.0)]

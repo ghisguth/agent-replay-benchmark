@@ -102,6 +102,8 @@ CODES = {
     "edit_noop":           CodeSpec("WARN", False, "Edit old_string is identical to new_string", "edit is a no-op"),
     # Reference view and non-replay validators
     "ref_diff":            CodeSpec("WARN", False, "Answer differs from the --reference run", "differs from reference"),
+    "warm_prefill":        CodeSpec("WARN", False, "Depth cold prefill was a server cache hit (over 10% cached)",
+                                    "cache hit on a cold prefill"),
     "validator":           CodeSpec("FAIL/WARN", False, "Smoke or sanity validator failed (or recovered as WARN)",
                                     "validator failed"),
 }

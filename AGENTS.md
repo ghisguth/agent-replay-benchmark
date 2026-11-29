@@ -261,7 +261,8 @@ gitignored `--names` file. The user decides what session content may be publishe
   - WARN: `intent_long`, `markup_args`, `path_dir`, `path_glob`, `write_syntax`, `schema`, `call_twice`,
     `thinking_repeat`, `reported_early`*, `stopped`*, `text_for_call`*, `report_parts`, `off_pattern`*,
     `compaction_heading`, `compaction_preamble`, `compaction_long`, `compaction_facts`, `edit_no_match`,
-    `edit_unseen_file`, `path_unknown` (count only, no note), `edit_noop`, `ref_diff` (`--reference`).
+    `edit_unseen_file`, `path_unknown` (count only, no note), `edit_noop`, `ref_diff` (`--reference`),
+    `warm_prefill` (depth cold case with over 10% cached; a missed code stays FAIL and carries the note too).
   - FAIL/WARN: `validator` (smoke/sanity/toolcall).
   - Codes marked `*` have `compares_with_recording=True`; `reference._kept_notes` filters by this flag while
     `build_checks.broken()` keeps only `off_pattern` WARNs usable (`code != "off_pattern"`). Legacy state files

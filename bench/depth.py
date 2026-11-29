@@ -7,7 +7,8 @@ prefill and the change per size are added; with `--depth-warm` the cached time t
 
 The sizes are nominal (cases/depth.py): the prompt column is what the server actually reported. A prefill figure
 marked `~` is the client clock, not a number the server measured; one marked `!` came from a request the server
-reported as a cache hit, which measures nothing. The warm probes (`DW_...`) never enter the found-at columns or the
+reported as a cache hit, which measures nothing (that case is a WARN with a `warm_prefill` note, and its found-at
+mark stays what the answer earned). The warm probes (`DW_...`) never enter the found-at columns or the
 prefill figures: they are the cached floor, on their own column."""
 
 from . import fmt as F
@@ -30,8 +31,9 @@ def _results_of(x):
 
 
 def _found(result):
-    """The found-at cell of one case: PASS or WARN means the code came back, FAIL or error means it did not, a SKIP
-    or a case that never ran says nothing."""
+    """The found-at cell of one case: every way the code fails to come back is a FAIL (or an error), so anything but
+    a FAIL is a recall; a WARN is a found code with a flagged measurement. A SKIP or a case that never ran says
+    nothing."""
     if result is None:
         return Cell(F.DASH, "dim")
     verdict = result.get("eval_result")
@@ -144,5 +146,5 @@ def block(results, base_results=None):
             "reported, and a prefill marked ~ is the client clock, not the server's number.")
     if flagged:
         note += (" a prefill marked ! came from a request the server reported as a cache hit (%s): its cold speed "
-                 "means nothing, see the reason of those cases." % ", ".join(flagged))
+                 "means nothing, see the warm_prefill note of those cases." % ", ".join(flagged))
     return [table, report.Note(note)]

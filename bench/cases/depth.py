@@ -24,6 +24,7 @@ import random
 import re
 
 from ..utils import CHARS_PER_TOKEN
+from . import grading
 from .smoke import grade_into
 
 # Sizing: characters at about CHARS_PER_TOKEN per token, SIZE_MARGIN under the nominal size. Nominal, never
@@ -43,7 +44,7 @@ ID_RE = re.compile(r"^(DP|DW)_(\d{3})K_P(\d{2})$")
 SUITE = "depth"
 
 # A cache hit is a bad measurement of a cold prefill, not a wrong answer: cached_tokens over this share of the
-# prompt flags the case (the verdict stays what the validator says).
+# prompt makes the case a WARN with a `warm_prefill` note (a missed code stays a FAIL).
 WARM_CACHE_RATIO = 0.10
 
 SYSTEM = ("You read operations logs. Answer with exactly what is asked for and nothing else: no preamble, no "
@@ -355,20 +356,29 @@ def warm_prefill_note(metrics):
 
 
 def flag_warm_prefill(tc, metrics):
-    """After grading, mark a cold depth case whose server reported a warm prefix: the reason says it, the verdict
-    stays what the validator gave, because a warm case is a bad measurement, not a broken answer. The warm probes
+    """After grading, mark a cold depth case whose server reported a warm prefix: a `warm_prefill` note is added
+    (once, so a regrade does not repeat it), the reason is the notes joined, and a PASS becomes a WARN because the
+    prefill figure is a bad measurement. A FAIL stays a FAIL: a missed code is the stronger finding. The warm probes
     measure the cache hit on purpose, so they are never flagged."""
     if not tc.get("cold_prefill") or "error" in metrics or metrics.get("eval_result") == "SKIP":
         return
     note = warm_prefill_note(metrics)
     if note:
-        metrics["fail_reason"] = "; ".join(x for x in (metrics.get("fail_reason") or "", note) if x)
+        if "notes" in metrics:
+            notes = list(metrics["notes"])
+        else:  # a result graded before notes existed: keep its reason as the validator's note
+            notes = grading.notes_from_reason(metrics.get("eval_result"), metrics.get("fail_reason"), validator=True)
+        notes = grading.dedupe_notes(notes + [grading.make_note("warm_prefill", note)])
+        metrics["notes"] = notes
+        metrics["fail_reason"] = grading.notes_text(notes)
+        if metrics.get("eval_result") == "PASS":
+            metrics["eval_result"] = "WARN"
 
 
 def regrade(results):
     """Grade the stored results of a depth state again with the case's own validator, as the live run did (results of
     other cases, errors and SKIPs keep their verdicts). `results` {case id: metrics} is changed in place, and the
-    warm-prefill flag is applied again, so a cold case's flag survives the regrade. Only the ids in the state are
+    warm-prefill flag is applied again, so a cold case's note and WARN survive it. Only the ids in the state are
     built, which for a whole family is about 4 MB of text."""
     for cid, m in results.items():
         if m.get("error") or m.get("eval_result") == "SKIP":

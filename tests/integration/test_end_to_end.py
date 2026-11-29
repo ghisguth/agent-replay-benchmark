@@ -277,23 +277,28 @@ class EndToEnd(unittest.TestCase):
         for q in sent:
             self.assertIs(False, (q.get("chat_template_kwargs") or {}).get("enable_thinking"), q)
 
-    def test_depth_warm_cache_hit_is_flagged_without_changing_the_verdict(self):
+    def test_depth_warm_cache_hit_is_a_warn_with_the_code_still_found(self):
         # The mtplx mock reports most of the prompt cached: a cold depth case measured on it is a bad prefill
-        # measurement, which the reason says and the report marks, while the needle is still found.
+        # measurement, which is a WARN with a note, while the Depth table still shows the needle found.
         srv = self.server(flavor="mtplx")
         state = self.path("depth-mtplx.jsonl")
-        r = self.run_ok(srv, "--suite", "depth", "--max-context", "16k", "--report-format", "markdown",
+        r = self.run_ok(srv, "--suite", "depth", "--max-context", "32k", "--report-format", "markdown",
                         "--state-file", state)
         ran = [x for x in of_type(read_state(state), "result") if x["eval_result"] != "SKIP"]
-        self.assertEqual(len(ran), 3, ran)
+        self.assertEqual(len(ran), 6, ran)
         for x in ran:
-            self.assertEqual(x["eval_result"], "PASS", x)
+            self.assertEqual(x["eval_result"], "WARN", x)
             self.assertGreater(x["cached_tokens"], 0.1 * x["prompt_tokens"], x)
+            self.assertEqual([n["code"] for n in x["notes"]], ["warm_prefill"], x)
             self.assertIn("cache hit, not a cold prefill (cached", x["fail_reason"], x)
             self.assertIn(" of %d prompt tokens" % x["prompt_tokens"], x["fail_reason"])
+            self.assertEqual(x["fail_reason"], x["notes"][0]["text"])
         self.assertIn("### Depth", r.stdout)
-        self.assertIn("!", r.stdout)
-        self.assertIn("cache hit", r.stdout)
+        self.assertIn("cache hit on a cold prefill", r.stdout)
+        row = next(line for line in r.stdout.splitlines() if line.startswith("| **8k**"))
+        self.assertEqual(row.count("\u2713"), 3, row)
+        gate = cli("--state", state, "--gate", "warn<=0")
+        self.assertEqual(gate.returncode, 3, gate.stdout + gate.stderr)
 
     def test_depth_rejects_the_replay_selection_options(self):
         srv = self.server()
