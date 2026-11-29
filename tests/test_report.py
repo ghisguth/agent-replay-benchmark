@@ -22,7 +22,7 @@ from test_replay import no_sidecar_warning, synthetic_fixture, write_fixture  # 
 from test_state import SplashLike, behaviour  # noqa: E402
 
 import replay_bench  # noqa: E402
-from bench import colors, compare, progress, report, state  # noqa: E402
+from bench import colors, compare, glyphs, progress, report, results, state  # noqa: E402 sys.path is set up above
 
 ANSI = re.compile(r"\x1b\[")
 SEP = re.compile(r"^\|[-:| ]+\|$")
@@ -347,6 +347,174 @@ class PartAlignedCells(unittest.TestCase):
         self.assertEqual(len({r.index("%") for r in md_pct}), 1, md_pct)
         self.assertEqual(len({r.index(")") for r in md_pct}), 1, md_pct)
         self.assertEqual(len({r.index("/") for r in md_pct}), 1, md_pct)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.a = os.path.join(self.tmp.name, "a.jsonl")
+        self.b = os.path.join(self.tmp.name, "b.jsonl")
+        write_state(self.a, "ISTA/Qwen-Flash-GSQ-RCO", 40.0)
+        write_state(self.b, "ISTA/Qwen-Flash-GSQ-Q4", 60.0)
+        # two model blocks in one file (a live run writes one file per model; older ones held several)
+        self.both = os.path.join(self.tmp.name, "both.jsonl")
+        with open(self.both, "w", encoding="utf-8") as f:
+            for p in (self.a, self.b):
+                with open(p, encoding="utf-8") as g:
+                    f.write(g.read())
+        self.addCleanup(lambda: (report.configure("tui", io.StringIO()), glyphs.configure(False)))
+
+
+class Tui(Base):
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_no_duplicates_counts_and_numbers(self):
+        out, _ = run_main("--state", self.a)
+        self.assertNotIn("Not clean passes", out)
+        self.assertNotIn("ANOMALY", out)
+        self.assertNotIn("FAST-MODEL", out)
+        self.assertNotIn("Pass rate", out)
+        self.assertEqual(out.count("Anomalies"), 1)
+        self.assertIn("5 PASS · 0 WARN · 1 FAIL · 0 SKIP", out)
+        self.assertIn("38,000", out.replace("38,000", "38,000"))  # thousands separators somewhere in the tables
+        self.assertRegex(out, r"\d,\d{3}")
+        self.assertNotRegex(out, r"\d{4}\.0\b")  # no raw milliseconds like 7306.0
+        self.assertNotIn(self.a, out)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_single_model_has_no_model_or_run_columns(self):
+        out, _ = run_main("--state", self.a)
+        head = next(l for l in out.splitlines() if "Case" in l and "Verdict" in l)
+        self.assertNotIn("Model", head)
+        self.assertIn("Stream", head)
+        self.assertNotIn("Run ", out)
+        self.assertNotIn("Summary per model", out)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_several_models_get_short_labels(self):
+        out, _ = run_main("--state", self.both)
+        self.assertIn("Comparison", out)
+        self.assertRegex(out, r"│ \S*RCO\s+│")
+        self.assertNotIn("ISTA/Qwen-Flash-GSQ-RCO  ", out.split("Comparison")[1])
+        self.assertRegex(out.split("Comparison")[1], r"\bQ4\b")
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_headings_are_not_markdown(self):
+        out, _ = run_main("--state", self.a)
+        self.assertNotIn("###", out)
+        self.assertNotRegex(out, r"(?m)^## ")
+        self.assertIn("Metrics", out)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_state_path_once_and_relative(self):
+        p = os.path.join(report.REPO, "states", "x.jsonl")
+        self.assertEqual(report.rel_path(p), os.path.join("states", "x.jsonl"))
+        self.assertEqual(report.rel_path("/tmp/elsewhere.jsonl"), "/tmp/elsewhere.jsonl")
+
+
+class Markdown(Base):
+    def run_md(self, *states):
+        out, _ = run_main("--state", states[0], "--report-format", "markdown", "--no-mdcat")
+        return out
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_heading_structure_and_run_section(self):
+        out = self.run_md(self.a)
+        assert_valid_markdown(self, out)
+        heads = re.findall(r"(?m)^(#{1,3}) (.*)$", out)
+        self.assertEqual(heads[0], ("#", "Agent replay — suite coding"))
+        self.assertEqual(heads[1], ("##", "Run"))
+        titles = [h for _, h in heads]
+        for t in ("ISTA/Qwen-Flash-GSQ-RCO", "Results", "Metrics", "Anomalies", "Performance", "By context",
+                  "Prefill by append size"):
+            self.assertIn(t, titles)
+        self.assertNotIn("Comparison", titles)  # one model
+        self.assertIn("| Server", out)
+        self.assertIn("Splash 1a2b3c4d", out)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_comparison_only_with_two_models(self):
+        out = self.run_md(self.both)
+        self.assertIn("## Comparison", out)
+        self.assertIn("| **Q4**", out)  # short label
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_emphasis(self):
+        out = self.run_md(self.a)
+        self.assertRegex(out, r"\*\*R000_main_e0_t000\*\*")  # bold case ids
+        self.assertIn("✅ PASS", out)
+        self.assertIn("❌ FAIL", out)
+        self.assertIn("**❌ FAIL**".replace("❌ ", ""), out.replace("❌ ", ""))  # FAIL is bold
+        self.assertRegex(out, r"`main/e0`")  # the stream is code: it must not wrap
+        self.assertRegex(out, r"Wall time \*\(sum of requests\)\*")  # units italic
+        self.assertRegex(out, r"(?m)^\*[A-Z].*\*$")  # footnotes italic
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_tool_names_in_code_and_signed_deltas(self):
+        m = {"id": "R1_main_e0_t000", "eval_result": "WARN", "fail_reason": "other tools: siblings (recorded fdc_get)",
+             "ttft_ms": 500, "total_ms": 900, "tokens": 5, "prompt_tokens": 100, "cached_tokens": 0}
+        lay = results.CaseLayout(has_stats=True)
+        t = report.Table(lay.header, results.case_rows(lay, [m]))
+        self.assertIn("other tools: siblings (recorded fdc_get)", t.markdown())
+        self.assertIn("⚠️ WARN", t.markdown())
+        tbl = report.Table(["a", "Δ"], [["x", "+5.0%"], ["y", "-2.0%"]], dirs={1: "up"})
+        md = tbl.markdown()
+        self.assertIn("**+5.0%**", md)  # gain bold
+        self.assertIn("*-2.0%*", md)  # loss italic
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_live_line(self):
+        m = {"id": "R004_main_e0_t003", "stream": "main", "epoch": 0, "prompt_tokens": 12600, "ttft_ms": 568,
+             "eval_result": "WARN", "fail_reason": "other tools: siblings (recorded fdc_search)"}
+        self.assertEqual(results.live_line(m, results.stream_label(m)),
+                         "R004 main/e0 12.3k ctx · 0.57s · WARN other tools: siblings (recorded fdc_search)")
+
+
+class LiveLineIconsInTuiTest(unittest.TestCase):
+    TC = {"id": "R003_main_e0", "recorded_prompt_tokens": 22000,
+          "entry": {"label": "main/e0", "prompt_tokens": 22000}}
+    ST = {"start": 100.0}
+    PROGRESS = {"done": 2, "total": 470, "t0": 0.0, "t_last": 90.0, "cache": 97.0, "n_ctx": 262144}
+
+    def setUp(self):
+        from bench import glyphs, report
+        self.glyphs, self.report = glyphs, report
+        self.addCleanup(glyphs.configure_live, False)
+        self.addCleanup(glyphs.configure, False)
+
+    def line(self):
+        from bench import chat
+        return chat.live_compose(self.TC, self.ST, 109.0, self.PROGRESS)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_icons_replace_words_in_tui_when_live_is_on(self):
+        self.glyphs.configure(False)
+        self.glyphs.configure_live(True)
+        line = self.line()
+        for icon in ("delta", "eta", "ctx", "cache", "prefill"):
+            self.assertIn(self.glyphs.ICONS[icon], line)
+        for word in ("run", "ETA", " ctx", "cache", "prefill"):
+            self.assertNotIn(word, line)
+        self.assertFalse(self.glyphs.enabled)  # the stdout report is untouched
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_words_when_live_is_off(self):
+        self.glyphs.configure_live(False)
+        line = self.line()
+        for word in ("run", "ETA", " ctx", "cache", "prefill"):
+            self.assertIn(word, line)
+        self.assertFalse(any(0xE000 <= ord(c) <= 0xF8FF for c in line))
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_stdout_report_stays_free_of_icons(self):
+        import io
+        self.glyphs.configure_live(True)
+        for f in ("tui", "markdown"):
+            self.report.configure(f, io.StringIO())  # not a TTY: stdout icons off
+            self.assertFalse(self.glyphs.enabled)
+            self.assertEqual(self.glyphs.g("ctx"), "")
+            self.assertEqual(self.glyphs.prefix("ctx"), "")
+        self.report.configure("tui", io.StringIO())
 
 
 if __name__ == "__main__":

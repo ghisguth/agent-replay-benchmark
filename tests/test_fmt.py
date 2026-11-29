@@ -154,13 +154,16 @@ class TestReExports(unittest.TestCase):
 
 
 class Formatting(unittest.TestCase):
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
     def test_durations_one_style(self):
         self.assertEqual([fmt.ms(x) for x in (896, 8574, 24550, 7306, 70600)], ["0.90s", "8.57s", "24.6s", "7.31s", "1m11s"])
         self.assertEqual(fmt.secs(None), "–")
 
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
     def test_thousands_separators(self):
         self.assertEqual((fmt.num(12174), fmt.num(None), fmt.num(837)), ("12,174", "–", "837"))
 
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
     def test_short_names_strip_the_common_prefix(self):
         self.assertEqual(fmt.short_names(["ISTA-DASLab/Qwen3.8-GSQ-RCO-GGUF", "ISTA-DASLab/Qwen3.8-GSQ-Q4"]),
                          ["RCO-GGUF", "Q4"])

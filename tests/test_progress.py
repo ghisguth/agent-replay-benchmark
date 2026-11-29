@@ -20,8 +20,9 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolation  # noqa: E402,F401
+from helpers import run_code  # noqa: E402 sys.path is set up above
 from test_backend import GENERIC, LLAMACPP, SPLASH  # noqa: E402
-from test_polish import ANSI_ALL, run_code  # noqa: E402
+from test_chat import ANSI_ALL  # noqa: E402 sys.path is set up above
 from test_replay import synthetic_fixture, write_fixture  # noqa: E402
 
 from bench import chat, live, report, runner, transport  # noqa: E402
@@ -677,6 +678,25 @@ class MtplxSnapshot(unittest.TestCase):
             transport._poll_snapshot(transport.snapshot_url(url), {}, RID, state, threading.Event())  # returns on its own
         self.assertNotIn("pp", state)
         self.assertTrue(chat.prefill_info(state, state["start"] + 10)["est"])
+
+
+class LiveLineIconWidthTest(unittest.TestCase):
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_icons_count_two_columns_when_fitting(self):
+        from bench import chat, glyphs
+        glyphs.configure(True)
+        try:
+            tc = {"id": "R208_F428FalsifyP1213_t000", "recorded_prompt_tokens": 9900,
+                  "entry": {"label": "F428FalsifyP1213", "prompt_tokens": 9900}}
+            st = {"start": 100.0, "first": 117.7, "down": 84, "last": 118.0}
+            progress = {"done": 207, "total": 470, "t0": 0.0, "t_last": 90.0, "cache": 98.0, "n_ctx": 262144}
+            for width in range(30, 200, 7):
+                line = chat.live_compose(tc, st, 119.0, progress, width)
+                self.assertLessEqual(chat.live_vlen(line), max(width, chat.live_vlen(
+                    chat.live_render(chat.live_parts(tc, st, 119.0, progress), chat.DROP_ORDER))))
+                self.assertGreaterEqual(chat.live_vlen(line), chat.vlen(line))
+        finally:
+            glyphs.configure(False)
 
 
 if __name__ == "__main__":

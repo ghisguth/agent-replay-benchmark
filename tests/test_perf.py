@@ -344,5 +344,30 @@ class StallDetectionTests(unittest.TestCase):
         self.assertIsNone(perf.stalled_note([r(1, 1000)]))
 
 
+class IndependentCasesAndCacheTest(unittest.TestCase):
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_smoke_cases_are_not_one_stream(self):
+        rs = [{"id": "a", "prompt_tokens": 500, "ttft_ms": 100}, {"id": "b", "prompt_tokens": 300, "ttft_ms": 100}]
+        R.fill_prev_prompts(rs)
+        self.assertNotIn("prev_prompt_tokens", rs[1])
+        self.assertEqual(R.new_tokens(rs[1]), 300)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_replay_requests_still_chain(self):
+        rs = [{"id": "a", "stream": "main", "epoch": 0, "prompt_tokens": 500},
+              {"id": "b", "stream": "main", "epoch": 0, "prompt_tokens": 800}]
+        R.fill_prev_prompts(rs)
+        self.assertEqual(R.new_tokens(rs[1]), 300)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_no_client_prefill_speed_for_a_fully_cached_request(self):
+        r = {"prompt_tokens": 5000, "cached_tokens": 4995, "ttft_ms": 200}
+        self.assertEqual(R.request_prefill_speed(r), (None, False))
+        r = {"prompt_tokens": 5000, "cached_tokens": 4000, "ttft_ms": 1000}
+        self.assertEqual(R.request_prefill_speed(r), (1000.0, True))
+        from bench import perf
+        self.assertIs(perf.MIN_NEW_TOKENS, R.MIN_NEW_TOKENS)
+
+
 if __name__ == "__main__":
     unittest.main()

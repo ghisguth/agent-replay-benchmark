@@ -24,6 +24,8 @@ from test_replay import synthetic_fixture, write_fixture  # noqa: E402
 from test_state import SplashLike, behaviour  # noqa: E402
 
 from bench import auth, compare, perf, report, runner, state, telemetry, transport  # noqa: E402
+from bench.telemetry import init_acc, normalize  # noqa: E402 sys.path is set up above
+from tools import mock_server  # noqa: E402 sys.path is set up above
 
 CONNECT = "Inference failure: [Errno 61] Connection refused"
 
@@ -652,6 +654,89 @@ class ReasoningRepetitionAndSaveTests(unittest.TestCase):
         self.assertEqual(m_on["reasoning"], "Delta thought.\nInline thought.")
         self.assertNotIn("<think>", m_on["reasoning"])
         self.assertNotIn("</think>", m_on["reasoning"])
+
+
+CASE = {"id": "X", "system": "s", "prompt": "p"}
+
+
+class RawServer:
+    """A server answering every chat request with the given SSE lines (bytes), then closing the connection."""
+
+    def __init__(self, test, lines):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                for line in lines:
+                    self.wfile.write(line + b"\n\n")
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        httpd.daemon_threads = True
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        test.addCleanup(httpd.server_close)
+        test.addCleanup(httpd.shutdown)
+        self.url = "http://127.0.0.1:%d/v1/chat/completions" % httpd.server_address[1]
+
+
+def sse(obj):
+    return b"data: " + json.dumps(obj).encode()
+
+
+class UnfinishedStreamTest(unittest.TestCase):
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_mock_stream_cut_short_is_a_server_error(self):
+        httpd = mock_server.make_server("generic", drop_stream_end=True)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url = "http://127.0.0.1:%d/v1/chat/completions" % httpd.server_address[1]
+        m = runner.query_model(url, "m", CASE)
+        self.assertIn("stream ended without finish_reason", str(m["error"]))
+        self.assertEqual(m["error"].kind, "server")
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_complete_streams_still_pass(self):
+        httpd = mock_server.make_server("generic")
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        m = runner.query_model("http://127.0.0.1:%d/v1/chat/completions" % httpd.server_address[1], "m", CASE)
+        self.assertFalse(m.get("error"), m)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_done_without_finish_reason_is_accepted(self):
+        srv = RawServer(self, [sse({"choices": [{"index": 0, "delta": {"content": "hi"}}]}), b"data: [DONE]"])
+        self.assertFalse(runner.query_model(srv.url, "m", CASE).get("error"))
+
+
+class NullUsageTest(unittest.TestCase):
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_normalize_treats_null_counts_as_absent(self):
+        acc = init_acc()
+        normalize({"usage": {"prompt_tokens": None, "completion_tokens": None, "total_tokens": 5}}, acc,
+                  current_time=1.0, start_time=0.0, ttft=0.5)
+        self.assertEqual(acc["exact_tokens"], 0)
+        self.assertEqual(acc["prompt_tokens"], 0)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_a_run_with_null_completion_tokens_completes(self):
+        srv = RawServer(self, [
+            sse({"choices": [{"index": 0, "delta": {"content": "hello there"}}]}),
+            sse({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+            sse({"choices": [], "usage": {"prompt_tokens": None, "completion_tokens": None}}),
+            b"data: [DONE]"])
+        m = runner.query_model(srv.url, "m", CASE)
+        self.assertFalse(m.get("error"), m)
+        self.assertGreater(m["tokens"], 0)
 
 
 if __name__ == "__main__":

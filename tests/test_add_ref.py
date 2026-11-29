@@ -141,5 +141,21 @@ class AddRefTest(unittest.TestCase):
         self.assertIn("pii:email", err_pii)
 
 
+class AddRefApiKeyTest(unittest.TestCase):
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_refuses_header_with_api_key(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "x.jsonl")
+            with open(src, "w", encoding="utf-8") as f:
+                f.write(json.dumps({"type": "run", "endpoint": "http://127.0.0.1:1/v1",
+                                    "argv": ["--api-key", "K"]}) + "\n")
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = add_ref.main(["--hosts", os.path.join(d, "h.json"), "--refs-dir", os.path.join(d, "r"),
+                                   "--dry-run", src])
+            self.assertEqual(rc, 1)
+            self.assertIn("--api-key", err.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

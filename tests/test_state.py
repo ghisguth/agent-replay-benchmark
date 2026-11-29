@@ -1047,5 +1047,51 @@ class RecordedOutputAndCutInBackfillTests(unittest.TestCase):
         self.assertNotIn("reasoning", old)
 
 
+class SanitizeArgvTest(unittest.TestCase):
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_api_key_is_dropped_in_both_forms(self):
+        self.assertEqual(state.sanitize_argv(["--api-key", "SECRET", "--suite", "smoke"]), ["--suite", "smoke"])
+        self.assertEqual(state.sanitize_argv(["--suite", "smoke", "--api-key=SECRET"]), ["--suite", "smoke"])
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_state_file_relative_when_under_cwd_else_basename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.realpath(tmp)
+            inside = os.path.join(d, "states", "a.jsonl")
+            self.assertEqual(state.sanitize_argv(["--state-file", inside], cwd=d), ["--state-file", "states/a.jsonl"])
+            self.assertEqual(state.sanitize_argv(["--state-file=/Users/standard.analyst/x/b.jsonl"], cwd=d),
+                             ["--state-file=b.jsonl"])
+            self.assertEqual(state.sanitize_argv(["--state-file", "rel.jsonl"], cwd=d), ["--state-file", "rel.jsonl"])
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_none_stays_none(self):
+        self.assertIsNone(state.sanitize_argv(None))
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_header_and_resume_record_use_it(self):
+        target = {"backend": "x", "name": "m", "url": "http://127.0.0.1:1/v1"}
+        h = state.make_header("smoke", target, argv=["--api-key", "K", "--suite", "smoke"])
+        self.assertEqual(h["argv"], ["--suite", "smoke"])
+        self.assertEqual(state.resume_record(target, ["--api-key=K"])["argv"], [])
+
+
+class DisplayOrderTest(unittest.TestCase):
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_state_display_keeps_the_run_order(self):
+        from helpers import run_code
+        from test_state import TARGET, metrics
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.jsonl")
+            w = state.StateWriter(path)
+            w.write(state.make_header("sanity", TARGET, argv=["--suite", "sanity"]))
+            for i, cid in enumerate(("TC01_X", "SC05_Y", "AA00_Z")):
+                w.write(state.result_record(metrics(i, id=cid)))
+            w.close()
+            out, err, code = run_code("--state", path)
+        self.assertEqual(code, 0, err)
+        pos = [out.index(c) for c in ("TC01_X", "SC05_Y", "AA00_Z")]
+        self.assertEqual(pos, sorted(pos))
+
+
 if __name__ == "__main__":
     unittest.main()

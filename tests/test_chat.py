@@ -19,11 +19,12 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests"))
 import isolation  # noqa: E402,F401
+from helpers import run_code
 from test_replay import call, entry, synthetic_fixture, write_fixture  # noqa: E402
 from test_report import ANSI, TTY, run_main  # noqa: E402
 from test_state import SplashLike  # noqa: E402
 
-from bench import chat, colors, compare, report  # noqa: E402
+from bench import chat, colors, compare, glyphs, report
 from bench.cases import replay  # noqa: E402
 
 
@@ -476,6 +477,146 @@ class Help(unittest.TestCase):
         self.assertEqual(report.FORMATS, ("tui", "markdown", "json", "html", "chat", "chat-compact"))
         with self.assertRaises(SystemExit):
             run_main("--report-format", "nope")
+
+
+PUA = re.compile("[-]")
+
+
+ANSI_ALL = re.compile(r"\x1b\[[0-9;]*m")
+
+
+class ChatLook(unittest.TestCase):
+    M = {"id": "R001_main_e0_t000", "prompt_tokens": 12174, "cached_tokens": 0, "tokens": 148, "ttft_ms": 47800,
+         "total_ms": 52600, "eval_result": "WARN", "fail_reason": "other tools: siblings (recorded fdc_get)"}
+    NO_CACHE_NO_SPEED = {"id": "R002", "prompt_tokens": 500, "cached_tokens": 200, "tokens": 5, "ttft_ms": 0,
+                         "total_ms": 50, "eval_result": "PASS"}
+
+    def tearDown(self):
+        report.configure("tui", io.StringIO())
+        glyphs.configure(False)
+
+    def rows(self, nerd):
+        report.set_nerd_font(True)
+        report.configure("chat", TTY() if nerd else io.StringIO())
+        when = datetime(2026, 11, 7, 8, 52, 27)
+        return [chat.stats_row(m, when, d)
+                for m, d in ((self.M, 52600), (self.NO_CACHE_NO_SPEED, 50), (self.M, 125000))]
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_columns_have_fixed_widths_missing_fields_keep_their_slot(self):
+        for nerd in (False, True):
+            rows = [ANSI_ALL.sub("", r) for r in self.rows(nerd)]
+            self.assertEqual(len({chat.vlen(r) for r in rows}), 1, rows)
+        rows = [ANSI_ALL.sub("", r) for r in self.rows(False)]
+        self.assertNotIn("/s", rows[1])  # the quick request has no speed ...
+        self.assertEqual(rows[1].rstrip(), rows[1].rstrip())
+        self.assertEqual(chat.vlen(rows[0]), chat.vlen(rows[1]))  # ... but its slot is blank, nothing shifted
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_no_nerd_font_fallback_and_no_ansi_off_a_tty(self):
+        rows = self.rows(False)
+        for r in rows:
+            self.assertFalse(PUA.search(r))
+            self.assertFalse(ANSI.search(r))
+        report.configure("chat", io.StringIO())
+        self.assertFalse(PUA.search(chat.badge("WARN")) or ANSI.search(chat.badge("WARN")))
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_nerd_font_and_colors_on_a_tty(self):
+        rows = self.rows(True)
+        self.assertTrue(all(PUA.search(r) and ANSI.search(r) for r in rows))
+        self.assertIn(glyphs.ICONS["clock"], rows[0])
+        b = chat.badge("PASS")
+        self.assertTrue(PUA.search(b) and "\x1b[7m" in b)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_icons_are_opt_in(self):
+        report.set_nerd_font(None)
+        report.configure("chat", TTY())
+        self.assertFalse(glyphs.enabled)  # default: off, even on a color terminal
+        with mock.patch.dict(os.environ, {"REPLAY_BENCH_NERD_FONT": "1"}):
+            report.configure("chat", TTY())
+            self.assertTrue(glyphs.enabled)
+            report.configure("chat", io.StringIO())
+            self.assertFalse(glyphs.enabled)  # not a terminal
+            report.set_nerd_font(False)  # --no-nerd-font beats the env
+            report.configure("chat", TTY())
+            self.assertFalse(glyphs.enabled)
+        report.set_nerd_font(True)  # --icons
+        report.configure("chat", TTY())
+        self.assertTrue(glyphs.enabled)
+        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}):
+            report.configure("chat", TTY())
+        self.assertFalse(glyphs.enabled)
+        report.set_nerd_font(None)
+        with mock.patch.dict(os.environ, {"REPLAY_BENCH_NERD_FONT": "0"}):
+            report.configure("chat", TTY())
+        self.assertFalse(glyphs.enabled)
+        _, _, code = run_code("--help")
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_cli_flag_exists(self):
+        out, _, _ = run_code("--help")
+        self.assertIn("--icons", out)
+        self.assertIn("--no-nerd-font", out)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_badges_have_one_width(self):
+        report.configure("chat", io.StringIO())
+        self.assertEqual({chat.vlen(chat.badge(v)) for v in ("PASS", "WARN", "FAIL", "SKIP")}, {6})
+
+    TC = {"id": "R013_main_e0_t010", "entry": {"label": "main/e0", "prompt_tokens": 50000},
+          "recorded_prompt_tokens": 50000}
+    PR = {"done": 12, "total": 470, "t0": 100.0, "t_last": 400.0, "cache": 98.0, "n_ctx": 262144}
+    ST = {"start": 410.0, "first": 415.5, "down": 224}
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_live_progress_line_full(self):
+        report.configure("chat", io.StringIO())
+        line = chat.live_compose(self.TC, self.ST, 420.0, self.PR)
+        for part in ("13/470", "R013 main/e0", "50k/262k ctx", "cache 98%", "TTFT 5.5s", "224 tok", "50 tok/s",
+                     "run 5m20s", "ETA 3h10m"):
+            self.assertIn(part, line)
+        self.assertIn("\u2595", line)  # the bars
+        self.assertLess(line.index("cache"), line.index("TTFT"))  # the cache sits by the context gauge
+        self.assertLess(line.index("ETA"), line.index("R013"))  # the ETA sits on the run bar
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_live_line_always_fits_the_width_and_keeps_the_core(self):
+        report.configure("chat", io.StringIO())
+        for width in (40, 60, 80, 120, 200):
+            for st in ({"start": 410.0}, self.ST):
+                line = chat.live_compose(self.TC, st, 420.0, self.PR, width)
+                self.assertLessEqual(chat.vlen(line), width, (width, line))
+                self.assertIn("R013", line)
+        for width in (60, 80, 120):
+            line = chat.live_compose(self.TC, self.ST, 420.0, self.PR, width)
+            self.assertIn("50 tok/s", line)
+            self.assertIn("13/470", line)
+            self.assertIn("50k", line)
+        # dropped from the end of the priority list first: ETA, cache, output tokens, ...
+        wide = chat.live_compose(self.TC, self.ST, 420.0, self.PR, 125)
+        narrower = chat.live_compose(self.TC, self.ST, 420.0, self.PR, 100)
+        self.assertIn("ETA", chat.live_compose(self.TC, self.ST, 420.0, self.PR, 200))
+        self.assertNotIn("ETA", wide)
+        self.assertNotIn("cache", narrower)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_icons_replace_label_words(self):
+        report.set_nerd_font(True)
+        report.configure("chat", TTY())
+        line = ANSI_ALL.sub("", chat.live_compose(self.TC, self.ST, 420.0, self.PR))
+        for word in ("cache", "ctx", "run", "TTFT", "ETA", " tok "):
+            self.assertNotIn(word, line)
+        self.assertIn("tok/s", line)  # a unit stays
+        self.assertTrue(PUA.search(line))
+        row = ANSI_ALL.sub("", chat.stats_row(self.M, datetime(2026, 11, 7, 8, 52, 27), 52600))
+        self.assertNotIn("\u0394", row)
+        report.configure("chat", io.StringIO())
+        row = chat.stats_row(self.M, datetime(2026, 11, 7, 8, 52, 27), 52600)
+        self.assertIn("\u0394", row)  # the fallback keeps it
+        line = chat.live_compose(self.TC, self.ST, 420.0, self.PR)
+        self.assertIn("cache 98%", line)
 
 
 if __name__ == "__main__":

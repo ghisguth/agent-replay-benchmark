@@ -819,5 +819,43 @@ class HeaderWithoutSelectionMappingTests(unittest.TestCase):
             self.assertNotIn("recorded summary", e["label"])
 
 
+class ModelLabelTest(unittest.TestCase):
+    SHA = "10c35caafbb80f7dc6a7a432cdd11af10a6d4818"
+
+    def entry(self):
+        return compare.entry("localhost:8134", self.SHA, {}, model_info={"label": "mlx-community/Qwen3.8-27B-4bit"})
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_markdown_heading_uses_the_label(self):
+        blocks = compare.run_blocks(self.entry(), titles=True)
+        self.assertIn("## mlx-community/Qwen3.8-27B-4bit", blocks)
+        self.assertNotIn("## " + self.SHA, blocks)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_comparison_names_use_the_label(self):
+        e = self.entry()
+        self.assertEqual(compare.labels([e, dict(e, name="other-model", model_info=None)]),
+                         ["mlx-community/Qwen3.8-27B-4bit", "other-model"])
+
+
+class TotalsConsistencyTest(unittest.TestCase):
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_total_row_excludes_a_paused_request_like_metrics(self):
+        ok = {"id": "a", "eval_result": "PASS", "ttft_ms": 1000, "total_ms": 1000, "native_ttft_ms": 1000,
+              "prompt_tokens": 10, "tokens": 5}
+        paused = dict(ok, id="b", ttft_ms=601000, total_ms=601000)
+        tot = R.run_totals([ok, paused])
+        self.assertEqual(tot["time"], 1.0)
+        self.assertEqual(tot["ttft"], 1.0)
+        self.assertEqual(compare.stats([ok, paused])["wall_s"], 1.0)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_run_totals_drops_errors(self):
+        ok = {"id": "a", "eval_result": "PASS", "ttft_ms": 1000, "total_ms": 2000, "prompt_tokens": 10, "tokens": 5}
+        bad = {"id": "b", "eval_result": "FAIL", "error": "boom", "total_ms": 9000, "prompt_tokens": 99, "tokens": 7}
+        tot = R.run_totals([ok, bad])
+        self.assertEqual((tot["time"], tot["in"], tot["out"]), (2.0, 10, 5))
+
+
 if __name__ == "__main__":
     unittest.main()

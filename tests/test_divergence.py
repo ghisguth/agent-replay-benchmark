@@ -258,5 +258,24 @@ class DivergenceTests(unittest.TestCase):
         self.assertIn("CAND", out)
 
 
+class DivergenceToolTest(unittest.TestCase):
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_state_names_and_checks_resolve_from_any_directory(self):
+        from bench import paths
+        from tools import replay_divergence
+        refs = sorted(f for f in os.listdir(paths.REFS_DIR) if f.endswith(".jsonl"))
+        self.assertTrue(refs)
+        old = os.getcwd()
+        with tempfile.TemporaryDirectory() as d:
+            os.chdir(d)
+            try:
+                runs = replay_divergence.load_runs([refs[0][:-len(".jsonl")]])  # a bare name, not a path
+                self.assertTrue(runs)
+                checks = replay_divergence.load_checks(runs)
+            finally:
+                os.chdir(old)
+        self.assertTrue(checks, "conv-3.checks.json was not found from another directory")
+
+
 if __name__ == "__main__":
     unittest.main()

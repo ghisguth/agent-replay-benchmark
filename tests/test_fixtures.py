@@ -567,5 +567,25 @@ class ShippedRuns(unittest.TestCase):
         self.assertNotIn("warning:", err)  # its fixture is found, and re-grades without a complaint
 
 
+class FixturesDirTest(unittest.TestCase):
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_default_fixtures_resolve_under_fixtures_dir(self):
+        from unittest import mock
+
+        from bench import paths, presets
+        from bench.cases import replay
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(paths, "FIXTURES_DIR", d):
+            for suite in ("coding", "judge"):
+                self.assertEqual(os.path.dirname(replay.default_fixture(suite)), d)
+            seen = []
+            with mock.patch.object(replay, "load_fixture", side_effect=lambda p: seen.append(p) or {}):
+                presets._FIXTURE_CACHE.clear()
+                # The accessor pair a preset run uses: resolve the fixture path, then load it. Only through
+                # _fixture_path does the patched paths.FIXTURES_DIR get into the path load_fixture is called with.
+                presets._get_fixture(presets._fixture_path("large"))
+                presets._FIXTURE_CACHE.clear()
+            self.assertEqual(seen, [os.path.join(d, "conv-3.json.gz")])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -31,6 +31,8 @@ from bench.cli_args import parse_max_context, parse_turns_range
 from bench.endpoints import DEFAULT_ENDPOINT, parse_endpoint, resolve_endpoints
 from bench.state import load_state
 
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+
 
 def run_main(*argv):
     """Run main(argv) with run_benchmark mocked; return (exit code or None, stderr, run_benchmark mock)."""
@@ -754,3 +756,72 @@ class AsciiConsole(unittest.TestCase):
             print("─")
         out.flush()
         self.assertEqual(out.buffer.getvalue(), b"?\n")
+
+
+class BrokenPipeTest(unittest.TestCase):
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_piping_into_head_is_quiet(self):
+        import subprocess
+        cmd = "%s %s --dry-run --preset small | head -n 1" % (
+            sys.executable, os.path.join(ROOT, "replay_bench.py"))
+        p = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+        for bad in ("Traceback", "BrokenPipe", "Broken pipe", "Exception ignored"):
+            self.assertNotIn(bad, p.stderr)
+        self.assertEqual(len(p.stdout.splitlines()), 1)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_main_exits_zero_on_broken_pipe(self):
+        from unittest import mock
+
+        import replay_bench
+        with mock.patch.object(replay_bench, "_main", side_effect=BrokenPipeError), \
+                mock.patch("os.dup2"), self.assertRaises(SystemExit) as cm:
+            replay_bench.main([])
+        self.assertEqual(cm.exception.code, 0)
+
+
+class CliWordingTest(unittest.TestCase):
+    def run_cli(self, *argv, env=None):
+        import subprocess
+        e = dict(os.environ, **(env or {}))
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "replay_bench.py"), *argv], capture_output=True,
+                           text=True, env=e)
+        return p.stdout, p.stderr, p.returncode
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_help_names_sanity_and_the_environment(self):
+        out, _, code = self.run_cli("--help")
+        self.assertEqual(code, 0)
+        flat = " ".join(out.split())
+        self.assertIn("not with: smoke, sanity and toolcall suites", flat)
+        self.assertNotIn("not with: smoke suite", flat)
+        for name in ("REPLAY_BENCH_STALL_SECONDS", "REPLAY_BENCH_SERVER_WAIT", "log every request URL"):
+            self.assertIn(name, flat)
+        self.assertTrue(out.startswith("usage: replay-bench [options]"), out[:80])
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_sanity_with_turns_names_both_suites(self):
+        _, err, code = self.run_cli("--suite", "sanity", "--turns", "1-2")
+        self.assertEqual(code, 2)
+        self.assertIn("smoke, sanity, toolcall and depth", err)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_version(self):
+        from bench.utils import version_string
+        out, _, code = self.run_cli("--version")
+        self.assertEqual(code, 0)
+        self.assertIn(version_string(), out)
+        self.assertRegex(out, r"\d+\.\d+\.\d+")
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_dry_run_with_an_empty_selection_is_the_same_error(self):
+        _, err, code = self.run_cli("--suite", "coding", "--turns", "900-901", "--dry-run")
+        self.assertEqual(code, 2)
+        self.assertIn("the selection is empty", err)
+
+    # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    def test_misspelled_state_name_suggests_close_files(self):
+        from bench.resume import suggest_names
+        names = ["mlx-dspark_x_coding-quickstart_t0.6_gguf_20261109.jsonl", "other_smoke_t0.0.jsonl"]
+        self.assertEqual(suggest_names("coding-quickstrat_t0.6_gguf", names), names[:1])
+        self.assertEqual(suggest_names("zzz", names), [])
