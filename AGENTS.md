@@ -13,8 +13,9 @@ these notes (layout, flags, grading, redaction, servers) is `docs/design.md`.
   noise, stats, report, perf, export, leaderboard, gate, depth; `bench/cases/` holds suites and grading
   (`grading.py`, `compaction.py`, `context_checks.py`, `vocabulary.py`, `replay.py`, ...).
 - `tools/`: maintainer tools: results (`triage_states.py`, `add_ref.py`, `build_checks.py`, `replay_divergence.py`,
-  `noise_floor.py`), testing (`mock_server.py`), capture and fixture build (`proxy.py`, `capture_fixture.py`,
-  `omp_*.py`, `redaction.py`), and `check.py` behind `make check*`.
+  `noise_floor.py`), testing (`mock_server.py`: llamacpp, splash, kapitsa, mtplx, ollama, lmstudio, omlx, mlx-dspark,
+  mlx_lm, generic), capture and fixture build (`proxy.py`, `capture_fixture.py`, `omp_*.py`, `redaction.py`), and
+  `check.py` behind `make check*`.
 - `fixtures/`: redacted replay fixtures (`*.json.gz`) with one `<fixture>.checks.json` sidecar each; `refs/` the
   expected answers; `samples/` other runs, for comparison only. `sources/` is gitignored scratch for raw inputs.
 - `tests/`: offline unit tests, `tests/integration/` against the mock server, `tests/data/` recorded responses.

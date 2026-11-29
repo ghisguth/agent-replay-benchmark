@@ -64,8 +64,8 @@ These need a git checkout (see "Before you start").
 - `tools/replay_divergence.py`: tool-choice divergence matrix across saved runs.
 - `tools/noise_floor.py`: self-agreement noise floor across repeated runs of one configuration (`--write` feeds
   `--noise-floor`).
-- `tools/mock_server.py`: mock servers (llama.cpp, MTPLX, Ollama, LM Studio, mlx-dspark, mlx_lm, generic) on 127.0.0.1
-  for tests.
+- `tools/mock_server.py`: mock servers (llama.cpp, Splash, Kapitsa, MTPLX, Ollama, LM Studio, OMLX, mlx-dspark,
+  mlx_lm, generic) on 127.0.0.1 for tests.
 - `tools/proxy.py`, `tools/capture_fixture.py`, `tools/omp_*.py`, `tools/redaction.py`, `tools/pii_patterns.py`: capture
   proxy and fixture build pipeline — a recorded omp session, or a proxy capture of any OpenAI-compatible agent
   (`tools/capture_fixture.py build --capture captures/dumps/TOPIC -o fixtures/NAME.json.gz`), see

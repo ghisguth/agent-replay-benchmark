@@ -2,6 +2,17 @@
 contacted. Not part of `make test`; run with `make integration`.
 
     python3 -m unittest discover -s tests/integration
+
+Supported servers in README.md and their integration tests:
+  llama.cpp     test_smoke_writes_a_state_file, test_return_progress_only_to_llamacpp
+  Splash        test_splash_mock_server
+  Kapitsa       test_kapitsa_mock_server
+  MTPLX         test_mtplx_multi_chunk_prefill_gives_a_real_percentage
+  Ollama        test_ollama_mock_server
+  LM Studio     test_lmstudio_mock_server
+  OMLX          test_omlx_mock_server
+  mlx-dspark    test_mlx_dspark_mock_server
+  mlx_lm.server test_mlx_lm_mock_server
 """
 
 import csv
@@ -21,6 +32,7 @@ import tempfile
 import termios
 import time
 import unittest
+import urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 CLI = os.path.join(ROOT, "replay_bench.py")
@@ -62,6 +74,15 @@ class MockServer:
             return []
         with open(self.log) as f:
             return [json.loads(line) for line in f if line.strip()]
+
+    def raw_stream(self, extra_body=None, headers=None):
+        """The raw SSE bytes of one streamed chat answer to a tiny prompt."""
+        body = dict({"model": "mock-model", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                    **(extra_body or {}))
+        req = urllib.request.Request(self.url + "/chat/completions", data=json.dumps(body).encode(),
+                                     headers=dict({"Content-Type": "application/json"}, **(headers or {})))
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            return resp.read()
 
     def stop(self):
         if self.proc.poll() is None:
@@ -903,6 +924,108 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(chat_view.returncode, 0, chat_view.stderr)
         self.assertIn("… (194 more lines)", chat_view.stdout)
         self.assertIn("looped in thinking (line repeated 200 times)", chat_view.stdout)
+
+    def test_splash_mock_server(self):
+        srv = self.server(flavor="splash", extra=("--speculation",))
+        disc = self.run_ok(srv, "--discover")
+        self.assertIn("Splash 37c550ac", disc.stdout)
+        self.assertIn("mock-model", disc.stdout)
+
+        state = self.path("splash-coding.jsonl")
+        r = self.run_ok(srv, "--suite", "coding", "--turns", "10-12", "--state-file", state,
+                        "--report-format", "markdown", "--no-mdcat")
+        self.assertIn("Splash 37c550ac", r.stdout)
+        self.assertIn("Tok/cycle", r.stdout)
+        self.assertIn("Draft acceptance", r.stdout)
+        self.assertIn("Cache hit", r.stdout)
+        self.assertIn("Native decode tok/s", r.stdout)
+        self.assertIn("Native prefill tok/s", r.stdout)
+        self.assertNotIn("~150.0", r.stdout)
+        self.assertIn("150.0", r.stdout)
+        recs = read_state(state)
+        self.assertEqual(recs[0]["server"]["kind"], "splash")
+        self.assertEqual(recs[0]["server"]["version"], "37c550ac")
+        self.assertEqual(recs[0]["server"]["details"]["schema_version"], 8)
+        self.assertEqual(recs[0]["server"]["details"]["kv_format"], "bf16")
+        # Server header and owned_by as in the shipped splash-37c550ac states
+        self.assertEqual(recs[0]["server"]["details"]["server"], "Splash")
+        self.assertEqual(recs[0]["server"]["details"]["owned_by"], "splash")
+        res = of_type(recs, "result")
+        self.assertEqual(len(res), 3)
+        self.assertAlmostEqual(res[0]["native_decode_tps"], 150.0)
+        self.assertIsNotNone(res[0]["native_prefill_tps"])
+        self.assertGreater(res[0]["cached_tokens"], 0)
+        self.assertIsNotNone(res[0]["prompt_progress"])
+        self.assertEqual(res[0]["metrics"]["speculation"],
+                         {"drafted_tokens": 98, "accepted_draft_tokens": 71, "cycles": 14})
+        # Client contract: return_progress is sent by default, omitted with --no-prompt-progress
+        sent = srv.all_requests()
+        self.assertTrue(all(q.get("return_progress") is True for q in sent[1:]))
+        state_nopp = self.path("splash-nopp.jsonl")
+        self.run_ok(srv, "--suite", "smoke", "--no-prompt-progress", "--state-file", state_nopp, "--no-mdcat")
+        res_nopp = of_type(read_state(state_nopp), "result")
+        self.assertTrue(all(x.get("prompt_progress") is None for x in res_nopp))
+        # The mock itself: prompt_progress chunks only when the body asks for them
+        self.assertNotIn(b"prompt_progress", srv.raw_stream())
+        self.assertIn(b"prompt_progress", srv.raw_stream({"return_progress": True}))
+
+    def test_kapitsa_mock_server(self):
+        srv = self.server(flavor="kapitsa")
+        disc = self.run_ok(srv, "--discover")
+        self.assertIn("Kapitsa 0.2.31", disc.stdout)
+        self.assertIn("mock-model", disc.stdout)
+
+        state = self.path("kapitsa-smoke.jsonl")
+        r = self.run_ok(srv, "--suite", "smoke", "--state-file", state, "--report-format", "markdown", "--no-mdcat")
+        self.assertIn("Kapitsa 0.2.31", r.stdout)
+        self.assertIn("Cache hit", r.stdout)
+        self.assertIn("Native decode tok/s", r.stdout)
+        self.assertIn("Native prefill tok/s", r.stdout)
+        recs = read_state(state)
+        self.assertEqual(recs[0]["server"]["kind"], "kapitsa")
+        self.assertEqual(recs[0]["server"]["version"], "0.2.31")
+        self.assertEqual(recs[0]["server"]["details"]["chip"], "Apple M2 Max")
+        self.assertEqual(recs[0]["server"]["details"]["owned_by"], "nace")
+        res = of_type(recs, "result")
+        self.assertEqual(len(res), 4)
+        self.assertIsNotNone(res[0]["native_decode_tps"])
+        self.assertIsNotNone(res[0]["native_prefill_tps"])
+        self.assertGreater(res[0]["cached_tokens"], 0)
+        self.assertIsNotNone(res[0]["prompt_progress"])
+        # Client contract: X-Kapitsa-Bench-Telemetry header opts in; --no-prompt-progress omits it
+        state_nopp = self.path("kapitsa-nopp.jsonl")
+        self.run_ok(srv, "--suite", "smoke", "--no-prompt-progress", "--state-file", state_nopp, "--no-mdcat")
+        res_nopp = of_type(read_state(state_nopp), "result")
+        self.assertTrue(all(x.get("prompt_progress") is None for x in res_nopp))
+        # The mock itself: kapitsa_progress SSE events (shape of tests/test_progress.py) only with the header
+        self.assertNotIn(b"kapitsa_progress", srv.raw_stream())
+        raw = srv.raw_stream(headers={"X-Kapitsa-Bench-Telemetry": "1"})
+        self.assertIn(b"event: kapitsa_progress\ndata: {\"kapitsa_progress\": {", raw)
+
+    def test_omlx_mock_server(self):
+        srv = self.server(flavor="omlx")
+        disc = self.run_ok(srv, "--discover")
+        self.assertIn("OMLX 0.32.3.dev8+g0d4d3d04f", disc.stdout)
+        self.assertIn("mock-model", disc.stdout)
+
+        state = self.path("omlx-smoke.jsonl")
+        r = self.run_ok(srv, "--suite", "smoke", "--state-file", state, "--report-format", "markdown", "--no-mdcat")
+        self.assertIn("OMLX 0.32.3.dev8+g0d4d3d04f", r.stdout)
+        self.assertIn("Cache hit", r.stdout)
+        self.assertIn("Native decode tok/s", r.stdout)
+        self.assertIn("Native prefill tok/s", r.stdout)
+        self.assertNotIn("~55.1", r.stdout)
+        recs = read_state(state)
+        self.assertEqual(recs[0]["server"]["kind"], "omlx")
+        self.assertEqual(recs[0]["server"]["version"], "0.32.3.dev8+g0d4d3d04f")
+        self.assertEqual(recs[0]["server"]["build"], "0d4d3d04")
+        self.assertEqual(recs[0]["server"]["details"]["owned_by"], "omlx")
+        res = of_type(recs, "result")
+        self.assertEqual(len(res), 4)
+        self.assertAlmostEqual(res[0]["native_decode_tps"], 55.06)
+        self.assertIsNotNone(res[0]["native_prefill_tps"])
+        self.assertGreater(res[0]["cached_tokens"], 0)
+        self.assertIsNone(res[0].get("prompt_progress"))
 
 
 if __name__ == "__main__":

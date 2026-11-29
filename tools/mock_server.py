@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Mock OpenAI-compatible server for offline end-to-end runs of replay_bench.py (127.0.0.1 only).
 
-    python3 tools/mock_server.py [--port N] [--flavor llamacpp|mtplx|ollama|lmstudio|mlx-dspark|mlx_lm|generic] [--delay SECONDS] [--log FILE]
+    python3 tools/mock_server.py [--port N] [--delay SECONDS] [--log FILE]
+                                [--flavor llamacpp|splash|kapitsa|mtplx|ollama|lmstudio|omlx|mlx-dspark|mlx_lm|generic]
                                 [--cached-ratio R] [--chunk TOKENS] [--paths-log FILE] [--v0-chat-status CODE]
-                                [--drop-stream-end] [--no-usage] [--loop-reasoning] [--break NAME]...
+                                [--drop-stream-end] [--no-usage] [--loop-reasoning] [--speculation] [--break NAME]...
 
 Prints `listening on http://127.0.0.1:PORT/v1` and serves until killed. Answers are deterministic: the right answer to
 a recognised smoke, sanity, toolcall or depth prompt (bench/cases/smoke.py, bench/cases/sanity.py,
@@ -20,7 +21,9 @@ request's x-mtplx-request-id header, answered as "chatcmpl-<id>"), and adds mtpl
 chunks. Flavor mlx-dspark answers `Server: mlx-dspark Python/3.11.18`, /v1/models (a snapshot-hash id, owned_by
 mlx-dspark, x_mlx_dspark with HF cache paths for target and drafter) and /doctor, and ends a stream with x_mlx_dspark.
 Flavor mlx_lm answers like mlx_lm.server (`Server: BaseHTTP/0.6 Python/3.11.18`, /health {"status": "ok"}, models
-without owned_by); every other flavor sends a `mock-server/1.0` Server header. The MTPLX prefill: a share --cached-ratio (default 0.9; a request field "mock_cached_ratio" overrides it) of the
+without owned_by); flavor splash answers `Server: Splash` (as the shipped splash-37c550ac states record); every
+other flavor sends a `mock-server/1.0` Server header. The MTPLX prefill: a share --cached-ratio (default 0.9; a
+request field "mock_cached_ratio" overrides it) of the
 prompt is cached, the rest is prefilled in --chunk token steps (default 2048) taking --delay seconds in all: "started", a
 short setup, a chunk reading with no new token (tokens_done == cached_tokens), then one reading per finished chunk, and the
 entry is gone before the first token. --log appends one JSON line per POST
@@ -63,8 +66,8 @@ BREAK_NAMES = ("escape", "markup", "extra-key")
 
 
 def _models(flavor):
-    owner = {"llamacpp": "llamacpp", "mtplx": "mtplx", "ollama": "library", "lmstudio": "organization_owner",
-             "mlx-dspark": "mlx-dspark"}.get(flavor, "mock")
+    owner = {"llamacpp": "llamacpp", "splash": "splash", "kapitsa": "nace", "mtplx": "mtplx", "ollama": "library",
+             "lmstudio": "organization_owner", "omlx": "omlx", "mlx-dspark": "mlx-dspark"}.get(flavor, "mock")
     entry = {"id": MODEL, "object": "model", "created": 0, "owned_by": owner}
     if flavor == "mlx-dspark":
         entry.update(id=DSPARK_ID, display_name=DSPARK_ID + " (mlx-dspark dflash)",
@@ -93,6 +96,26 @@ def _models(flavor):
 
 def _routes(flavor):
     routes = {"/v1/models": _models(flavor), "/health": {"status": "ok"}}
+    if flavor == "splash":
+        routes["/status"] = {
+            "schema_version": 8,
+            "identity": {
+                "cache": {"build_id": "src-37c550ac52da173e58b6ab3f355af7915909d788551f83ec7efd09894b1f1390"},
+                "kv": {"format": "bf16"},
+            },
+            "instance": {"model": MODEL},
+        }
+    if flavor == "kapitsa":
+        routes["/cluster"] = {"proto": 1, "version": "0.2.31", "chip": "Apple M2 Max", "model": MODEL}
+    if flavor == "omlx":
+        routes["/admin/api/stats"] = {
+            "cli_prefix": "omlx",
+            "uptime_seconds": 14.5,
+            "engines": {
+                "mlx": {"version": "0.32.4"},
+                "mlx-lm": {"version": "0.32.3.dev8+g0d4d3d04f", "commit": "0d4d3d04f1234567"},
+            },
+        }
     if flavor == "mtplx":
         routes["/health"] = {"ok": True, "model": MODEL, "chip": "Mock", "profile": {"name": "mock"},
                              "mlx_runtime": {"version": "0.0.0-mock"}}
@@ -369,6 +392,47 @@ def _add_plain_chunks(chunks, ans):
         chunks.append({"choices": [{"index": 0, "delta": {"tool_calls": ans.tool_calls}}]})
 
 
+def _extra_telemetry(mock, ans, last):
+    """Attach splash, kapitsa, or omlx telemetry fields to the final chunk."""
+    flavor, p_tok = mock.flavor, ans.p_tok
+    cached = p_tok // 2 if p_tok > 1 else 0
+    if flavor == "splash":
+        if "usage" in last:
+            last["usage"] = dict(last["usage"], prompt_tokens_details={"cached_tokens": cached},
+                                 completion_tokens_details={"reasoning_tokens": 0})
+        # As in the recorded Splash states, timings and metrics.request_latency report the same decode rate
+        timings = dict(ans.timings, cache_n=cached, predicted_per_second=150.0)
+        metrics = {
+            "prefill": {"tokens": p_tok},
+            "decode": {"tokens": max(1, ans.c_tok - 1)},
+            "request_latency": {
+                "start_to_first_token_ms": 10.0, "first_token_to_done_ms": 20.0, "wall_ms": 30.2,
+                "ttft_ms": 10.2, "queue_to_start_ms": 0.2, "stream_tokens_per_second": 150.0,
+            },
+            "cache": {"status": "hit", "matched_tokens": cached, "deduplicated_tokens": 0, "lane": 0},
+        }
+        if mock.speculation:
+            if "usage" in last:
+                last["usage"]["completion_tokens"] = 86
+                last["usage"]["total_tokens"] = p_tok + 86
+            timings.update(predicted_n=86, draft_n=98, draft_n_accepted=71)
+            metrics["decode"]["tokens"] = 85
+            metrics["speculation"] = {"drafted_tokens": 98, "accepted_draft_tokens": 71, "cycles": 14}
+        last["timings"] = timings
+        last["metrics"] = metrics
+    elif flavor == "kapitsa" and "usage" in last:
+        last["usage"] = dict(last["usage"], prompt_tokens_details={"cached_tokens": cached},
+                             completion_tokens_details={"reasoning_tokens": 0},
+                             kapitsa={"prefill_ms": 10.0, "decode_ms": 20.0})
+    elif flavor == "omlx" and "usage" in last:
+        last["usage"] = dict(last["usage"], input_tokens=p_tok, output_tokens=ans.c_tok,
+                             prompt_tokens_details={"cached_tokens": cached},
+                             completion_tokens_details={"reasoning_tokens": 0},
+                             time_to_first_token=0.05, time_to_first_visible_token=0.05, total_time=0.15,
+                             prompt_eval_duration=0.05, generation_duration=0.1,
+                             prompt_tokens_per_second=226.1, generation_tokens_per_second=55.06)
+
+
 def _last_chunk(mock, payload, ans, mtplx_stream):
     """(the stream's last chunk, the cached prompt tokens mtplx reports): usage and the flavor's own statistics."""
     flavor = mock.flavor
@@ -378,6 +442,7 @@ def _last_chunk(mock, payload, ans, mtplx_stream):
         last["usage"] = ans.usage
     if flavor == "llamacpp":
         last["timings"] = ans.timings
+    _extra_telemetry(mock, ans, last)
     # MTPLX: the share of the prompt the request says is cached (--cached-ratio, overridden per request by a
     # "mock_cached_ratio" field), which is both what the snapshot shows it prefilled from and what the final
     # chunk's mtplx_stats reports, so a client can tell a warm request from a cold one.
@@ -399,15 +464,20 @@ def _last_chunk(mock, payload, ans, mtplx_stream):
     return last, mtplx_cached
 
 
-def _stream_chunks(mock, payload, ans, req_idx, mtplx_stream):
+def _stream_chunks(mock, payload, ans, req_idx, mtplx_stream, kapitsa_telemetry=False):
     """(chunks, stall_at, cached tokens) of a streaming answer: the progress, content and finish chunks and the last
     chunk with the usage. `stall_at` is the index of the chunk the stall goes before, None without a stall."""
     p_tok = ans.p_tok
     chunks = []
-    if mock.flavor == "llamacpp" and payload.get("return_progress"):
+    if mock.flavor in ("llamacpp", "splash") and payload.get("return_progress"):
         chunks += [{"choices": [{"index": 0, "delta": {}}],
                     "prompt_progress": {"total": p_tok, "cache": 0, "processed": int(p_tok * f),
                                         "time_ms": int(10 * f)}} for f in PROGRESS]
+    if mock.flavor == "kapitsa" and kapitsa_telemetry:
+        cached = p_tok // 2 if p_tok > 1 else 0
+        chunks += [{"kapitsa_progress": {"phase": 1, "prompt_tokens": p_tok, "cached_tokens": cached,
+                                         "processed_tokens": int(p_tok * f), "completion_tokens": 0,
+                                         "final": False}} for f in PROGRESS]
     stall_ms = mock.stall_ms
     do_stall = bool(stall_ms and stall_ms > 0 and (mock.stall_on is None or req_idx == mock.stall_on))
     stall_at = None
@@ -434,6 +504,10 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+    def version_string(self):
+        """The Server header: no trailing space when sys_version is empty (Splash sends exactly `Splash`)."""
+        return " ".join(v for v in (self.server_version, self.sys_version) if v)
 
     def _json(self, code, obj):
         body = json.dumps(obj).encode()
@@ -513,8 +587,11 @@ class MockHandler(BaseHTTPRequestHandler):
             for idx, c in enumerate(chunks):
                 if stall_at is not None and idx == stall_at:
                     time.sleep(mock.stall_ms / 1000.0)
-                c.update(id="mock", object="chat.completion.chunk", model=MODEL)
-                self.wfile.write(b"data: " + json.dumps(c).encode() + b"\n\n")
+                if "kapitsa_progress" in c:
+                    self.wfile.write(b"event: kapitsa_progress\ndata: " + json.dumps(c).encode() + b"\n\n")
+                else:
+                    c.update(id="mock", object="chat.completion.chunk", model=MODEL)
+                    self.wfile.write(b"data: " + json.dumps(c).encode() + b"\n\n")
                 self.wfile.flush()
             if not mock.drop_stream_end:
                 self.wfile.write(b"data: [DONE]\n\n")
@@ -547,7 +624,9 @@ class MockHandler(BaseHTTPRequestHandler):
             if not payload.get("stream"):
                 self._json(200, _plain_response(mock.flavor, mock.no_usage, ans))
                 return
-            chunks, stall_at, mtplx_cached = _stream_chunks(mock, payload, ans, req_idx, mtplx_stream)
+            kapitsa_telemetry = bool(self.headers.get("X-Kapitsa-Bench-Telemetry"))
+            chunks, stall_at, mtplx_cached = _stream_chunks(mock, payload, ans, req_idx, mtplx_stream,
+                                                            kapitsa_telemetry=kapitsa_telemetry)
             self._send_stream(chunks, stall_at, mtplx_stream, ans.p_tok, mtplx_cached)
         finally:
             with mock.lock:
@@ -556,18 +635,19 @@ class MockHandler(BaseHTTPRequestHandler):
 
 def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0, cached_ratio=CACHED_RATIO, chunk=CHUNK,
                 paths_log=None, v0_chat_status=None, drop_stream_end=False, no_usage=False, vary_on=None,
-                stall_ms=0.0, stall_on=None, loop_reasoning=False, breaks=()):
+                stall_ms=0.0, stall_on=None, loop_reasoning=False, speculation=False, breaks=()):
     mock = SimpleNamespace(
         flavor=flavor, delay=delay, log=log, cached_ratio=cached_ratio, chunk=chunk, paths_log=paths_log,
         v0_chat_status=v0_chat_status, drop_stream_end=drop_stream_end, no_usage=no_usage, vary_on=vary_on,
-        stall_ms=stall_ms, stall_on=stall_on, loop_reasoning=loop_reasoning,
+        stall_ms=stall_ms, stall_on=stall_on, loop_reasoning=loop_reasoning, speculation=speculation,
         breaks=frozenset(breaks or ()),  # BREAK_NAMES: the toolcall answers that are deliberately wrong
         routes=_routes(flavor),
         in_flight={},  # flavor mtplx: response id -> prefill_state (or None), what /v1/mtplx/snapshot lists
         lock=threading.Lock(), state={"req_count": 0, "active": 0, "max_in_flight": 0})
     handler = type("H", (MockHandler,), {
         "mock": mock,
-        "server_version": {"mlx-dspark": "mlx-dspark", "mlx_lm": "BaseHTTP/0.6"}.get(flavor, "mock-server/1.0"),
+        "server_version": {"mlx-dspark": "mlx-dspark", "mlx_lm": "BaseHTTP/0.6",
+                           "splash": "Splash"}.get(flavor, "mock-server/1.0"),
         "sys_version": "Python/3.11.18" if flavor in ("mlx-dspark", "mlx_lm") else ""})
     httpd = ThreadingHTTPServer((host, port), handler)
     httpd.daemon_threads = True
@@ -578,7 +658,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--port", type=int, default=0, help="port on 127.0.0.1 (default: a free one)")
     ap.add_argument("--flavor", "--flavour", dest="flavor",
-                    choices=("llamacpp", "mtplx", "ollama", "lmstudio", "mlx-dspark", "mlx_lm", "generic"),
+                    choices=("llamacpp", "splash", "kapitsa", "mtplx", "ollama", "lmstudio", "omlx",
+                             "mlx-dspark", "mlx_lm", "generic"),
                     default="generic")
     ap.add_argument("--delay", type=float, default=0.0, metavar="SECONDS", help="sleep before every chat answer")
     ap.add_argument("--log", metavar="FILE", help="append every POST body as one JSON line")
@@ -601,6 +682,8 @@ def main(argv=None):
                     help="only inject --stall-ms on the N-th POST /chat/completions request (1-based)")
     ap.add_argument("--loop-reasoning", action="store_true",
                     help="stream a looping reasoning block (200 repeated lines) and end with finish_reason length")
+    ap.add_argument("--speculation", action="store_true",
+                    help="flavor splash: emit metrics.speculation and timings draft counters")
     ap.add_argument("--break", dest="breaks", action="append", metavar="NAME",
                     help="make the named toolcall case answer wrongly (%s); repeatable" % ", ".join(BREAK_NAMES))
     args = ap.parse_args(argv)
@@ -613,7 +696,7 @@ def main(argv=None):
                         paths_log=args.paths_log, v0_chat_status=args.v0_chat_status,
                         drop_stream_end=args.drop_stream_end, no_usage=args.no_usage, vary_on=args.vary_on,
                         stall_ms=args.stall_ms, stall_on=args.stall_on, loop_reasoning=args.loop_reasoning,
-                        breaks=args.breaks)
+                        speculation=args.speculation, breaks=args.breaks)
     print("listening on http://127.0.0.1:%d/v1" % httpd.server_address[1], flush=True)
     try:
         httpd.serve_forever()

@@ -51,8 +51,9 @@ the rules and the invariants; this page keeps the reasons and the details.
     `--readme FILE`),
     `replay_divergence.py` (divergence matrix and split
     turns), `noise_floor.py` (pairwise noise floor across repeated runs of one configuration).
-  - Testing: `mock_server.py` (llamacpp, mtplx, generic, ollama, lmstudio, mlx-dspark, mlx_lm flavours on 127.0.0.1,
-    used by `make integration`; `--break escape|markup|extra-key` makes one named `toolcall` case answer wrongly).
+  - Testing: `mock_server.py` (llamacpp, splash, kapitsa, mtplx, ollama, lmstudio, omlx, mlx-dspark, mlx_lm, generic
+    flavours on 127.0.0.1, used by `make integration`; `--speculation` emits Splash speculation counters;
+    `--break escape|markup|extra-key` makes one named `toolcall` case answer wrongly).
   - Capture and fixture build (`docs/capture-traces.md`): `proxy.py` (records request/response pairs),
     `capture_fixture.py` (proxy capture of any OpenAI-compatible agent → fixture v1; `build` groups the dump into
     streams, marks the compaction call where an epoch restart is evidenced, keeps the captured token counts, and writes
