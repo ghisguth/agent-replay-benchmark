@@ -6,7 +6,7 @@ import sys
 import textwrap
 import time
 
-from . import chat, colors, compare, export, html_report, perf, report, state, utils
+from . import chat, colors, compare, export, html_report, report, state, utils
 from . import fmt as F
 from . import results as R
 from .cases import replay as replay_cases
@@ -52,7 +52,7 @@ def legend(shows_delta, spec=False, width=None, est=False):
         ideas.append("no cache reported: new tokens ≈ prompt − previous prompt in the stream.")
     if spec:
         ideas.append("a cycle is one draft-and-verify step: tok/cycle = tokens kept per step, cycles/s (requests with "
-                     "≥ %d output tokens) is the raw engine speed." % perf.MIN_CYCLE_TOKENS)
+                     "≥ %d output tokens) is the raw engine speed." % R.MIN_CYCLE_TOKENS)
     if shows_delta:
         ideas += [
             "Δ = relative change against the baseline, bold when better, italic when worse (times: + is slower; tok/s: + is faster);",

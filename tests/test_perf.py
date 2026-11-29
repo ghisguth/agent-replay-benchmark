@@ -40,8 +40,8 @@ class Buckets(unittest.TestCase):
 
     def test_empty_buckets_skipped_and_order(self):
         e = ent("m", [r(1, 100 * K), r(2, 10 * K), r(3, 12 * K)])
-        rows = perf.context_rows([("m", list(e["results"].values()))])
-        self.assertEqual([(x["bucket"], x["requests"]) for x in rows], [("0-32k", 2), ("96-128k", 1)])
+        groups = R.band_groups(list(e["results"].values()))
+        self.assertEqual([(lb, len(part)) for lb, part in groups], [("0-32k", 2), ("96-128k", 1)])
 
 
 class ContextNumbers(unittest.TestCase):
@@ -56,6 +56,11 @@ class ContextNumbers(unittest.TestCase):
         self.assertAlmostEqual(s["tok_per_cycle"], 1 + 205 / 145)  # Splash: 1 + accepted / cycles, all requests
         self.assertAlmostEqual(s["cycles_per_s"], 140 / 8)  # only the requests with >= 50 output tokens
         self.assertAlmostEqual(s["ms_per_cycle"], 1000 / (140 / 8))
+        self.assertEqual(R.speculation_stats(rs), {
+            "tok_per_cycle": s["tok_per_cycle"],
+            "cycles_per_s": s["cycles_per_s"],
+            "ms_per_cycle": s["ms_per_cycle"],
+        })
 
     def test_missing_telemetry_is_none(self):
         s = perf.context_stats([r(1, 1000), r(2, 2000, error="boom"), r(3, 3000, ev="SKIP")])

@@ -692,6 +692,9 @@ STREAM_GROUPS = ("main", "compaction", "subagent")
 BREAKDOWN_SHRINK = (("Stream", 8),)
 
 
+MIN_CYCLE_TOKENS = 50
+
+
 def speculation(r):
     """(cycles, accepted_draft_tokens) from Splash's metrics.speculation, or None."""
     m = r.get("metrics")
@@ -699,6 +702,25 @@ def speculation(r):
     if not isinstance(sp, dict) or not sp.get("cycles"):
         return None
     return sp["cycles"], sp.get("accepted_draft_tokens") or 0
+
+
+def speculation_stats(results):
+    """Return ``{"tok_per_cycle", "cycles_per_s", "ms_per_cycle"}`` for non-SKIP, non-error results.
+
+    `tok_per_cycle` = `1 + sum(accepted) / sum(cycles)` over all requests with speculation telemetry;
+    `cycles_per_s` = `sum(cycles) / sum(decode_s)` over requests with `>= MIN_CYCLE_TOKENS` output tokens
+    and positive decode time; `ms_per_cycle` = `1000 / cycles_per_s`.
+    """
+    dec_s = lambda r: max((r.get("total_ms") or 0) - (r.get("ttft_ms") or 0), 0) / 1000
+    spec = [(r, speculation(r)) for r in results if not r.get("error") and r.get("eval_result") != "SKIP"]
+    spec = [(r, s) for r, s in spec if s]
+    cycles = sum(s[0] for _, s in spec)
+    tok_per_cycle = 1 + sum(s[1] for _, s in spec) / cycles if cycles else None
+    fast = [(r, s) for r, s in spec if (r.get("tokens") or 0) >= MIN_CYCLE_TOKENS and dec_s(r) > 0]
+    fsecs = sum(dec_s(r) for r, _ in fast)
+    cycles_per_s = sum(s[0] for _, s in fast) / fsecs if fsecs else None
+    ms_per_cycle = 1000 / cycles_per_s if cycles_per_s else None
+    return {"tok_per_cycle": tok_per_cycle, "cycles_per_s": cycles_per_s, "ms_per_cycle": ms_per_cycle}
 
 
 def draft_counts(r):
@@ -852,15 +874,7 @@ def breakdown_data(results, base_results=None):
                      for r in ran if isinstance(r.get("context"), dict) and not r.get("error"))
         ctx_tot = sum((r["context"].get("edits") or 0) + (r["context"].get("paths") or 0)
                       for r in ran if isinstance(r.get("context"), dict) and not r.get("error"))
-        dec_s = lambda r: max((r.get("total_ms") or 0) - (r.get("ttft_ms") or 0), 0) / 1000
-        spec = [(r, speculation(r)) for r in part if not r.get("error") and r.get("eval_result") != "SKIP"]
-        spec = [(r, s) for r, s in spec if s]
-        cycles = sum(s[0] for _, s in spec)
-        tok_per_cycle = 1 + sum(s[1] for _, s in spec) / cycles if cycles else None
-        fast = [(r, s) for r, s in spec if (r.get("tokens") or 0) >= 50 and dec_s(r) > 0]
-        fsecs = sum(dec_s(r) for r, _ in fast)
-        cycles_per_s = sum(s[0] for _, s in fast) / fsecs if fsecs else None
-        ms_per_cycle = 1000 / cycles_per_s if cycles_per_s else None
+        sp = speculation_stats(part)
 
         entry = {
             "stream": sg,
@@ -877,9 +891,9 @@ def breakdown_data(results, base_results=None):
             "reasoning_share_est": rs["est"],
             "decode_tps_p50": p50_dec,
             "prefill_tps_p50": p50_pre,
-            "tok_per_cycle": tok_per_cycle,
-            "cycles_per_s": cycles_per_s,
-            "ms_per_cycle": ms_per_cycle,
+            "tok_per_cycle": sp["tok_per_cycle"],
+            "cycles_per_s": sp["cycles_per_s"],
+            "ms_per_cycle": sp["ms_per_cycle"],
             "ref": {
                 "step": share_dict(*bool_counts(part, pred_ref("step"))),
                 "targets": share_dict(*bool_counts(part, pred_ref("targets"))),

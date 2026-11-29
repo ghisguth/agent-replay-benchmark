@@ -1,5 +1,5 @@
-"""Performance by context bucket and prefill by append size, from client-side results plus the server telemetry
-stored per result. Rows are data (`context_rows`, `append_rows`); `perf_blocks` renders them as report tables.
+"""Performance by prefill append size and per-group client stats, from client-side results plus the server telemetry
+stored per result. Rows are data (`append_rows`); `perf_blocks` renders them as report tables.
 
 Definitions (k = 1024):
 - Context bucket: the request's prompt tokens, <=32k, <=64k, ... <=256k (and >256k); empty buckets are skipped.
@@ -21,7 +21,6 @@ from .report import Cell, Line, Table
 from .state import with_note
 
 K = 1024
-MIN_CYCLE_TOKENS = 50
 MIN_NEW_TOKENS = R.MIN_NEW_TOKENS  # "more than 16 new tokens"
 APPEND_BUCKETS = [("< 1k", 0, 1 * K), ("1–5k", 1 * K, 5 * K), ("≥ 5k", 5 * K, None)]
 
@@ -93,10 +92,6 @@ def stalled_note(results):
     return "%d request%s stalled mid-stream: %s" % (n, "" if n == 1 else "s", ", ".join(parts))
 
 
-def speculation(r):
-    return R.speculation(r)
-
-
 def context_stats(results):
     """Numbers of one group of results; None for a figure without data."""
     all_rs = completed(results)
@@ -109,30 +104,10 @@ def context_stats(results):
     new = sum(R.new_tokens(r) for r in rs if (r.get("ttft_ms") or 0) > 0)
     ttft = sum((r.get("ttft_ms") or 0) for r in rs) / 1000
     out["prefill_tps"] = new / ttft if ttft and new else None
-    spec = [(r, speculation(r)) for r in all_rs]
-    spec = [(r, s) for r, s in spec if s]
-    cycles = sum(s[0] for _, s in spec)
     drafts = [d for d in map(R.draft_counts, all_rs) if d]
     out["draft_acc"] = 100 * sum(d[1] for d in drafts) / sum(d[0] for d in drafts) if drafts else None
-    out["tok_per_cycle"] = 1 + sum(s[1] for _, s in spec) / cycles if cycles else None
-    fast = [(r, s) for r, s in spec if (r.get("tokens") or 0) >= MIN_CYCLE_TOKENS and dec_s(r) > 0]
-    fsecs = sum(dec_s(r) for r, _ in fast)
-    out["cycles_per_s"] = sum(s[0] for _, s in fast) / fsecs if fsecs else None
-    out["ms_per_cycle"] = 1000 / out["cycles_per_s"] if out["cycles_per_s"] else None
+    out.update(R.speculation_stats(all_rs))
     return out
-
-
-def context_rows(runs):
-    """[{bucket, run, index, **context_stats}] for runs = [(name, results list)], bucket-major, runs in order."""
-    per_run = [dict(R.band_groups(completed(results))) for _, results in runs]
-    all_labels = sorted({lb for d in per_run for lb in d}, key=lambda lb: int(lb.split("-", 1)[0]))
-    rows = []
-    for label in all_labels:
-        for i, (name, _) in enumerate(runs):
-            part = per_run[i].get(label)
-            if part:
-                rows.append(dict(context_stats(part), bucket=label, run=name, index=i))
-    return rows
 
 
 def append_rows(runs):
@@ -194,7 +169,7 @@ def has_spec(entries):
     """True when some request carries speculative-decoding cycle figures."""
     for e in entries:
         for r in e["results"].values():
-            if speculation(r):
+            if R.speculation(r):
                 return True
     return False
 

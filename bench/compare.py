@@ -102,10 +102,6 @@ def baseline_entry(base_run, name=None):
                             path=base_run.path)
 
 
-def pct(values, q):
-    return F.pct(values, q)
-
-
 MIN_RECORDED_OUTPUT_REQS = 5
 
 
@@ -137,14 +133,14 @@ def stats(results):
     cl = perf.clock_ok(ran)  # client-clock figures leave out requests during which the server paused
     s["paused_note"] = perf.paused_note(ran)
     s["wall_s"] = sum(ms(r, "total_ms") for r in cl) / 1000
-    s["ttft_p50"], s["ttft_p90"] = (pct([ms(r, "ttft_ms") / 1000 for r in cl], q) for q in (0.5, 0.9))
+    s["ttft_p50"], s["ttft_p90"] = (F.pct([ms(r, "ttft_ms") / 1000 for r in cl], q) for q in (0.5, 0.9))
     ttfa_vals = [r["ttfa_ms"] / 1000 for r in cl if r.get("ttfa_ms") is not None]
-    s["ttfa_p50"], s["ttfa_p90"] = (pct(ttfa_vals, q) for q in (0.5, 0.9))
+    s["ttfa_p50"], s["ttfa_p90"] = (F.pct(ttfa_vals, q) for q in (0.5, 0.9))
     s["ttfa_differs"] = any(r.get("ttfa_ms") is not None and r["ttfa_ms"] != (r.get("ttft_ms") or 0) for r in cl)
-    s["e2e_p50"], s["e2e_p90"] = (pct([ms(r, "total_ms") / 1000 for r in cl], q) for q in (0.5, 0.9))
+    s["e2e_p50"], s["e2e_p90"] = (F.pct([ms(r, "total_ms") / 1000 for r in cl], q) for q in (0.5, 0.9))
     gap_reqs = [r["gaps"] for r in cl if isinstance(r.get("gaps"), dict)]
-    s["gap_p50_ms"] = pct([g.get("p50_ms") for g in gap_reqs], 0.5)
-    s["gap_p99_ms"] = pct([g.get("p99_ms") for g in gap_reqs], 0.5)
+    s["gap_p50_ms"] = F.pct([g.get("p50_ms") for g in gap_reqs], 0.5)
+    s["gap_p99_ms"] = F.pct([g.get("p99_ms") for g in gap_reqs], 0.5)
     max_vals = [g["max_ms"] for g in gap_reqs if g.get("max_ms") is not None]
     s["gap_max_ms"] = max(max_vals) if max_vals else None
     s["gap_over_1s_reqs"] = sum(1 for g in gap_reqs if (g.get("over_1s") or 0) > 0) if gap_reqs else None
@@ -163,9 +159,11 @@ def stats(results):
     s["client_tps"] = out_cl / gen_s if gen_s else None  # output tokens over generation time, client clock
     s["e2e_tps"] = out_cl / s["wall_s"] if s["wall_s"] else None  # over the whole request time, prefill included
     s["drops"] = sum(1 for r in ran if r.get("eval_result") != "FAIL" and r.get("native_decode_tps") is None)
-    s["native_dec_p25"], s["native_dec_p75"] = (pct([r.get("native_decode_tps") for r in ran], q) for q in (0.25, 0.75))
-    s["native_dec_p50"] = pct([r.get("native_decode_tps") for r in ran], 0.5)
-    s["native_pre_p50"] = pct([r.get("native_prefill_tps") for r in ran], 0.5)
+    s["native_dec_p25"], s["native_dec_p75"] = (
+        F.pct([r.get("native_decode_tps") for r in ran], q) for q in (0.25, 0.75)
+    )
+    s["native_dec_p50"] = F.pct([r.get("native_decode_tps") for r in ran], 0.5)
+    s["native_pre_p50"] = F.pct([r.get("native_prefill_tps") for r in ran], 0.5)
     drafts = [d for d in map(R.draft_counts, ran) if d]
     s["draft_acc"] = 100 * sum(d[1] for d in drafts) / sum(d[0] for d in drafts) if drafts else None
     rs = R.reasoning_stats(ran)

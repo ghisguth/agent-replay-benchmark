@@ -158,9 +158,10 @@ class Pause(unittest.TestCase):
             self.assertEqual(s["native_dec_p50"], 30.0)  # server-native figures stay
             self.assertEqual(s["paused_note"], "1 request excluded from client-clock figures: the server paused "
                                                "(client TTFT 257s vs server 16.6s)")
-            rows = perf.context_rows([("m", res)])
-            self.assertEqual(sum(r["requests"] for r in rows), 3)
-            self.assertEqual([r["decode_tps"] for r in rows if r["bucket"] == "64-96k"], [None])
+            from bench import results as R
+            groups = R.band_groups(res)
+            self.assertEqual(sum(perf.context_stats(part)["requests"] for _, part in groups), 3)
+            self.assertEqual([perf.context_stats(part)["decode_tps"] for lb, part in groups if lb == "64-96k"], [None])
             self.assertEqual(sum(r["requests"] for r in perf.append_rows([("m", res)])), 2)
             code_out, _, code = run_code("--state", self.make_state(d), "--no-mdcat")
             self.assertEqual(code, 0)
