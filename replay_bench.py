@@ -11,7 +11,7 @@ import os
 import sys
 import textwrap
 
-from bench import auth, device, gate, leaderboard, paths, reference, report, state
+from bench import auth, device, gate, leaderboard, paths, reference, report, scrub, state
 from bench.cases import depth as depth_cases
 from bench.cases import replay as replay_cases
 from bench.cli_args import (
@@ -358,6 +358,17 @@ def build_parser():
                         "(see README, Comparing runs)")
     g.add_argument("--resume", metavar="FILE",
                    help="Continue an interrupted run from its state file\nnot with: --state, --state-file, --no-save-state, --compare-state, --reference, --dry-run, --list\n(see README, State files)")
+    g.add_argument("--export-state", metavar="NAME", dest="export_state", default=None,
+                   help="Write a scrubbed copy of a saved state file for sharing (NAME resolves like --state); "
+                        "replaces host names, shortens argv paths, strips home/user paths and scans for PII\n"
+                        "default output: <name>.shared.jsonl in the current directory (use -o FILE or -o - for stdout)")
+    g.add_argument("-o", metavar="FILE", dest="export_output", default=None,
+                   help="Output path for --export-state (`-` for stdout; never overwrites the source)")
+    g.add_argument("--no-device", action="store_true", dest="no_device",
+                   help="Drop device and client_device from the header (with: --export-state)")
+    g.add_argument("--no-answers", action="store_true", dest="no_answers",
+                   help="Drop model content and tool_calls from every result, keeping timings and verdicts "
+                        "(with: --export-state)")
 
     g = parser.add_argument_group("Comparison")
     g.add_argument("--compare-state", metavar="FILE", dest="compare_state",
@@ -658,6 +669,18 @@ def _main(argv=None):
         args, resume = apply_resume(parser, args, argv)
     report.set_nerd_font(True if args.icons else (False if args.no_nerd_font else None))
     report.set_all_anomalies(args.all_anomalies)  # _main runs many times in one process (the tests): never inherit
+
+    if args.export_state is not None:
+        src = resolve_state(args.export_state, STATES_DIR)
+        scrub.export_state_file(src, args.export_output, path_options=scrub.path_options(parser),
+                                no_device=args.no_device, no_answers=args.no_answers)
+        return
+    if args.export_output is not None:
+        parser.error("-o needs --export-state")
+    if args.no_device:
+        parser.error("--no-device needs --export-state")
+    if args.no_answers:
+        parser.error("--no-answers needs --export-state")
 
     _check_leaderboard_flags(parser, args)
     if args.leaderboard is not None:

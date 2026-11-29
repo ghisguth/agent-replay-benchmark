@@ -70,6 +70,12 @@ class Reference:
                 for cid, m in results.items()}
 
 
+def check_answers(header, label):
+    """Raise UserError when a run was exported with --no-answers and cannot be judged with --reference."""
+    if (header or {}).get("answers") is False:
+        raise UserError("--reference: %s was exported with --no-answers and has no answers to compare" % label)
+
+
 def load_reference(path, suite=None, sha=None, match="step", name=None, vocab=None):
     """The Reference of a state file, checking suite and fixture when given; a UserError for a case suite (smoke,
     sanity, toolcall) or an empty file. `name` names this run's fixture in the message of a mismatch; `vocab` is
@@ -84,6 +90,8 @@ def load_reference(path, suite=None, sha=None, match="step", name=None, vocab=No
         check_baseline(baseline, suite, sha, flag="--reference", name=name)
     if not baseline.models:
         raise UserError("--reference: %s holds no run" % path)
+    for block in baseline.models.values():
+        check_answers(block.header, path)
     return Reference(baseline, match, vocab=vocab)
 
 

@@ -24,29 +24,32 @@ Afterwards a regular source file under states/ is replaced by a relative symlink
 original is moved to states/review/refs-originals/ (not with --dry-run, for a symlink, or for a file outside states/).
 """
 import argparse
-import hashlib
 import json
 import os
-import re
 import sys
-from urllib.parse import urlparse
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import build_checks  # noqa: E402
-import pii_patterns  # noqa: E402
 
+from bench import scrub as scrub_mod  # noqa: E402 the repo root is put on sys.path above
 from bench import state  # noqa: E402 the repo root is put on sys.path above
 from bench.cases import replay  # noqa: E402 the repo root is put on sys.path above
+from bench.scrub import (  # noqa: E402,F401 the repo root is put on sys.path above
+    LOCAL_HOSTS,
+    LOCAL_NAME_RX,
+    PLACEHOLDER_RX,
+    assign,
+    collect_hosts,
+    header_hosts,
+    scrub,
+)
 
 REFS_DIR = os.path.join(ROOT, "fixtures", "refs")
 SAMPLES_DIR = os.path.join(ROOT, "fixtures", "samples")
 STATES_DIR = os.path.join(ROOT, "states")
 HOSTS_FILE = os.path.join(ROOT, "sources", "hosts.json")
-LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-LOCAL_NAME_RX = re.compile(r"\b[A-Za-z0-9-]+\.(?:local|lan|home|localdomain)\b\.?")
-PLACEHOLDER_RX = re.compile(r"^host-")
 
 # Allowed scan hits, by pattern name: a predicate on the matched value.
 FOOD_WORDS = {"sambal"}
@@ -55,33 +58,6 @@ ALLOWED = {
     "id:home path": lambda v: v == "/Users/standard.analyst",  # the fixture's redacted home
     "id:hostname": lambda v: bool(PLACEHOLDER_RX.match(v)) or v.lower() == "macbook" or v.lower() in FOOD_WORDS,
 }
-
-
-def header_hosts(text):
-    """Host names of the run header (first line): endpoint, backend, argv URLs; localhost and placeholders left out."""
-    try:
-        header = json.loads(text.split("\n", 1)[0])
-    except ValueError:
-        return set()
-    urls = [header.get("endpoint"), header.get("backend")]
-    urls += [a for a in header.get("argv") or [] if isinstance(a, str) and "://" in a]
-    hosts = set()
-    for u in urls:
-        if not isinstance(u, str) or not u:
-            continue
-        try:
-            h = urlparse(u if "://" in u else "//" + u).hostname
-        except ValueError:
-            continue
-        if h:
-            hosts.add(h.lower().rstrip("."))
-    return hosts
-
-
-def collect_hosts(text):
-    hosts = header_hosts(text)
-    hosts |= {m.group(0).rstrip(".").lower() for m in LOCAL_NAME_RX.finditer(text)}
-    return {h for h in hosts if h not in LOCAL_HOSTS and not PLACEHOLDER_RX.match(h)}
 
 
 def load_aliases(path):
@@ -100,34 +76,9 @@ def save_aliases(path, aliases):
         f.write("\n")
 
 
-def assign(host, aliases):
-    """Placeholder of host; with a table (not None) a new host takes the next free host-<n> and is added to it."""
-    if aliases is None:
-        return "host-" + hashlib.sha1(host.encode()).hexdigest()[:8]
-    if host not in aliases:
-        used = set(aliases.values())
-        n = 1
-        while "host-%d" % n in used:
-            n += 1
-        aliases[host] = "host-%d" % n
-    return aliases[host]
-
-
-def scrub(text, aliases):
-    """(scrubbed text, {host: placeholder}); aliases (a dict, or None) gets new hosts added."""
-    found = {}
-    for host in sorted(collect_hosts(text), key=len, reverse=True):
-        placeholder = assign(host, aliases)
-        rx = re.compile(r"(?<![A-Za-z0-9.-])" + re.escape(host) + r"\.?(?![A-Za-z0-9-])", re.I)
-        text, n = rx.subn(placeholder, text)
-        if n:
-            found[host] = placeholder
-    return text, found
-
-
 def blocked_hits(text):
     """[(pattern name, value, count)] of scan hits that are not allowed."""
-    _, examples = pii_patterns.scan_text(text, pii_patterns.patterns())
+    _, examples = scrub_mod.scan_text(text, scrub_mod.patterns())
     out = []
     for name, values in examples.items():
         ok = ALLOWED.get(name)

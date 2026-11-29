@@ -23,7 +23,8 @@ these notes (layout, flags, grading, redaction, servers) is `docs/design.md`.
 Flags are documented in `README.md` and `--help`; the ones that shape a run: `--suite`, `--preset`, `--fixture`,
 `--endpoint`, `--model`, `--first-model`, `--api-key`, `--turns`, `--max-context`, `--no-subagents`, `--depth-warm`,
 `--thinking`, `--temperature`, `--seed`, `--repeat`, `--parallel`, `--parallel-streams`, `--own-compaction`,
-`--save-reasoning`, `--state`, `--state-file`, `--no-save-state`, `--resume`, `--compare-state`, `--reference`,
+`--save-reasoning`, `--state`, `--state-file`, `--no-save-state`, `--resume`, `--export-state` (with `-o`,
+`--no-device`, `--no-answers`), `--compare-state`, `--reference`,
 `--noise-floor`, `--gate`, `--leaderboard` (with `--sort`, `--latest`, `--common`, `--by-band`, `--metric`),
 `--report-format`, `--html`, `--export-cases`, `--all-anomalies`, `--list-fixtures`, `--discover`.
 

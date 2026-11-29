@@ -93,10 +93,10 @@ def sanitize_argv(argv, cwd=None):
             skip = "drop"
         elif t.startswith("--api-key="):
             pass
-        elif t in ("--state-file", "--export-cases"):
+        elif t in ("--state-file", "--export-cases", "--ca-file", "--compare-state", "--reference"):
             out.append(t)
             skip = "path"
-        elif t.startswith(("--state-file=", "--export-cases=")):
+        elif t.startswith(("--state-file=", "--export-cases=", "--ca-file=", "--compare-state=", "--reference=")):
             flag, val = t.split("=", 1)
             out.append("%s=%s" % (flag, clean(val)))
         else:
@@ -673,6 +673,9 @@ def regrade(block, state_path=None):
     header = block.get("header") or {}
     results = block.get("results", {})
     suite = header.get("suite")
+    if header.get("answers") is False:
+        _fill_fallback_notes(results, validator=is_case_suite(suite))
+        return 0, None, "none", None
     if is_case_suite(suite):
         smoke.regrade(results)  # the smoke and sanity cases live in one list; toolcall ids are not in it
         toolcall.regrade(results)

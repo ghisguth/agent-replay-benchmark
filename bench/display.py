@@ -161,10 +161,11 @@ def _judge_by_reference(reference_path, noise_floor_path, raw_results, targets, 
     if noise_floor_path:
         floor = noise.load_floor(noise_floor_path, suite=suite, sha=sha, own=state_mod.own_compaction_flag(h))
     for t in targets:
+        th = t.get("header") or {}
+        reference_mod.check_answers(th, load_state_path or reference_mod.run_label(th))
         t["noise_floor"] = floor
         ref_run = reference.run_for(t["backend"], t["name"])
         raw_results[t["key"]] = reference.judge_all(raw_results[t["key"]], t["backend"], t["name"])
-        th = t.get("header") or {}
         run_name = None if len(targets) == 1 else reference_mod.run_label(th)
         for warning in reference_mod.warnings(ref_run, th, match, run_name=run_name):
             report.warn(warning)
@@ -175,6 +176,7 @@ def _judge_by_reference(reference_path, noise_floor_path, raw_results, targets, 
 def _judge_baseline(base_run, reference, floor, match, warned_floor):
     """Judge the --compare-state baseline against the same reference run."""
     bh = base_run.header
+    reference_mod.check_answers(bh, base_run.path or reference_mod.baseline_name(base_run))
     base_ref = reference.run_for(bh.get("backend"), bh.get("model"))
     base_run.results = reference.judge_all(base_run.results, bh.get("backend"), bh.get("model"))
     base_name = reference_mod.baseline_name(base_run)

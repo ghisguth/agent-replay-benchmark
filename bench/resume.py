@@ -28,6 +28,7 @@ RESUME_PRESENTATION = {  # how the report looks or how the server is reached: th
 RESUME_INCOMPATIBLE = {
     "load_state", "state_file", "no_save_state", "compare_state", "reference", "match", "noise_floor",
     "repeat", "dry_run", "list", "list_fixtures",
+    "export_state", "export_output", "no_device", "no_answers",
     "leaderboard", "sort", "latest", "common", "by_band", "metric",
     "gate",
 }

@@ -28,7 +28,10 @@ with a 256k context runs every preset).
 - **Maintainer tools.** The capture and maintainer tools in `tools/` (and the `make` workflows around them) need a git
   checkout, not a `pipx` install.
 - **State files** record the endpoint host, the client device, the command line (argv) and the model's answers
-  (including tool-call arguments). Look at one before you share it.
+  (including tool-call arguments). Run `replay-bench --export-state NAME` before sharing one: it replaces host names,
+  shortens paths in `argv`, strips your home path and login name, and scans for leftover PII (`-o FILE` or `-o -` for
+  stdout; `--no-device` drops hardware names; `--no-answers` drops model content and tool calls while keeping timings
+  and verdicts).
 
 ---
 
