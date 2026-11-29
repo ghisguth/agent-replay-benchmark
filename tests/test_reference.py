@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -20,6 +21,7 @@ from bench import (
 )
 from bench import reference as ref
 from bench.cases import grading, vocabulary
+from bench.utils import UserError
 
 
 def call(name, **args):
@@ -457,6 +459,39 @@ class WarningsAndCoverage(unittest.TestCase):
         blocks_full = compare.run_blocks(entry_full)
         notes_full = [b for b in blocks_full if isinstance(b, report.Note) and "no reference answer" in str(b)]
         self.assertEqual(notes_full, [])
+
+
+class ReferenceGaps(unittest.TestCase):
+    """The reference's refusals and its "nothing to compare" answers; branches that had no test."""
+
+    def test_a_case_suite_has_no_answers_to_compare(self):  # passes-at-base: uncovered branch
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s.jsonl")
+            header = {"type": "run", "schema": 1, "suite": "smoke", "backend": "h:1", "model": "m",
+                      "endpoint": "http://h:1/v1"}
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(json.dumps(header) + "\n")
+            with self.assertRaisesRegex(UserError, "compares replay answers; the smoke suite has none"):
+                ref.load_reference(path)
+
+    def test_a_run_the_file_does_not_hold_is_not_judged(self):  # passes-at-base: uncovered branch
+        empty = types.SimpleNamespace(pick=lambda backend, model: None, path="empty.jsonl")
+        reference = ref.Reference(empty, "step")
+        self.assertIsNone(reference.run_for("h:1", "m"))
+        results = {"R1": res([call("bash", command="ls")], verdict="WARN", reason="off pattern")}
+        judged = reference.judge_all(results, "h:1", "m")
+        self.assertEqual(judged, results)
+        self.assertIsNot(judged, results)  # a copy: judging never edits the run's own results
+
+    def test_no_reference_run_means_no_warning_and_no_label(self):  # passes-at-base: uncovered branch
+        self.assertIsNone(ref.thinking_warning(None, {"request": {"thinking": "on"}}))
+        self.assertIsNone(ref.own_condition_warning(None, {"own_compaction": True}))
+        self.assertFalse(ref.run_label(None))
+
+    def test_a_missing_number_leaves_its_delta_cell_empty(self):  # passes-at-base: uncovered branch
+        self.assertEqual(ref.delta_text(None, 1.0, "pct"), "")
+        self.assertEqual(ref.delta_text(0.5, None, "ratio"), "")
+        self.assertEqual(ref.delta_text(5, 3, "count"), "+2")
 
 
 if __name__ == "__main__":

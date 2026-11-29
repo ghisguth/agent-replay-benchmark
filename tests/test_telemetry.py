@@ -347,5 +347,86 @@ class TestMlxDspark(unittest.TestCase):
         self.assertEqual(acc["cached_tokens"], 300)
 
 
+class TestFieldMappingBranches(unittest.TestCase):
+    """Server field mappings and malformed-value branches that had no test. Every key is one the module's table (its
+    docstring) names; none is new."""
+
+    def feed(self, chunk, **kw):
+        acc = telemetry.init_acc()
+        telemetry.normalize(chunk, acc, **kw)
+        return acc
+
+    def test_a_chunk_that_is_not_an_object_changes_nothing(self):  # passes-at-base: uncovered branch
+        acc = telemetry.init_acc()
+        self.assertEqual(telemetry.normalize(["usage"], acc), telemetry.init_acc())
+        self.assertIsNone(telemetry._first_field("usage", ("generation_tokens_per_second",)))
+
+    def test_decode_speed_from_generation_duration(self):  # passes-at-base: uncovered branch
+        acc = self.feed({"usage": {"completion_tokens": 100, "generation_duration": 4.0}})
+        self.assertEqual(acc["native_decode_tps"], 25.0)
+        zero = self.feed({"usage": {"completion_tokens": 100, "generation_duration": 0}})
+        self.assertIsNone(zero["native_decode_tps"])  # a zero duration is "not measured", never a rate
+
+    def test_prefill_rate_in_usage_counts_only_the_new_tokens(self):  # passes-at-base: uncovered branch
+        cached = self.feed({"usage": {"prompt_tokens": 1000, "cached_tokens": 600, "prompt_tokens_per_second": 200.0}})
+        self.assertAlmostEqual(cached["native_prefill_tps"], 80.0)  # 200 x (400 uncached / 1000 prompt)
+        cold = self.feed({"usage": {"prompt_tokens": 1000, "prompt_tokens_per_second": 200.0}})
+        self.assertEqual(cold["native_prefill_tps"], 200.0)
+
+    def test_llamacpp_cache_n_fills_the_cached_count(self):  # passes-at-base: uncovered branch
+        acc = self.feed({"timings": {"prompt_n": 100, "cache_n": 900, "predicted_n": 5}})
+        self.assertEqual((acc["prompt_tokens"], acc["cached_tokens"], acc["exact_tokens"]), (100, 900, 5))
+
+    def test_timings_prefill_rate_needs_a_number(self):  # passes-at-base: uncovered branch
+        self.assertIsNone(telemetry.timings_prefill_tps({"prompt_ms": 10}, 100, 0))
+        self.assertEqual(telemetry.timings_prefill_tps({"prompt_per_second": "50", "prompt_ms": "slow"}, 100, 0), 50.0)
+
+    def test_splash_decode_speed_from_the_token_count_and_the_time(self):  # passes-at-base: uncovered branch
+        metrics = {"request_latency": {"first_token_to_done_ms": 2000}, "decode": {"tokens": 100}}
+        self.assertEqual(self.feed({"metrics": metrics})["native_decode_tps"], 50.0)
+        stream_rate = {"request_latency": {"stream_tokens_per_second": 61.5, "first_token_to_done_ms": 2000},
+                       "decode": {"tokens": 100}}
+        self.assertEqual(self.feed({"metrics": stream_rate})["native_decode_tps"], 61.5)  # the server's own rate wins
+
+    def test_splash_prefill_speed_falls_back_to_the_uncached_tokens(self):  # passes-at-base: uncovered branch
+        acc = telemetry.init_acc()
+        acc["prompt_tokens"], acc["cached_tokens"] = 1000, 500
+        telemetry.normalize({"metrics": {"request_latency": {"start_to_first_token_ms": 500}}}, acc)
+        self.assertEqual(acc["native_prefill_tps"], 1000.0)  # 500 new tokens over 0.5 s
+        both = self.feed({"metrics": {"request_latency": {"start_to_first_token_ms": 500},
+                                      "prefill": {"tokens": 250}}})
+        self.assertEqual(both["native_prefill_tps"], 500.0)  # the server's own prefill count wins
+
+    def test_splash_cache_match_fills_a_missing_cached_count(self):  # passes-at-base: uncovered branch
+        acc = self.feed({"metrics": {"cache": {"matched_tokens": 321}}})
+        self.assertEqual(acc["cached_tokens"], 321)
+
+    def test_a_broken_progress_chunk_keeps_the_last_good_reading(self):  # passes-at-base: uncovered branch
+        acc = telemetry.init_acc()
+        good = {"total": 1000, "cache": 100, "processed": 400, "time_ms": 50}
+        telemetry.normalize({"prompt_progress": good}, acc)
+        telemetry.normalize({"prompt_progress": {"total": 1000, "cache": 100, "processed": "x", "time_ms": 60}}, acc)
+        telemetry.normalize({"prompt_progress": {"total": 1000}}, acc)
+        self.assertEqual(acc["last_progress"], good)
+        telemetry.normalize({"kapitsa_progress": {"phase": 1, "prompt_tokens": 1000, "cached_tokens": 100}}, acc)
+        self.assertEqual(acc["last_progress"], good)
+        telemetry.normalize({"kapitsa_progress": {"phase": 1, "prompt_tokens": 1000, "cached_tokens": 100,
+                                                  "processed_tokens": 700}}, acc, current_time=2.0, start_time=1.0)
+        self.assertEqual(acc["last_progress"], {"total": 1000, "cache": 100, "processed": 700, "time_ms": 1000})
+
+    def test_lm_studio_values_that_are_not_numbers_are_ignored(self):  # passes-at-base: uncovered branch
+        acc = self.feed({"stats": {"tokens_per_second": "fast", "time_to_first_token": "soon"}})
+        self.assertIsNone(acc["native_decode_tps"])
+        self.assertIsNone(acc["native_ttft_ms"])
+        ok = self.feed({"stats": {"tokens_per_second": 22.5, "time_to_first_token": 0.5}})
+        self.assertEqual((ok["native_decode_tps"], ok["native_ttft_ms"]), (22.5, 500.0))
+
+    def test_a_single_token_kapitsa_answer_divides_the_whole_decode_time(self):  # passes-at-base: uncovered branch
+        acc = telemetry.init_acc()
+        acc["is_kapitsa"] = True
+        telemetry.finalize(acc, total_duration=1.5, ttft=0.5, token_count=1)
+        self.assertEqual(acc["native_decode_tps"], 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -739,5 +739,109 @@ class NullUsageTest(unittest.TestCase):
         self.assertGreater(m["tokens"], 0)
 
 
+class ErrorKindsAndStreamLines(unittest.TestCase):
+    """The error kind a failed request gets decides whether it is retried, waited for or final; these branches had no
+    test. urlopen is replaced, so nothing is sent."""
+
+    def send(self, **kw):
+        with mock.patch.object(transport.urllib.request, "urlopen", **kw):
+            return transport._send("http://127.0.0.1:1/v1/chat/completions", {"stream": True}, {}, {})
+
+    def test_an_unreachable_server_is_a_transient_error(self):  # passes-at-base: uncovered branch
+        err = self.send(side_effect=transport.urllib.error.URLError("Connection refused"))["error"]
+        self.assertEqual((str(err), err.kind), ("Inference failure: Connection refused", "unreachable"))
+        self.assertTrue(transport.is_transient(err))
+
+    def test_silence_before_the_first_line_is_a_timeout_and_after_it_a_stall(self):  # passes-at-base: uncovered branch
+        err = self.send(side_effect=TimeoutError())["error"]
+        self.assertEqual((str(err), err.kind), ("timeout", "timeout"))
+
+        class GoesQuiet:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def __iter__(self):
+                yield b": keepalive"
+                raise TimeoutError()
+
+        err = self.send(return_value=GoesQuiet())["error"]
+        self.assertEqual((err.kind, str(err).startswith("stalled: no data for")), ("stalled", True))
+        self.assertTrue(transport.is_transient(err))
+
+    def test_a_dropped_connection_is_an_exception_and_not_transient(self):  # passes-at-base: uncovered branch
+        err = self.send(side_effect=ConnectionResetError("reset by peer"))["error"]
+        self.assertEqual((str(err), err.kind), ("Exception: reset by peer", "exception"))
+        self.assertFalse(transport.is_transient(err))
+
+    def test_an_http_error_keeps_its_status_even_when_the_body_cannot_be_read(self):  # passes-at-base: uncovered branch
+        class Unreadable:
+            def read(self, n=-1):
+                raise OSError("closed")
+
+            def close(self):
+                pass
+
+        http_err = transport.urllib.error.HTTPError("http://x", 500, "Internal Server Error", {}, Unreadable())
+        err = self.send(side_effect=http_err)["error"]
+        self.assertEqual((str(err), err.kind, err.status), ("HTTP 500 Internal Server Error", "http", 500))
+        self.assertFalse(transport.is_transient(err))
+
+    def test_busy_is_decided_from_a_saved_error_text_too(self):  # passes-at-base: uncovered branch
+        for text, busy in (("HTTP 429 Too Many Requests", True), ("HTTP 503 Service Unavailable", True),
+                           ("HTTP 500 oops", False), ("Inference failure: refused", False)):
+            self.assertEqual(transport.is_busy_error(text), busy, text)
+
+    def test_a_route_is_rejected_by_status_or_by_an_empty_answer(self):  # passes-at-base: uncovered branch
+        rejected = transport._route_rejected
+        self.assertTrue(rejected({"error": "HTTP 404 Not Found"}))
+        self.assertTrue(rejected({"error": "HTTP 405"}))
+        self.assertFalse(rejected({"error": "HTTP 500 boom"}))
+        self.assertTrue(rejected({"text": "", "tool_calls": None}))  # a 200 with nothing in it
+        for answer in ({"text": "hi"}, {"tool_calls": [{}]}, {"prompt_tokens": 5}, {"tokens": 3}):
+            self.assertFalse(rejected(answer), answer)
+
+    def test_a_server_that_never_comes_back_ends_the_retries(self):  # passes-at-base: uncovered branch
+        calls = []
+
+        def send():
+            calls.append(1)
+            return {"error": transport.TransportError("Inference failure: refused")}
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            m = transport.query_with_retry(send, "http://x/v1/chat/completions", wait_fn=lambda url: False)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("no answer for", m["error"])
+        self.assertTrue(m["error"].startswith("server: Inference failure: refused"))
+
+    def test_lines_that_are_not_json_objects_are_skipped(self):  # passes-at-base: uncovered branch
+        state = {"lines": 0}
+        acc = transport._StreamAcc(time.time(), 8192, 600, state)
+        lines = [b"data: {broken", b"data: [1, 2]", b": comment", b'data: {"choices": [{"delta": {"content": "ok"}}]}',
+                 b"data: [DONE]"]
+        failure, last, done = transport._consume_stream(iter(lines), acc, state, time.time())
+        self.assertIsNone(failure)
+        self.assertTrue(done)
+        self.assertEqual(acc.text, "ok")
+        self.assertEqual(last, {"choices": [{"delta": {"content": "ok"}}]})
+
+    def test_an_answer_longer_than_an_hour_is_cut(self):  # passes-at-base: uncovered branch
+        state = {"lines": 0}
+        acc = transport._StreamAcc(0.0, 8192, 600, state)
+        failure, _, done = transport._consume_stream(iter([b"data: {}"]), acc, state, time.time() - 3601)
+        self.assertEqual((failure["error"].kind, done), ("timeout", False))
+        self.assertIn("3600s", str(failure["error"]))
+
+    def test_an_unreadable_chunk_size_falls_back_to_the_default(self):  # passes-at-base: uncovered branch
+        snap = {"in_flight": [{"request_id": "r1", "prefill_state": {
+            "phase": "chunk", "tokens_total": 1000, "tokens_done": 500, "cached_tokens": 100, "elapsed_s": 1.5,
+            "chunk_size": "many"}}]}
+        self.assertEqual(transport.mtplx_pp(snap, "r1")["chunk"], 2048)
+        snap["in_flight"][0]["prefill_state"]["chunk_size"] = 512
+        self.assertEqual(transport.mtplx_pp(snap, "r1")["chunk"], 512)
+
+
 if __name__ == "__main__":
     unittest.main()

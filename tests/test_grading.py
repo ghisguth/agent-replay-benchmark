@@ -23,6 +23,7 @@ from bench import paths, results, state, utils  # noqa: E402 bench is only impor
 from bench.cases import (  # noqa: E402
     grading,
     replay,  # noqa: E402
+    vocabulary,
 )
 
 SCHEMA_BASH = {"type": "object", "additionalProperties": False, "required": ["command", "i"],
@@ -1033,6 +1034,66 @@ class ReasoningLoopGradingTests(unittest.TestCase):
 
         (v3, _), m3 = grade(make_case(), "", [bash()], reasoning_chars=5000, reasoning_repeat=self.VARIED)
         self.assertEqual((v3, m3["notes"]), ("PASS", []))
+
+
+class VerdictDecisions(unittest.TestCase):
+    """Branches of grading.py that decide a verdict, a note or a target match and had no test."""
+
+    def test_an_unknown_note_code_is_refused(self):  # passes-at-base: uncovered branch
+        with self.assertRaises(ValueError):
+            grading.make_note("not_a_code", "x")
+
+    def test_schema_alternatives_need_one_matching_shape(self):  # passes-at-base: uncovered branch
+        schema = {"anyOf": [{"type": "string"}, {"type": "array"}]}
+        self.assertEqual(grading.schema_problems(schema, "x", "tasks"), [])
+        self.assertEqual(grading.schema_problems(schema, ["x"], "tasks"), [])
+        self.assertEqual(grading.schema_problems(schema, {"a": 1}, "tasks"),
+                         ["tasks: matches none of the allowed shapes"])
+        self.assertEqual(grading.schema_problems({"oneOf": [{"type": "number"}]}, True, ""),
+                         ["arguments: matches none of the allowed shapes"])
+        self.assertEqual(grading.schema_problems(None, "anything", "x"), [])  # no schema, nothing to break
+
+    def test_types_are_named_in_a_schema_problem(self):  # passes-at-base: uncovered branch
+        case = make_case()
+        for bad, named in (([], "array"), ({}, "object"), (None, "null"), (True, "boolean")):
+            (_, _), m = grade(case, "", [call("task", {"tasks": [{"id": "a"}], "i": bad})])
+            text = next(n["text"] for n in m["notes"] if n["code"] == "schema")
+            self.assertIn("i: %s, expected string" % named, text)
+
+    def test_a_write_that_cannot_be_parsed_at_all_warns_not_python(self):  # passes-at-base: uncovered branch
+        case = make_case(recorded=("write",))
+        with mock.patch.object(grading.ast, "parse", side_effect=ValueError("null bytes")):
+            (v, r), m = grade(case, "", [call("write", {"path": "a.py", "content": "x = 1"})])
+        self.assertEqual(v, "WARN")
+        self.assertEqual(r, "write a.py: not Python")
+        self.assertEqual([n["code"] for n in m["notes"]], ["write_syntax"])
+
+    def test_looping_thinking_in_a_good_compaction_warns(self):  # passes-at-base: uncovered branch
+        case = make_case("main/c0", "compaction", (), content=BODY)
+        (v, _), m = grade(case, BODY, None, reasoning_chars=5000, reasoning_repeat=ReasoningLoopGradingTests.LINE_LOOP)
+        self.assertEqual(v, "WARN")
+        self.assertEqual([n["code"] for n in m["notes"]], ["thinking_repeat"])
+
+    def test_no_fixture_or_entry_means_no_working_directory(self):  # passes-at-base: uncovered branch
+        self.assertEqual(grading.entry_cwd(None, {"messages": [0]}), "")
+        self.assertEqual(grading.entry_cwd({"messages": [{}]}, None), "")
+
+    def test_patch_targets_match_on_the_set_of_files(self):  # passes-at-base: uncovered branch
+        vocab = vocabulary.from_checks({"vocabulary": {"tools": {
+            "apply_patch": {"category": "change", "target": {"kind": "patch", "arg": "patch"}}}}})
+
+        def patch_call(*files):
+            hunks = "".join("*** Update File: %s\n@@\n-a\n+b\n" % f for f in files)
+            text = "*** Begin Patch\n" + hunks + "*** End Patch"
+            return {"id": "p", "type": "function",
+                    "function": {"name": "apply_patch", "arguments": json.dumps({"patch": text})}}
+
+        acc = {"tools": ["apply_patch"], "patch": [["src/a.py", "src/b.py"]]}
+        check = grading.check_accepted_target
+        self.assertEqual(check([patch_call("src/b.py", "src/a.py")], acc, vocab=vocab), (True, True))
+        self.assertEqual(check([patch_call("src/a.py")], acc, vocab=vocab), (True, False))
+        self.assertEqual(check([patch_call("./src/a.py", "src/b.py")], acc, vocab=vocab), (True, True))
+        self.assertEqual(check([patch_call("src/a.py")], {"tools": ["apply_patch"]}, vocab=vocab), (True, None))
 
 
 if __name__ == "__main__":

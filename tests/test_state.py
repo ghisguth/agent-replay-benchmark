@@ -1093,5 +1093,123 @@ class DisplayOrderTest(unittest.TestCase):
         self.assertEqual(pos, sorted(pos))
 
 
+class StateFileDecisions(unittest.TestCase):
+    """What a state file's reader and writer decide on bad input: the error it names, the header it gives up on, the
+    fixture state it reports. Branches that had no test."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = self.tmp.name
+
+    def write(self, name, text):
+        path = os.path.join(self.dir, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_a_header_for_a_fixture_that_cannot_be_read_records_no_sha256(self):  # passes-at-base: uncovered branch
+        header = state.make_header("coding", TARGET, fixture_path=os.path.join(self.dir, "gone.json.gz"))
+        self.assertEqual(header["fixture"], {"file": "gone.json.gz", "sha256": None})
+
+    def test_first_header_gives_up_on_anything_that_is_not_a_json_object(self):  # passes-at-base: uncovered branch
+        self.assertIsNone(state.first_header(os.path.join(self.dir, "missing.jsonl")))
+        self.assertIsNone(state.first_header(self.write("text.jsonl", "not json\n")))
+        self.assertIsNone(state.first_header(self.write("list.jsonl", "[1, 2]\n")))
+        self.assertEqual(state.first_header(self.write("ok.jsonl", "\n" + json.dumps({"type": "run"}) + "\n")),
+                         {"type": "run"})  # a blank first line is skipped
+
+    def test_a_model_without_a_name_has_no_label(self):  # passes-at-base: uncovered branch
+        self.assertIsNone(state.model_label(None))
+        self.assertEqual(state.model_label(""), "")
+
+    def test_a_state_file_that_cannot_be_read_is_one_error_line(self):  # passes-at-base: uncovered branch
+        with self.assertRaisesRegex(UserError, "cannot read state file .*missing.jsonl"):
+            state.read_blocks(os.path.join(self.dir, "missing.jsonl"))
+        binary = os.path.join(self.dir, "bin.jsonl")
+        with open(binary, "wb") as f:
+            f.write(b"\xff\xfe\x00\x80")
+        with self.assertRaisesRegex(UserError, "is not a state file \\(not text\\)"):
+            state.read_blocks(binary)
+
+    def test_blank_lines_between_records_are_ignored(self):  # passes-at-base: uncovered branch
+        header = {"type": "run", "schema": 1, "suite": "smoke", "backend": "h:1", "model": "m"}
+        path = self.write("blank.jsonl", json.dumps(header) + "\n\n   \n" + json.dumps(state.end_record({})) + "\n")
+        blocks = state.read_blocks(path)
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0]["results"], {})
+
+    def test_a_run_without_an_endpoint_cannot_be_resumed(self):  # passes-at-base: uncovered branch
+        header = {"type": "run", "schema": 1, "suite": "smoke", "backend": "h:1", "model": "m"}
+        path = self.write("noend.jsonl", json.dumps(header) + "\n")
+        with self.assertRaisesRegex(UserError, "records no endpoint and cannot be resumed"):
+            state.load_resume(path)
+
+    def test_a_header_without_a_sha256_cannot_match_a_fixture(self):  # passes-at-base: uncovered branch
+        write_fixture(synthetic_fixture(), self.dir, "fx.json.gz")
+        path = os.path.join(self.dir, "s.jsonl")
+        header = {"fixture": {"file": "fx.json.gz", "sha256": None}}
+        self.assertEqual(state.fixture_lookup(header, path), ("changed", "fx.json.gz", None))
+        self.assertEqual(state.fixture_lookup({"fixture": {"file": "nowhere.json.gz", "sha256": "ab"}}, path)[0],
+                         "missing")
+
+    def test_a_header_with_no_fixture_is_not_a_second_fixture(self):  # passes-at-base: uncovered branch
+        self.assertTrue(state.fixture_is_default({"suite": "smoke"}))
+        self.assertTrue(state.fixture_is_default(None))
+
+    def test_a_reference_is_only_accepted_from_a_sidecar_that_lists_it(self):  # passes-at-base: uncovered branch
+        self.assertFalse(state._is_accepted_ref({"refs": ["a.jsonl"]}, None))
+        self.assertFalse(state._is_accepted_ref(None, "a.jsonl"))
+        self.assertFalse(state._is_accepted_ref("sidecar", "a.jsonl"))
+
+    def test_an_unreadable_explicit_fixture_is_an_error(self):  # passes-at-base: uncovered branch
+        blocks = [{"header": {"fixture": {"file": "fx.json.gz", "sha256": "ab"}}}]
+        state.set_explicit_fixture(os.path.join(self.dir, "gone.json.gz"), checked=True)
+        self.addCleanup(lambda: state.set_explicit_fixture(None))
+        with self.assertRaisesRegex(UserError, "cannot read fixture .*gone.json.gz"):
+            state.check_explicit_fixture(blocks, "s.jsonl")
+
+    def test_the_writer_takes_text_records_and_refuses_a_closed_file(self):  # passes-at-base: uncovered branch
+        path = os.path.join(self.dir, "w.jsonl")
+        with state.StateWriter(path) as w:
+            w.write('{"type": "run"}')
+            w.write('{"type": "end"}\n')
+            w.write(7)  # anything else goes in as JSON
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), '{"type": "run"}\n{"type": "end"}\n7\n')
+        with self.assertRaisesRegex(RuntimeError, "closed StateWriter"):
+            w.write({"type": "late"})
+
+    def test_a_text_that_does_not_end_in_its_calls_is_kept_whole(self):  # passes-at-base: uncovered branch
+        calls = [{"id": "c1", "function": {"name": "bash"}}]
+        self.assertEqual(state._strip_calls("answer\n" + json.dumps(calls), calls), "answer")
+        self.assertEqual(state._strip_calls("answer", calls), "answer")
+
+    def test_a_target_carries_the_model_info_of_its_header(self):  # passes-at-base: uncovered branch
+        info = {"quant": "Q4_K_M"}
+        target = state._target("h:1", "m", "http://h:1/v1/chat/completions", 4096, "h:1::m",
+                               {"model_info": info, "server": {"name": "s"}, "device": {"gpu": "g"}})
+        self.assertEqual((target["model_info"], target["backend_info"], target["device"]),
+                         (info, {"name": "s"}, {"gpu": "g"}))
+        bare = state._target("h:1", "m", "http://h:1/v1/chat/completions", 4096, "h:1::m", {})
+        self.assertNotIn("model_info", bare)
+
+    def test_a_failed_fsync_does_not_lose_the_line(self):  # passes-at-base: uncovered branch
+        path = os.path.join(self.dir, "f.jsonl")
+        with mock.patch.object(state.os, "fsync", side_effect=OSError("not supported")):
+            with state.StateWriter(path) as w:
+                w.write({"type": "run"})
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), '{"type": "run"}\n')
+
+    def test_flushing_all_writers_survives_one_that_fails(self):  # passes-at-base: uncovered branch
+        path = os.path.join(self.dir, "x.jsonl")
+        w = state.StateWriter(path)
+        self.addCleanup(w.close)
+        with mock.patch.object(w, "close", side_effect=OSError("disk gone")) as closing:
+            state.flush_all()
+        closing.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
