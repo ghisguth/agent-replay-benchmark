@@ -13,9 +13,9 @@ import re
 import sys
 import zlib
 
-from .. import paths, transport
+from .. import paths, report, transport
 from ..prompt_format import prompt_format
-from ..utils import UserError, file_sha256
+from ..utils import UserError, file_sha256, is_case_suite, same_suite
 from . import depth
 
 DEFAULT_FIXTURES = {"coding": "conv-3.json.gz", "judge": "judge.json.gz"}  # file names in paths.FIXTURES_DIR
@@ -225,7 +225,7 @@ MAX_GEN_SECONDS = 1800
 SKIP_RESERVE = 4096
 
 
-_warned_fixture_sha = set()
+_warned_no_sidecar = set()
 
 
 def checks_path(fixture_path):
@@ -233,39 +233,84 @@ def checks_path(fixture_path):
     return os.path.join(os.path.dirname(str(fixture_path)), fixture_stem(fixture_path) + ".checks.json")
 
 
-def load_checks(fixture_path):
-    """The fixture's expectations from its .checks.json sidecar ({} when there is none)."""
+def grades_with_sidecar(suite):
+    """Whether a suite's expectations come from a .checks.json sidecar: judge grades from the fixture itself and the
+    case suites have no fixture, so neither is missing anything when no sidecar fits. An unknown suite is taken as a
+    replay suite that does use one."""
+    return not is_case_suite(suite) and not same_suite(suite, "judge")
+
+
+def find_checks(fixture_path, suite=None):
+    """(sidecar path, checks) of a fixture, matched by its content, not only by its name:
+
+    1. the sidecar named after the fixture (``conv-3.json.gz`` -> ``conv-3.checks.json`` beside it), used when it has
+       no `fixture_sha256` or that sha256 is the fixture's;
+    2. otherwise the first ``*.checks.json`` under paths.FIXTURES_DIR whose `fixture_sha256` is the fixture's, so a
+       renamed copy of a shipped fixture grades with the expectations of its content;
+    3. otherwise (None, {}), and for a suite that grades with a sidecar one `warning:` line on stderr naming the
+       fixture and saying that grading runs without a sidecar, printed once per fixture path.
+
+    `suite` (the fixture's own suite, or the run's) is only needed for that warning.
+    """
+    path = checks_path(fixture_path)
     try:
-        with open(checks_path(fixture_path), "r", encoding="utf-8") as f:
-            return json.load(f)
+        sha = file_sha256(fixture_path)
+    except OSError:
+        return None, {}  # no fixture file: no digest for a sidecar to match
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            checks = json.load(f)
+        expected = checks.get("fixture_sha256")
+        if expected is None or expected == sha:
+            return path, checks
     except FileNotFoundError:
-        return {}
+        pass
+
+    try:
+        names = sorted(os.listdir(paths.FIXTURES_DIR))
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".checks.json"):
+            continue
+        candidate = os.path.join(paths.FIXTURES_DIR, name)
+        if candidate == path:
+            continue
+        try:
+            with open(candidate, "r", encoding="utf-8") as f:
+                checks = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if checks.get("fixture_sha256") == sha:
+            return candidate, checks
+
+    if grades_with_sidecar(suite):
+        key = os.path.abspath(str(fixture_path))
+        if key not in _warned_no_sidecar:
+            _warned_no_sidecar.add(key)
+            report.warn(f"{os.path.basename(str(fixture_path))}: no sidecar matches its sha256 "
+                        f"({sha[:8]}); grading without expectations")
+    return None, {}
 
 
-def load_fixture(path):
-    """The fixture dict from a .json or .json.gz file, with its sidecar under the `checks` key.
+def load_checks(fixture_path, suite=None):
+    """The fixture's expectations from its sidecar ({} when none fits it); see find_checks for how one is found."""
+    return find_checks(fixture_path, suite)[1]
+
+
+def load_fixture(path, suite=None):
+    """The fixture dict from a .json or .json.gz file, with its sidecar under the `checks` key: `find_checks` finds
+    it by name, then by the fixture's sha256, and `checks` is {} when nothing fits.
 
     Only `turns` and `messages` are required; everything else a fixture may carry (`counts`, `suite`, `case`,
     `model`, `provider`, `session_id`, the optional `title`, `description`, `agent` and `language`) is read where it
-    is used and skipped when absent.
+    is used and skipped when absent. `suite` is the suite the run is doing, which decides the missing-sidecar warning
+    when the fixture gives no `suite` of its own.
     """
     opener = gzip.open if str(path).endswith(".gz") else open
     with opener(path, "rb") as f:
         fixture = json.loads(f.read().decode("utf-8"))
-    checks = load_checks(path)
-    if checks:
-        expected_sha = checks.get("fixture_sha256")
-        if expected_sha:
-            actual_sha = file_sha256(path)
-            if expected_sha != actual_sha:
-                cpath = checks_path(path)
-                if cpath not in _warned_fixture_sha:
-                    _warned_fixture_sha.add(cpath)
-                    print(f"warning: {os.path.basename(cpath)}: fixture sha256 mismatch ({expected_sha[:8]} vs {actual_sha[:8]}); ignoring accepted steps", file=sys.stderr)
-                checks.pop("accepted", None)
-                checks.pop("accepted_targets", None)
-                checks.pop("accepted_ref_files", None)
-        fixture["checks"] = checks
+    fixture["checks"] = load_checks(path, suite or fixture.get("suite"))
     return fixture
 
 

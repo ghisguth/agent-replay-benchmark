@@ -535,7 +535,7 @@ def _select_cases(mode, target_test_ids, replay, out, warm=False):
         except ValueError as missing:
             raise UserError("test ID(s) not found: %s" % missing)
     try:
-        fixture = replay_cases.load_fixture(replay["fixture"])
+        fixture = replay_cases.load_fixture(replay["fixture"], suite=mode)
     except (OSError, ValueError) as e:
         raise UserError("cannot read fixture %s: %s" % (replay["fixture"], getattr(e, "strerror", None) or e))
     selected = replay_cases.select_entries(
@@ -561,12 +561,12 @@ def _own_compaction(replay, fixture, test_cases):
                                       name=replay_cases.fixture_stem(replay["fixture"]))
 
 
-def _fixture_vocab(replay):
+def _fixture_vocab(replay, suite=None):
     """The tool vocabulary of the run's fixture (its checks sidecar), for --reference target matching; None for
     the built-in one (no replay, or no sidecar)."""
     if not replay or not replay.get("fixture"):
         return None
-    return vocabulary.Vocabulary.from_checks(replay_cases.load_checks(replay["fixture"]))
+    return vocabulary.Vocabulary.from_checks(replay_cases.load_checks(replay["fixture"], suite))
 
 
 def _load_floor(noise_floor_path, reference_path, mode, fixture_sha, replay):
@@ -719,7 +719,7 @@ def run_benchmark(mode, target_test_ids=None,
     reference = None
     if reference_path:
         reference = reference_mod.load_reference(reference_path, mode, fixture_sha, match, name=fixture_label,
-                                                 vocab=_fixture_vocab(replay))
+                                                 vocab=_fixture_vocab(replay, mode))
     floor = _load_floor(noise_floor_path, reference_path, mode, fixture_sha, replay)
     test_cases, selection_summary, fixture = _select_cases(mode, target_test_ids, replay, out, warm=depth_warm)
     own_compaction = _own_compaction(replay, fixture, test_cases) if replay and replay.get("own_compaction") else None

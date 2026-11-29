@@ -29,6 +29,7 @@ from bench import (  # noqa: E402 needs sys.path set above
     report,
     resume,
     state,
+    utils,
 )
 from bench import fmt as F  # noqa: E402 needs sys.path set above
 from bench import results as R  # noqa: E402 needs sys.path set above
@@ -309,11 +310,69 @@ class JsonAndCsvEdgeTests(unittest.TestCase):
 
         fx = write_fixture(synthetic_fixture(), self.tmp.name)
         out, err = run_main("--suite", "coding", "--dry-run", "--fixture", fx, "--report-format", "json")
-        self.assertEqual(err, "")
+        self.assertEqual(err, "warning: fx.json.gz: no sidecar matches its sha256 "
+                              f"({utils.file_sha256(fx)[:8]}); grading without expectations\n")
         dry_doc = json.loads(out)
         self.assertEqual(dry_doc["format"], 1)
         self.assertEqual(len(dry_doc["cases"]), 10)
         self.assertEqual(dry_doc["cases"][0]["id"], "R001_main_e0_t000")
+
+    def test_a_fixture_no_sidecar_matches_warns_once_on_stderr_only(self):
+        """The `warning:` about a missing sidecar goes to stderr; stdout stays the JSON document."""
+        fx = write_fixture(synthetic_fixture(), self.tmp.name, "homegrown.json.gz")
+        out, err = run_main("--suite", "coding", "--dry-run", "--fixture", fx, "--report-format", "json")
+        warns = [ln for ln in err.splitlines() if ln.startswith("warning:")]
+        self.assertEqual(len(warns), 1, err)
+        self.assertIn("homegrown.json.gz", warns[0])
+        self.assertIn("no sidecar", warns[0])
+        doc = json.loads(out)
+        self.assertEqual(doc["format"], 1)
+        self.assertEqual(len(doc["cases"]), 10)
+        self.assertEqual(doc["cases"][0]["id"], "R001_main_e0_t000")
+        out, err = run_main("--suite", "coding", "--dry-run", "--fixture", fx, "--report-format", "json")
+        self.assertEqual(err, "")  # the same fixture path warns once per process
+
+    # passes-at-base: BASE never warns about a sidecar at all; this guards the suite threaded into --dry-run
+    def test_a_judge_dry_run_of_a_suite_less_fixture_warns_nothing(self):
+        """--dry-run reads the fixture with the suite the run names, so judge stays silent without a suite key."""
+        fx = synthetic_fixture()
+        fx.pop("suite", None)
+        path = write_fixture(fx, self.tmp.name, "judge-shaped.json.gz")
+        out, err = run_main("--suite", "judge", "--dry-run", "--fixture", path, "--report-format", "json")
+        self.assertEqual(err, "")
+        self.assertEqual(len(json.loads(out)["cases"]), 10)
+
+    # passes-at-base: judge's expectations live in the fixture, so it warns about none
+    def test_judge_dry_run_warns_about_no_sidecar_never(self):
+        out, err = run_main("--suite", "judge", "--dry-run", "--report-format", "json")
+        self.assertNotIn("warning:", err)
+        self.assertEqual(json.loads(out)["format"], 1)
+
+    def test_a_reference_run_of_a_sidecar_less_fixture_warns_once(self):
+        """--reference reads the fixture's vocabulary too: the missing sidecar is said there, once per fixture."""
+        fx = write_fixture(synthetic_fixture(), self.tmp.name, "homegrown.json.gz")
+        first = os.path.join(self.tmp.name, "first.jsonl")
+        warns = []
+        with SplashLike(behaviour) as srv:
+            _, err = run_main("--suite", "coding", "--fixture", fx, "--turns", "1-2", "--endpoint", srv.url,
+                              "--state-file", first, "--no-mdcat")
+            warns += [ln for ln in err.splitlines() if ln.startswith("warning:")]
+            _, err = run_main("--suite", "coding", "--fixture", fx, "--turns", "1-2", "--endpoint", srv.url,
+                              "--reference", first, "--no-save-state", "--no-mdcat")
+            warns += [ln for ln in err.splitlines() if ln.startswith("warning:")]
+        self.assertEqual(len(warns), 1, warns)
+        self.assertIn("homegrown.json.gz", warns[0])
+
+    # passes-at-base: judge's own expectations, so --reference must not make it miss a sidecar
+    def test_a_reference_judge_run_warns_about_no_sidecar_never(self):
+        judge = os.path.join(ROOT, "fixtures", "judge.json.gz")
+        first = os.path.join(self.tmp.name, "judge_ref.jsonl")
+        with SplashLike(behaviour) as srv:
+            run_main("--suite", "judge", "--fixture", judge, "--endpoint", srv.url, "--state-file", first,
+                     "--no-mdcat", stderr=io.StringIO())
+            _, err = run_main("--suite", "judge", "--fixture", judge, "--endpoint", srv.url,
+                              "--reference", first, "--no-save-state", "--no-mdcat")
+        self.assertNotIn("warning:", err)
 
     def test_live_mock_run_json_clean_stdout_and_no_ansi(self):
         fx = write_fixture(synthetic_fixture(), self.tmp.name)

@@ -5,6 +5,12 @@ and state formats, fixtures).
 
 ## [Unreleased]
 
+- Sidecars found by sha256: a fixture's `.checks.json` is looked for by name first, then among the sidecars in
+  `fixtures/` for one whose `fixture_sha256` is the fixture's, so a renamed copy of a shipped fixture grades with the
+  expectations of its content. A fixture no sidecar matches grades without expectations and says so once on stderr
+  (`warning: <fixture>: no sidecar matches its sha256 (…); grading without expectations`), never for `judge` or the
+  case suites; a sidecar under the fixture's own name carrying another fixture's sha256 is no longer read in part.
+
 - Capture any agent: `tools/capture_fixture.py` builds fixture v1 from a `tools/proxy.py` capture directory — chat
   payloads only (side calls and requests whose response carried no answer at all listed with reasons, `--keep` /
   `--skip` on the system prompt's first line, a missing `--names` file or a bad regex reported on one line), streams

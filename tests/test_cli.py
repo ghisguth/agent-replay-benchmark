@@ -700,7 +700,7 @@ class ShowRunOnCustomFixture(unittest.TestCase):
     def test_the_given_fixture_regrades_the_saved_run(self):
         code, out, err = self.show("--fixture", self.fx)
         self.assertIsNone(code)
-        self.assertEqual(err, "")
+        self.assertIn("no sidecar matches its sha256", err)  # own.json.gz has none: the run says so, once
         self.assertIn("✅ PASS", out)
         self.assertNotIn("stale verdict", out)
 
@@ -709,7 +709,7 @@ class ShowRunOnCustomFixture(unittest.TestCase):
         shutil.copyfile(self.path, base)
         code, out, err = self.show("--fixture", self.fx, "--compare-state", base)
         self.assertIsNone(code)
-        self.assertEqual(err, "")
+        self.assertIn("no sidecar matches its sha256", err)  # same fixture, same one warning
         self.assertIn("1 common request", out)  # the baseline's verdicts are graded too
 
     def test_a_fixture_with_another_sha_is_refused_naming_both_digests(self):

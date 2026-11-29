@@ -1061,6 +1061,13 @@ fixtures: `tools/build_checks.py` takes only the runs whose recorded sha256 matc
 and needs two of them. A second fixture gets its own `fixtures/<name>.checks.json` once it has two reference runs
 of its own; nothing about `conv-3` moves because of it.
 
+A fixture's sidecar is matched by its content, not only by its name: the file named after the fixture is used when it
+has no `fixture_sha256` or that digest is the fixture's; otherwise the first `fixtures/*.checks.json` whose
+`fixture_sha256` equals the fixture's is used, so `cp fixtures/conv-3.json.gz /tmp/conv-3-copy.json.gz` grades with
+the same expectations as the shipped fixture. When no sidecar fits, the run says so once on stderr —
+`warning: <fixture>: no sidecar matches its sha256 (…); grading without expectations` — and stdout keeps only the
+report. `judge` keeps its expectations in the fixture itself and the case suites have none, so neither ever says this.
+
 ```bash
 # your run against the quickstart run of Splash with the GGUF model, no server needed for the sample
 python3 replay_bench.py --state states/my_run.jsonl --compare-state coding-quickstart_t0.6_gguf

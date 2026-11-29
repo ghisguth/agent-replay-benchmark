@@ -6,6 +6,7 @@ import json
 import os
 import random
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -18,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_checks  # noqa: E402
 import isolation  # noqa: E402,F401
 
-from bench import results, state  # noqa: E402
+from bench import paths, results, state, utils  # noqa: E402 bench is only importable after the path lines above
 from bench.cases import (  # noqa: E402
     grading,
     replay,  # noqa: E402
@@ -285,11 +286,15 @@ class Sidecar(unittest.TestCase):
         self.assertEqual(replay.checks_path("fixtures/conv-3.json.gz"), "fixtures/conv-3.checks.json")
         self.assertEqual(replay.checks_path("/a/b/x.json"), "/a/b/x.checks.json")
         with tempfile.TemporaryDirectory() as d:
-            fx = {"turns": [], "messages": []}
+            fx = {"suite": "coding", "turns": [], "messages": []}
             path = os.path.join(d, "t.json")
             with open(path, "w") as f:
                 json.dump(fx, f)
-            self.assertNotIn("checks", replay.load_fixture(path))  # absent: generic checks only
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                loaded = replay.load_fixture(path)
+            self.assertEqual(loaded["checks"], {})  # nothing fits it: the expectations are empty
+            self.assertIn("no sidecar", err.getvalue())
             with open(os.path.join(d, "t.checks.json"), "w") as f:
                 json.dump(CHECKS, f)
             self.assertEqual(replay.load_fixture(path)["checks"], CHECKS)
@@ -302,6 +307,103 @@ class Sidecar(unittest.TestCase):
         rule = [r for r in checks["reports"][0]["require"] if r["name"] == "NO-GO class"][0]
         for text in ("**NO-GO class:** `tests`", "**NO-GO class:** tests", "NO-GO class: *work*"):
             self.assertTrue(any(re.search(rx, text) for rx in rule["any"]), text)
+
+    def test_sidecar_found_by_sha_for_a_renamed_fixture(self):
+        """A fixture copy under another name grades with the sidecar that belongs to its content."""
+        shipped = os.path.join(paths.FIXTURES_DIR, "conv-3.checks.json")
+        with tempfile.TemporaryDirectory() as d:
+            copy = os.path.join(d, "conv-3-copy.json.gz")
+            shutil.copyfile(os.path.join(paths.FIXTURES_DIR, "conv-3.json.gz"), copy)
+            self.assertEqual(replay.checks_path(copy), os.path.join(d, "conv-3-copy.checks.json"))
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                path, checks = replay.find_checks(copy)
+                self.assertEqual(replay.load_fixture(copy)["checks"], checks)
+            self.assertEqual(err.getvalue(), "")
+            self.assertEqual(path, shipped)
+            with open(shipped, encoding="utf-8") as f:
+                self.assertEqual(checks, json.load(f))
+            self.assertEqual(checks["fixture_sha256"], utils.file_sha256(copy))
+            self.assertEqual(checks["compaction"]["headings"], HEADINGS)
+            self.assertTrue(checks["accepted"])
+
+    def test_a_name_first_sidecar_of_another_fixture_is_a_miss(self):
+        """fx.checks.json whose fixture_sha256 is not fx's is not used: the fixtures folder is scanned, and the
+        sidecar carrying this fixture's sha256 wins, whatever it is called."""
+        with tempfile.TemporaryDirectory() as d:
+            fxdir = os.path.join(d, "fixtures")
+            os.makedirs(fxdir)
+            fx_path = os.path.join(fxdir, "renamed-coding.json")
+            with open(fx_path, "w", encoding="utf-8") as f:
+                json.dump({"suite": "coding", "turns": [], "messages": []}, f)
+            belongs = {"fixture_sha256": utils.file_sha256(fx_path), "accepted": {"main/0/turn/0": ["look"]}}
+            with open(os.path.join(fxdir, "belongs.checks.json"), "w", encoding="utf-8") as f:
+                json.dump(belongs, f)
+            with open(os.path.join(fxdir, "renamed-coding.checks.json"), "w", encoding="utf-8") as f:
+                json.dump({"fixture_sha256": "0" * 64, "compaction": {"headings": ["Goal"]}}, f)
+            err = io.StringIO()
+            with mock.patch.object(paths, "FIXTURES_DIR", fxdir), contextlib.redirect_stderr(err):
+                path, checks = replay.find_checks(fx_path)
+            self.assertEqual(path, os.path.join(fxdir, "belongs.checks.json"))
+            self.assertEqual(checks, belongs)
+            self.assertEqual(err.getvalue(), "")
+
+    def test_a_fixture_that_is_not_a_file_has_no_checks(self):
+        """A fixture path that does not exist has no digest to match, so nothing is found and nothing is warned
+        about: the CLI already says the fixture was not found."""
+        missing = os.path.join(tempfile.mkdtemp(), "no-such-fixture.json.gz")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(replay.find_checks(missing), (None, {}))
+            self.assertEqual(replay.load_checks(missing), {})
+        self.assertEqual(err.getvalue(), "")
+
+    def test_no_sidecar_fits_warns_once_on_stderr(self):
+        """A replay fixture no sidecar matches says so once on stderr, and `find_checks` is the one place it says it."""
+        with tempfile.TemporaryDirectory() as d:
+            fx_path = os.path.join(d, "homegrown.json")
+            with open(fx_path, "w", encoding="utf-8") as f:
+                json.dump({"suite": "coding", "turns": [], "messages": []}, f)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(replay.find_checks(fx_path), (None, {}))
+                self.assertEqual(replay.load_fixture(fx_path)["checks"], {})
+                self.assertEqual(replay.load_checks(fx_path, "coding"), {})
+            lines = err.getvalue().splitlines()
+            self.assertEqual(len(lines), 1, err.getvalue())
+            self.assertTrue(lines[0].startswith("warning: "), lines[0])
+            self.assertIn("homegrown.json", lines[0])
+            self.assertIn("no sidecar", lines[0])
+            self.assertIn("without expectations", lines[0])
+
+    # passes-at-base: the suite gate keeps judge and the case suites silent
+    def test_suites_without_a_sidecar_warn_nothing(self):
+        for suite in ("judge", "4", "smoke", "sanity", "toolcall", "depth"):
+            with tempfile.TemporaryDirectory() as d:
+                fx_path = os.path.join(d, "fx.json")
+                with open(fx_path, "w", encoding="utf-8") as f:
+                    json.dump({"suite": suite, "turns": [], "messages": []}, f)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    loaded = replay.load_fixture(fx_path)
+                self.assertEqual(loaded["checks"], {}, suite)
+                self.assertEqual(err.getvalue(), "", f"{suite}: {err.getvalue()}")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            shipped = replay.load_fixture(os.path.join(paths.FIXTURES_DIR, "judge.json.gz"))
+        self.assertEqual(shipped["checks"], {})
+        self.assertEqual(err.getvalue(), "")
+
+    def test_the_run_suite_gates_the_warning_when_the_fixture_does_not(self):
+        """A fixture that declares no suite is judged by the suite the run says it is."""
+        with tempfile.TemporaryDirectory() as d:
+            fx_path = os.path.join(d, "judge-shaped.json")
+            with open(fx_path, "w", encoding="utf-8") as f:
+                json.dump({"turns": [], "messages": []}, f)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(replay.load_fixture(fx_path, suite="judge")["checks"], {})
+            self.assertEqual(err.getvalue(), "")
 
 
 class Judge(unittest.TestCase):
@@ -525,9 +627,12 @@ class EntryKeysAndShaTests(unittest.TestCase):
         self.assertEqual(grading.entry_key({"stream": "main", "epoch": 0, "kind": "compaction", "turn": None}), "main/0/compaction/-")
         self.assertEqual(grading.entry_key({"stream": "S1", "epoch": 1, "kind": "turn", "turn": 0}), "S1/1/turn/0")
 
-    def test_sha_mismatch_ignores_accepted_steps_with_warning(self):
+    def test_sha_mismatch_is_a_miss_warns_and_grades_blank(self):
+        """A sidecar under the fixture's own name whose fixture_sha256 is not the fixture's is not used at all: the
+        fixtures folder is scanned, nothing matches, and the run says it grades without a sidecar."""
         with tempfile.TemporaryDirectory() as d:
             fx = {
+                "suite": "coding",
                 "turns": [
                     {"label": "a", "stream": "main", "epoch": 0, "kind": "turn", "turn": 0, "tools": []},
                 ],
@@ -545,14 +650,13 @@ class EntryKeysAndShaTests(unittest.TestCase):
                 }, f)
 
             err = io.StringIO()
-            with contextlib.redirect_stderr(err):
+            with mock.patch.object(paths, "FIXTURES_DIR", d), contextlib.redirect_stderr(err):
                 loaded = replay.load_fixture(fx_path)
 
-            self.assertIn("fixture sha256 mismatch", err.getvalue())
-            self.assertIn("ignoring accepted steps", err.getvalue())
-            # compaction stays, accepted is removed
-            self.assertIn("compaction", loaded["checks"])
-            self.assertNotIn("accepted", loaded["checks"])
+            self.assertIn("no sidecar", err.getvalue())
+            self.assertIn("fx.json", err.getvalue())
+            self.assertIn("without expectations", err.getvalue())
+            self.assertEqual(loaded["checks"], {})  # not a partial read: nothing of the wrong sidecar is kept
 
             # Grade case: in_line is None
             case = replay.make_case(loaded, 1, loaded["turns"][0])

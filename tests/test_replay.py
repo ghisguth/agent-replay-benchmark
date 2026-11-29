@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolation  # noqa: E402,F401
 
 import replay_bench  # noqa: E402
+from bench import utils  # noqa: E402 bench is only importable after the path lines above
 from bench.cases import grading, replay  # noqa: E402
 from bench.state import load_state  # noqa: E402
 
@@ -75,6 +76,13 @@ def write_fixture(fx, d, name="fx.json.gz"):
     with (gzip.open(path, "wb") if name.endswith(".gz") else open(path, "wb")) as f:
         f.write(raw)
     return path
+
+
+def no_sidecar_warning(path):
+    """The one stderr line a fixture prints when no sidecar matches it (bench/cases/replay.py: find_checks); a
+    fixture built in a test folder has no sidecar of its own."""
+    return (f"warning: {os.path.basename(path)}: no sidecar matches its sha256 "
+            f"({utils.file_sha256(path)[:8]}); grading without expectations\n")
 
 
 def ids(selected):

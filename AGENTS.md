@@ -64,7 +64,9 @@ notes: layout, rules and the design decisions below. User documentation is `READ
 - `fixtures/`: built replay fixtures (`conv-3.json.gz` for `coding`, `judge.json.gz` for `judge`), redacted, committed;
   any `*.json.gz` here is a shipped fixture, addressed on the command line by name (`--fixture judge`), and
   `--list-fixtures` lists them. One `<fixture>.checks.json` sidecar per fixture, built from the reference runs whose
-  header records that fixture's sha256 (at least 2 of them). `fixtures/refs/` (flat, shared by every fixture): the
+  header records that fixture's sha256 (at least 2 of them); a fixture is matched to a sidecar by name first, then by
+  its own sha256 among the `*.checks.json` files here, and a fixture no sidecar matches grades without expectations,
+  saying so once on stderr (never for `judge` or the case suites). `fixtures/refs/` (flat, shared by every fixture): the
   expected answers (host names scrubbed before adding); a run is a reference *of a fixture* by that sha256, so a
   second fixture's references change nothing about the first. `fixtures/samples/` (same, never used for grading):
   shipped runs of other models and engines, among them the quickstart run of every engine on an M2 Max 64GB, to

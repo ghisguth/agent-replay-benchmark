@@ -22,7 +22,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolation  # noqa: E402,F401
 from test_backend import SPLASH  # noqa: E402
-from test_replay import synthetic_fixture, write_fixture  # noqa: E402
+from test_replay import no_sidecar_warning, synthetic_fixture, write_fixture  # noqa: E402 the root is on sys.path above
 
 import replay_bench  # noqa: E402
 from bench import baseline, compare, state, utils  # noqa: E402 the repo root is put on sys.path above
@@ -484,7 +484,7 @@ class RegradeWarningTests(unittest.TestCase):
         with mock.patch.object(grading, "grade", return_value=("PASS", "regraded")) as grade:
             with contextlib.redirect_stderr(err):
                 blocks = state.read_blocks(p)
-        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(err.getvalue(), no_sidecar_warning(os.path.join(self.work, "fx.json.gz")))
         self.assertEqual(grade.call_args[0][0]["id"], self.cid)  # the case came from the fixture beside the state
         self.assertEqual(blocks[0]["results"][self.cid]["eval_result"], "PASS")
         self.assertEqual(blocks[0]["results"][self.cid]["fail_reason"], "regraded")
@@ -494,6 +494,7 @@ class RegradeWarningTests(unittest.TestCase):
         or a hand-edited file): regrade must read past that instead of crashing on it, and must read such a run
         as an ordinary one -- no --own-compaction overlay gets built over it."""
         self.copy_fixture_here()
+        fx = os.path.join(self.work, "fx.json.gz")
         from bench.cases import grading
         for i, sel in enumerate(("full", ["full"], None)):
             header = dict(self.header(), selection=sel)
@@ -505,7 +506,8 @@ class RegradeWarningTests(unittest.TestCase):
                     out = state.regrade({"header": header, "results": {self.cid: dict(r)}}, state_path=p)
             self.assertEqual(out[:2], (0, None), sel)   # regraded with no failures
             self.assertGreater(grade.call_count, 0, sel)
-            self.assertNotIn("warning", err.getvalue(), sel)
+            # the fixture has no sidecar: it says so once, for the first file that reads it
+            self.assertEqual(err.getvalue(), "" if i else no_sidecar_warning(fx), sel)
             self.assertFalse(state.own_compaction_flag(header), sel)
 
     def test_the_fixture_given_as_explicit_is_used_when_no_folder_holds_it(self):
@@ -525,7 +527,7 @@ class RegradeWarningTests(unittest.TestCase):
         with mock.patch.object(grading, "grade", return_value=("PASS", "regraded")) as grade:
             with contextlib.redirect_stderr(err2):
                 blocks = state.read_blocks(p)
-        self.assertEqual(err2.getvalue(), "")
+        self.assertEqual(err2.getvalue(), no_sidecar_warning(own))
         self.assertEqual(grade.call_args[0][0]["id"], self.cid)
         self.assertEqual(blocks[0]["results"][self.cid]["eval_result"], "PASS")
 
@@ -605,7 +607,7 @@ class RegradeWarningTests(unittest.TestCase):
         self.assertIn(f"warning: {p}: 1 results could not be re-graded (bad syntax)\n", err.getvalue())
         self.assertEqual(blocks[0]["results"][self.cid]["eval_result"], "PASS")
 
-    def test_skip_and_error_results_never_regraded_and_no_warnings(self):
+    def test_skip_and_error_results_are_never_regraded(self):
         self.copy_fixture_here()
         r1 = {"type": "result", "id": self.cid, "eval_result": "SKIP", "fail_reason": "turn skipped"}
         r2 = {"type": "result", "id": "R002_S1_t000", "error": "timeout", "eval_result": "FAIL"}
@@ -622,7 +624,7 @@ class RegradeWarningTests(unittest.TestCase):
         with mock.patch.object(grading, "grade", side_effect=ValueError("should not be called")):
             with contextlib.redirect_stderr(err2):
                 state.read_blocks(p2)
-        self.assertEqual(err2.getvalue(), "")
+        self.assertEqual(err2.getvalue(), no_sidecar_warning(os.path.join(self.work, "fx.json.gz")))
 
     def test_multiple_grade_errors_aggregated_once(self):
         self.copy_fixture_here()
@@ -634,7 +636,8 @@ class RegradeWarningTests(unittest.TestCase):
         with mock.patch.object(grading, "grade", side_effect=RuntimeError("eval crash")):
             with contextlib.redirect_stderr(err):
                 blocks = state.read_blocks(p)
-        self.assertEqual(err.getvalue(), f"warning: {p}: 2 results could not be re-graded (eval crash)\n")
+        self.assertEqual(err.getvalue(), no_sidecar_warning(os.path.join(self.work, "fx.json.gz")) +
+                         f"warning: {p}: 2 results could not be re-graded (eval crash)\n")
         self.assertEqual(blocks[0]["results"]["R001_main_e0_t000"]["eval_result"], "PASS")
         self.assertEqual(blocks[0]["results"]["R002_S1_t000"]["eval_result"], "PASS")
 
@@ -683,9 +686,10 @@ class RegradeOwnOverlayTests(unittest.TestCase):
         self.fx_path = write_fixture(fixture, self.dir, "own.json.gz")
         self.state = os.path.join(self.dir, "own.jsonl")
 
-    def regrade(self, own, epoch1_calls=True):
+    def regrade(self, own, epoch1_calls=True, warned=True):
         """One re-grade pass over a two-result state file of that run: the compaction's own answer, and the turn
-        after it that read the path. Returns that turn's context counts."""
+        after it that read the path. Returns that turn's context counts. `warned` is whether this is the first read
+        of the fixture in this process: only that one prints its missing sidecar."""
         header = {"type": "run", "schema": 1, "suite": "coding",
                   "fixture": {"file": "own.json.gz", "sha256": state.file_sha256(self.fx_path)},
                   "backend": "h:1", "model": "m",
@@ -698,7 +702,7 @@ class RegradeOwnOverlayTests(unittest.TestCase):
         results = {"R004_main_c0": comp, "R005_main_e1_t000": turn}
         with contextlib.redirect_stderr(io.StringIO()) as err:
             out = state.regrade({"header": header, "results": results}, state_path=self.state)
-        self.assertEqual(err.getvalue(), "")           # the fixture is found and the block regrades cleanly
+        self.assertEqual(err.getvalue(), no_sidecar_warning(self.fx_path) if warned else "")
         self.assertEqual(out[:2], (0, None), out)      # nothing failed to re-grade
         return results["R005_main_e1_t000"].get("context") or {}
 
@@ -708,7 +712,7 @@ class RegradeOwnOverlayTests(unittest.TestCase):
         own = self.regrade(own=True)
         self.assertEqual(own.get("path_ok"), 1, own)          # its summary said it read the file
         self.assertEqual(own.get("path_unknown"), 0, own)
-        plain = self.regrade(own=False)
+        plain = self.regrade(own=False, warned=False)
         self.assertEqual(plain.get("path_unknown"), 1, plain)  # the recorded history never showed the path
         self.assertEqual(plain.get("path_ok"), 0, plain)
 
@@ -721,9 +725,9 @@ class RegradeOwnOverlayTests(unittest.TestCase):
         self.assertEqual(first.get("path_unknown"), 0, first)
         recorded = list(state._fixture_cache.values())[0][1]   # the fixture object the report shares with regrade
         context_checks.recorded_stats(recorded)               # the aggregate the report shows next to the run's
-        plain = self.regrade(own=False)
+        plain = self.regrade(own=False, warned=False)
         self.assertEqual(plain.get("path_unknown"), 1, plain)
-        again = self.regrade(own=True)
+        again = self.regrade(own=True, warned=False)
         self.assertEqual(again.get("path_ok"), 1, again)
         self.assertEqual(again.get("path_unknown"), 0, again)
 

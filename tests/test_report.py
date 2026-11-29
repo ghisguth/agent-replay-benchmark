@@ -18,7 +18,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolation  # noqa: E402,F401
-from test_replay import synthetic_fixture, write_fixture  # noqa: E402
+from test_replay import no_sidecar_warning, synthetic_fixture, write_fixture  # noqa: E402 the root is on sys.path above
 from test_state import SplashLike, behaviour  # noqa: E402
 
 import replay_bench  # noqa: E402
@@ -276,7 +276,7 @@ class EndToEnd(unittest.TestCase):
             self.assertIn(needle, out)
         self.assertRegex(out, r"│ Metric\s+│\s+Value")
         self.assertFalse(ANSI.search(out))
-        self.assertEqual(err, "")  # no spinner when stderr is not a terminal
+        self.assertEqual(err, no_sidecar_warning(self.fixture))  # no spinner: stderr is not a terminal here
 
     def test_markdown_run_is_clean_on_stdout(self):
         # the subagent turn with 3 messages answers in text where the recording called a tool: one WARN anomaly

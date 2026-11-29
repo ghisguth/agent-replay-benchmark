@@ -53,7 +53,7 @@ STATES_DIR = paths.default_states_dir()  # gitignored; every live run saves its 
 def dry_run(replay, suite="coding", mdcat=False):
     """Print the selected replay requests (no discovery, no network). Returns the exit code."""
     try:
-        fixture = replay_cases.load_fixture(replay["fixture"])
+        fixture = replay_cases.load_fixture(replay["fixture"], suite=suite)
     except (OSError, ValueError) as e:
         raise UserError("cannot read fixture %s: %s" % (replay["fixture"], getattr(e, "strerror", None) or e))
     selected = replay_cases.select_entries(
