@@ -82,7 +82,8 @@ Detail and reasons for each are in `docs/design.md`.
   stored otherwise (the transport keeps only repetition numbers). Regrading finds the fixture in `--fixture`,
   `fixtures/`, the state file's folder, then the current directory: none found keeps the stored verdicts, a sha256
   mismatch says changed, and a `--fixture` that is not the run's is refused. A live run may cover several models,
-  each saved to its own file.
+  each saved to its own file, with a run manifest (`<stamp>_run.json` or `<stem>.manifest.json`, index only: deleting
+  it leaves every state file valid alone) for `--resume MANIFEST`.
 - **Output.** `--report-format json` puts one document on stdout (`docs/report-json.md`), chatter on stderr, and
   carries no answer content or tool-call arguments. `--gate RULE` (`bench/gate.py`, `GATE_METRICS` is the one name
   table) exits 3 on a failed rule; usage errors exit 2. `--leaderboard` groups runs by

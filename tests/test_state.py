@@ -21,6 +21,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolation  # noqa: E402,F401
+from helpers import run_code  # noqa: E402 the tests folder is on sys.path above
 from test_backend import SPLASH  # noqa: E402
 from test_replay import no_sidecar_warning, synthetic_fixture, write_fixture  # noqa: E402 the root is on sys.path above
 
@@ -352,14 +353,17 @@ class EndToEnd(unittest.TestCase):
         forced = os.path.join(self.tmp.name, "forced.jsonl")
         with SplashLike(behaviour) as srv:
             self.run_replay(srv, "--turns", "1-2", "--state-file", forced)
-            self.run_replay(srv, "--turns", "1-2", "--state-file", forced)  # appended: a second block
+            # a second run into the same file is refused: a second block would make it a file --resume refuses
+            _, err, code = run_code("--suite", "coding", "--fixture", self.fixture, "--endpoint", srv.url, "--no-mdcat",
+                                    "--turns", "1-2", "--state-file", forced)
             self.run_replay(srv, "--turns", "1-2", "--no-save-state")
+        self.assertEqual(code, 2, err)
+        self.assertIn("already holds a run: continue it with --resume %s" % forced, err)
         self.assertFalse(os.path.exists(self.states))
         recs = lines(forced)
-        self.assertEqual([r["type"] for r in recs], ["run", "result", "result", "end"] * 2)
+        self.assertEqual([r["type"] for r in recs], ["run", "result", "result", "end"])
         raw, keys = state.load_state(forced)
-        self.assertEqual([k["key"] for k in keys], ["%s::m" % keys[0]["backend"],
-                                                    "%s::m#2" % keys[0]["backend"]])
+        self.assertEqual([k["key"] for k in keys], ["%s::m" % keys[0]["backend"]])
 
 
 class StateComparisonTests(unittest.TestCase):

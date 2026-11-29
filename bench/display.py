@@ -3,7 +3,7 @@
 import os
 import shlex
 
-from . import compare, export, html_report, noise, perf, report
+from . import compare, export, html_report, manifest, noise, perf, report
 from . import gate as gate_mod
 from . import reference as reference_mod
 from . import results as R
@@ -49,12 +49,27 @@ def print_gate_blocks(blocks):
     return failed
 
 
-def resume_hint(state_paths, argv0, total=None):
-    """The last lines of an interrupted run that saved state: how to continue each file. Empty string when there is
-    nothing to resume. A file holding several models' blocks cannot be resumed (--resume takes single-model files)."""
-    lines = []
+def resume_hint(state_paths, argv0, total=None, manifest_path=None):
+    """The last lines of an interrupted run that saved state: how to continue each file (or the run manifest when
+    several models ran). Empty string when there is nothing to resume."""
     script = argv0 if argv0 else "replay_bench.py"
     cwd = os.getcwd()
+    launcher = "python3 " + shlex.quote(script) if script.endswith(".py") else shlex.quote(script)
+    if manifest_path:
+        try:
+            mf = manifest.load_manifest(manifest_path)
+        except UserError:
+            mf = None
+        shown = (os.path.relpath(manifest_path) if os.path.abspath(manifest_path).startswith(cwd + os.sep)
+                 else os.path.abspath(manifest_path))
+        if mf is not None:
+            done = sum(1 for t in mf["targets"] if t.get("status") == "done")
+            unit = "passes" if any(t.get("repeat") for t in mf["targets"]) else "models"
+            count = "%d of %d %s done" % (done, len(mf["targets"]), unit)
+        else:
+            count = "multi-model run"
+        return "interrupted: %s. To continue:\n    %s --resume %s" % (count, launcher, shlex.quote(shown))
+    lines = []
     for path in dict.fromkeys(state_paths):
         try:
             blocks = state_mod.read_blocks(path)
@@ -67,7 +82,6 @@ def resume_hint(state_paths, argv0, total=None):
             continue
         done = sum(1 for m in blocks[0]["results"].values() if not m.get("error"))
         count = "%d of %d cases done" % (done, total) if total else "%d cases done" % done
-        launcher = "python3 " + shlex.quote(script) if script.endswith(".py") else shlex.quote(script)
         lines.append("interrupted: %s. To continue:\n    %s --resume %s" % (count, launcher, shlex.quote(shown)))
     return "\n".join(lines)
 

@@ -105,7 +105,8 @@ def sanitize_argv(argv, cwd=None):
 
 
 def make_header(suite, target, request=None, fixture_path=None, argv=None, selection=None, started_at=None,
-                preset=None, note=None, reference=None, repeat=None, cache_warm_start=False, parallel=None):
+                preset=None, note=None, reference=None, repeat=None, cache_warm_start=False, parallel=None,
+                run=None):
     """The run header of one (endpoint, model) target."""
     fixture = None
     if fixture_path:
@@ -146,6 +147,8 @@ def make_header(suite, target, request=None, fixture_path=None, argv=None, selec
         header["cache_warm_start"] = True
     if parallel:
         header["parallel"] = parallel
+    if run:
+        header["run"] = run
     if target.get("model_info"):
         header["model_info"] = target["model_info"]
     return header

@@ -912,10 +912,20 @@ run of `conv-3` or `judge`, so `--state <name>` finds the shipped runs as before
 
 If a run is aborted (Ctrl+C, crash, or server timeout), it can be seamlessly resumed:
 ```bash
+# Single-model run:
 python3 replay_bench.py --resume states/interrupted_run.jsonl
+
+# Multi-model run (the interrupt message prints this command):
+python3 replay_bench.py --resume states/20260401_120000_run.json
 ```
 - Cases that already completed with a valid grade are not re-sent.
 - Re-executes any failed or uncompleted requests.
+- Multi-model runs write a small run manifest (`<states>/<stamp>_run.json`, or `<stem>.manifest.json` next to
+  `--state-file`) indexing each model's planned state file and status (`pending`, `running`, `done`, `interrupted`,
+  `failed`). Resuming the manifest loads finished models without re-sending them, continues any interrupted model,
+  runs pending models from scratch, skips targets no longer served with a warning, and prints the full cross-model
+  comparison at the end. Resuming a single `.jsonl` state file from a multi-model run still works and prints a hint
+  pointing to the manifest.
 - All original run settings (suite, fixture, model, sampling) are preserved and verified. Presentation options
   (`--report-format`, `--export-cases`, `--no-mdcat`, `--all-anomalies`) may be adjusted freely.
 

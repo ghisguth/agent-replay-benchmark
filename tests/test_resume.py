@@ -20,7 +20,7 @@ from test_replay import synthetic_fixture, write_fixture  # noqa: E402
 from test_state import SplashLike, behaviour  # noqa: E402
 
 import replay_bench  # noqa: E402
-from bench import display, report, runner, state  # noqa: E402
+from bench import display, manifest, report, runner, state  # noqa: E402 after sys.path setup
 from bench import resume as resume_mod  # noqa: E402
 
 N_CASES = 10  # the synthetic fixture
@@ -347,6 +347,184 @@ class ResumeHint(unittest.TestCase):
 
     def test_nothing_without_state(self):
         self.assertEqual(display.resume_hint([], "replay_bench.py", 5), "")
+
+    def test_hint_names_manifest_when_present(self):
+        with tempfile.TemporaryDirectory() as d:
+            mf = os.path.join(d, "run.manifest.json")
+            with open(mf, "w", encoding="utf-8") as f:
+                json.dump({
+                    "type": "run_manifest", "schema": 1,
+                    "targets": [
+                        {"model": "a", "status": "done"},
+                        {"model": "b", "status": "interrupted"},
+                        {"model": "c", "status": "pending"},
+                    ],
+                }, f)
+            text = display.resume_hint([], "replay_bench.py", 5, manifest_path=mf)
+        self.assertIn("interrupted: 1 of 3 models done. To continue:", text)
+        self.assertIn("python3 replay_bench.py --resume %s" % mf, text)
+
+
+class MultiModelManifest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_manifest_lifecycle_and_atomic_write(self):
+        state_path = os.path.join(self.tmp.name, "run.jsonl")
+        manifest_path = os.path.join(self.tmp.name, "run.manifest.json")
+        with SplashLike(behaviour) as s1, SplashLike(behaviour) as s2:
+            out, err, code = run_code(
+                "--endpoint", s1.url, "--endpoint", s2.url, "--suite", "smoke",
+                "--state-file", state_path, "--no-mdcat", "--no-prompt-progress",
+            )
+        self.assertEqual(code, 0, err + out)
+        self.assertTrue(os.path.isfile(manifest_path), "manifest not written")
+        with open(manifest_path, encoding="utf-8") as f:
+            mf = json.load(f)
+        self.assertEqual(mf["type"], "run_manifest")
+        self.assertEqual(len(mf["targets"]), 2)
+        self.assertEqual([t["status"] for t in mf["targets"]], ["done", "done"])
+        for t in mf["targets"]:
+            sp = os.path.join(self.tmp.name, t["state_file"])
+            self.assertTrue(os.path.isfile(sp), sp)
+            hdr = state.first_header(sp)
+            self.assertEqual(hdr.get("run"), os.path.basename(manifest_path))
+        self.assertFalse([n for n in os.listdir(self.tmp.name) if ".tmp" in n])
+        # Simulated crash during atomic update leaves previous manifest intact and cleans up temp file
+        with open(manifest_path, encoding="utf-8") as f:
+            before = f.read()
+        with mock.patch("bench.manifest.os.replace", side_effect=OSError("simulated crash")):
+            with self.assertRaises(OSError):
+                manifest.write_manifest(manifest_path, dict(mf, targets=[]))
+        with open(manifest_path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)
+        self.assertFalse([n for n in os.listdir(self.tmp.name) if ".tmp" in n])
+
+    def test_no_save_state_writes_no_manifest(self):  # passes-at-base: guards --no-save-state against manifests
+        with mock.patch.object(replay_bench, "STATES_DIR", self.tmp.name):
+            with SplashLike(behaviour) as s1, SplashLike(behaviour) as s2:
+                _, err, code = run_code(
+                    "--endpoint", s1.url, "--endpoint", s2.url, "--suite", "smoke",
+                    "--no-save-state", "--no-mdcat", "--no-prompt-progress",
+                )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(os.listdir(self.tmp.name), [])
+
+    def test_resume_pending_target_runs_from_scratch(self):
+        state_path = os.path.join(self.tmp.name, "run.jsonl")
+        manifest_path = os.path.join(self.tmp.name, "run.manifest.json")
+        with SplashLike(behaviour) as s1, SplashLike(behaviour) as s2:
+            _, err, code = run_code(
+                "--endpoint", s1.url, "--endpoint", s2.url, "--suite", "smoke",
+                "--state-file", state_path, "--no-mdcat", "--no-prompt-progress",
+            )
+            self.assertEqual(code, 0, err)
+            with open(manifest_path, encoding="utf-8") as f:
+                mf = json.load(f)
+            second_state = os.path.join(self.tmp.name, mf["targets"][1]["state_file"])
+            os.unlink(second_state)
+            mf["targets"][1]["status"] = "pending"
+            with open(manifest_path, "w", encoding="utf-8") as f:
+                json.dump(mf, f)
+            s1.requests.clear()
+            s2.requests.clear()
+            out, err2, code2 = run_code("--resume", manifest_path)
+            self.assertEqual(code2, 0, err2 + out)
+            self.assertEqual(s1.requests, [], "done target should not be re-sent")
+            self.assertTrue(s2.requests, "pending target should run from scratch")
+            self.assertTrue(os.path.isfile(second_state))
+            with open(manifest_path, encoding="utf-8") as f:
+                mf2 = json.load(f)
+            self.assertEqual([t["status"] for t in mf2["targets"]], ["done", "done"])
+
+    def test_single_file_resume_prints_manifest_hint(self):
+        state_path = os.path.join(self.tmp.name, "run.jsonl")
+        manifest_path = os.path.join(self.tmp.name, "run.manifest.json")
+        with SplashLike(behaviour) as s1:
+            with SplashLike(behaviour) as s2:
+                _, err, code = run_code(
+                    "--endpoint", s1.url, "--endpoint", s2.url, "--suite", "smoke",
+                    "--state-file", state_path, "--no-mdcat", "--no-prompt-progress",
+                )
+            self.assertEqual(code, 0, err)
+            with open(manifest_path, encoding="utf-8") as f:
+                mf = json.load(f)
+            first_state = os.path.join(self.tmp.name, mf["targets"][0]["state_file"])
+            _, err2, code2 = run_code("--resume", first_state)
+        self.assertEqual(code2, 0, err2)
+        self.assertIn("part of a 2-model run: --resume", err2)
+        self.assertIn(os.path.basename(manifest_path), err2)
+
+    def test_missing_target_is_skipped_with_warning(self):
+        state_path = os.path.join(self.tmp.name, "run.jsonl")
+        manifest_path = os.path.join(self.tmp.name, "run.manifest.json")
+        with SplashLike(behaviour) as s1, SplashLike(behaviour) as s2:
+            _, err, code = run_code(
+                "--endpoint", s1.url, "--endpoint", s2.url, "--suite", "smoke",
+                "--state-file", state_path, "--no-mdcat", "--no-prompt-progress",
+            )
+            self.assertEqual(code, 0, err)
+            with open(manifest_path, encoding="utf-8") as f:
+                mf = json.load(f)
+            mf["targets"][1]["status"] = "pending"
+            mf["targets"][1]["model"] = "gone-model"
+            with open(manifest_path, "w", encoding="utf-8") as f:
+                json.dump(mf, f)
+            out, err2, code2 = run_code("--resume", manifest_path)
+        self.assertEqual(code2, 0, err2 + out)
+        self.assertIn("gone-model", err2)
+        self.assertIn("skipping", err2.lower())
+
+
+class MissingPassFiles(unittest.TestCase):
+    """`_manifest_resume_plan` on a hand-written manifest whose state files are gone."""
+
+    def plan(self, entries):
+        with tempfile.TemporaryDirectory() as tmp:
+            mf_path = os.path.join(tmp, "run.manifest.json")
+            data = {"type": manifest.MANIFEST_TYPE, "schema": state.SCHEMA, "targets": entries}
+            with open(mf_path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            targets = [{"key": "k", "name": "m", "backend": "llamacpp", "backend_info": {}}]
+            err = io.StringIO()
+            with mock.patch.object(sys, "stderr", err):
+                _, matched = runner._manifest_resume_plan(mf_path, "coding", None, targets, [])
+            return matched, err.getvalue()
+
+    @staticmethod
+    def entry(name, status, repeat=None):
+        e = {"backend": "llamacpp", "model": "m", "endpoint": "http://127.0.0.1:1", "state_file": name,
+             "status": status}
+        if repeat:
+            e["repeat"] = repeat
+        return e
+
+    def test_a_missing_done_file_warns_and_is_skipped_a_pending_one_runs_fresh(self):
+        matched, err = self.plan([
+            self.entry("gone_r1.jsonl", "done", {"index": 1, "of": 2}),
+            self.entry("gone_r2.jsonl", "pending", {"index": 2, "of": 2}),
+        ])
+        self.assertEqual(err.count("warning:"), 1, err)
+        self.assertIn("gone_r1.jsonl", err)
+        self.assertNotIn("gone_r2.jsonl", err)
+        self.assertEqual([(m[0], m[2], m[4]) for m in matched], [(1, 2, None)])
+
+    def test_an_unfinished_missing_file_warns_and_is_sent_again(self):
+        matched, err = self.plan([self.entry("gone.jsonl", "interrupted")])
+        self.assertEqual(err.count("warning:"), 1, err)
+        self.assertIn("from the start", err)
+        self.assertEqual([(m[0], m[2], m[4]) for m in matched], [(0, None, None)])
+
+    def test_an_entry_without_repeat_is_one_pass(self):
+        matched, err = self.plan([self.entry("old.jsonl", "pending")])
+        self.assertEqual(err, "")
+        self.assertEqual([(m[0], m[2]) for m in matched], [(0, None)])
+
+    def test_every_pass_skipped_is_an_error(self):
+        with self.assertRaises(runner.UserError) as cm:
+            self.plan([self.entry("gone.jsonl", "done")])
+        self.assertIn("no state file", str(cm.exception))
 
 
 if __name__ == "__main__":

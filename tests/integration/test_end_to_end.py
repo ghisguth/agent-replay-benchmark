@@ -410,11 +410,12 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1500:])
         self.assertIn("gate: 1 rules, 0 failed", r.stdout)
         self.assertLess(r.stdout.index("done"), r.stdout.index("gate: 1 rules"))  # after the final output
-        r = cli("--endpoint", srv.url, *REPLAY, "--temperature", "0", "--state-file", state, "--gate", "wall<=0")
+        r = cli("--endpoint", srv.url, *REPLAY, "--temperature", "0", "--state-file", self.path("gate2.jsonl"),
+                "--gate", "wall<=0")
         self.assertEqual(r.returncode, 3, r.stdout[-1500:] + r.stderr[-1500:])
         self.assertIn("FAIL", r.stdout)
-        r = self.run_ok(srv, *REPLAY, "--temperature", "0", "--state-file", state, "--compare-state", state,
-                        "--gate", "decode_tps>=-5%,fail<=+0")
+        r = self.run_ok(srv, *REPLAY, "--temperature", "0", "--state-file", self.path("gate3.jsonl"),
+                        "--compare-state", state, "--gate", "decode_tps>=-5%,fail<=+0")
         self.assertIn("gate: 2 rules, 0 failed", r.stdout)
         self.assertIn("ok    fail<=+0", r.stdout)
 
@@ -511,6 +512,128 @@ class EndToEnd(unittest.TestCase):
             self.assertTrue(r.get("eval_result"), r)
         self.assertEqual(len(srv.requests()) - before, 6 - len(graded))
         self.assertEqual(of_type(recs, "end")[-1]["cases"], 6)
+
+    def test_resume_multi_model_manifest(self):
+        s1 = self.server(flavor="llamacpp", delay=0.05)
+        s2 = self.server(flavor="generic", delay=0.4)
+        state_base = self.path("multi.jsonl")
+        manifest = self.path("multi.manifest.json")
+        proc = subprocess.Popen(
+            [sys.executable, CLI, "--endpoint", s1.url, "--endpoint", s2.url, *REPLAY, "--state-file", state_base],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=ENV,
+        )
+        state_b = None
+        try:
+            deadline = time.time() + 40
+            while time.time() < deadline and proc.poll() is None:
+                if state_b is None and os.path.isfile(manifest):
+                    with open(manifest, encoding="utf-8") as f:
+                        state_b = self.path(json.load(f)["targets"][1]["state_file"])
+                if state_b and os.path.exists(state_b) and len(of_type(read_state(state_b), "result")) >= 2:
+                    break
+                time.sleep(0.05)
+            self.assertIsNone(proc.poll(), "the run ended before it could be interrupted")
+            proc.send_signal(signal.SIGINT)
+            stderr = proc.communicate(timeout=20)[1]
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.assertTrue(os.path.isfile(manifest), "manifest not created")
+        self.assertIsNotNone(state_b)
+        graded_b = {r["id"] for r in of_type(read_state(state_b), "result") if not r.get("error")}
+        self.assertTrue(2 <= len(graded_b) < 6, graded_b)
+        s1_before = len(s1.requests())
+        s2_before = len(s2.requests())
+        tail = stderr.rstrip().splitlines()[-2:]
+        self.assertTrue(tail[0].startswith("interrupted: "), stderr[-500:])
+        parts = shlex.split(tail[1])
+        self.assertEqual(parts[0], "python3")
+        self.assertEqual(parts[2], "--resume")
+        self.assertTrue(parts[3].endswith("multi.manifest.json"), parts)
+        r = subprocess.run([sys.executable, *parts[1:]],
+                           capture_output=True, text=True, env=ENV, timeout=TIMEOUT)
+        self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1500:])
+        self.assertEqual(len(s1.requests()), s1_before, "first model should not be re-sent")
+        self.assertEqual(len(s2.requests()) - s2_before, 6 - len(graded_b))
+        self.assertIn("Comparison", r.stdout)
+        with open(manifest, encoding="utf-8") as f:
+            mf = json.load(f)
+        self.assertEqual([t["status"] for t in mf["targets"]], ["done", "done"])
+
+    def test_a_fresh_run_refuses_a_state_file_that_holds_a_run(self):
+        srv = self.server()
+        sf = self.path("again.jsonl")
+        self.run_ok(srv, *REPLAY, "--state-file", sf)
+        sent = len(srv.all_requests())
+        r = cli("--endpoint", srv.url, *REPLAY, "--state-file", sf)
+        self.assertEqual(r.returncode, 2, r.stderr[-1500:])
+        self.assertIn("already holds a run: continue it with --resume %s" % sf, r.stderr)
+        self.assertEqual(len(srv.all_requests()), sent)
+        self.assertEqual(len(of_type(read_state(sf), "run")), 1)
+
+    def test_a_fresh_multi_model_run_refuses_its_earlier_files(self):
+        s1, s2 = self.server(flavor="llamacpp"), self.server(flavor="generic")
+        sf = self.path("multi.jsonl")
+        args = ("--endpoint", s1.url, "--endpoint", s2.url, *REPLAY, "--state-file", sf)
+        r = cli(*args)
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        sent = len(s1.all_requests()) + len(s2.all_requests())
+        r = cli(*args)
+        self.assertEqual(r.returncode, 2, r.stderr[-1500:])
+        self.assertIn("continue it with --resume %s" % self.path("multi.manifest.json"), r.stderr)
+        self.assertEqual(len(s1.all_requests()) + len(s2.all_requests()), sent)
+
+    def test_resume_repeat_manifest(self):
+        s1 = self.server(flavor="llamacpp", delay=0.05)
+        s2 = self.server(flavor="generic", delay=0.4)
+        state_base = self.path("multi.jsonl")
+        manifest = self.path("multi.manifest.json")
+        proc = subprocess.Popen(
+            [sys.executable, CLI, "--endpoint", s1.url, "--endpoint", s2.url, *REPLAY, "--repeat", "2",
+             "--state-file", state_base],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=ENV,
+        )
+        state_b2 = None
+        try:
+            deadline = time.time() + 40
+            while time.time() < deadline and proc.poll() is None:
+                if state_b2 is None and os.path.isfile(manifest):
+                    with open(manifest, encoding="utf-8") as f:
+                        state_b2 = self.path(json.load(f)["targets"][3]["state_file"])
+                if state_b2 and os.path.exists(state_b2) and len(of_type(read_state(state_b2), "result")) >= 2:
+                    break
+                time.sleep(0.05)
+            self.assertIsNone(proc.poll(), "the run ended before it could be interrupted")
+            proc.send_signal(signal.SIGINT)
+            stderr = proc.communicate(timeout=20)[1]
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        self.assertIsNotNone(state_b2)
+        graded_b2 = {r["id"] for r in of_type(read_state(state_b2), "result") if not r.get("error")}
+        self.assertTrue(2 <= len(graded_b2) < 6, graded_b2)
+        s1_before = len(s1.all_requests())
+        s2_before = len(s2.requests())
+        tail = stderr.rstrip().splitlines()[-2:]
+        self.assertTrue(tail[0].startswith("interrupted: "), stderr[-500:])
+        parts = shlex.split(tail[1])
+        self.assertEqual(parts[2], "--resume")
+        r = subprocess.run([sys.executable, *parts[1:]],
+                           capture_output=True, text=True, env=ENV, timeout=TIMEOUT)
+        self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1500:])
+        self.assertNotIn("warning:", r.stderr)
+        self.assertEqual(len(s1.all_requests()), s1_before, "the finished model gets nothing, not even a warm-up")
+        self.assertEqual(len(s2.requests()) - s2_before, 6 - len(graded_b2))
+        with open(manifest, encoding="utf-8") as f:
+            mf = json.load(f)
+        self.assertEqual([t["status"] for t in mf["targets"]], ["done"] * 4)
+        self.assertEqual([t["repeat"]["index"] for t in mf["targets"]], [1, 2, 1, 2])
+        named = {self.path(t["state_file"]) for t in mf["targets"]}
+        self.assertEqual(len(named), 4)
+        on_disk = {os.path.join(self.tmp, n) for n in os.listdir(self.tmp)
+                   if n.startswith("multi_") and n.endswith(".jsonl")}
+        self.assertEqual(named, on_disk)
+        self.assertEqual(len(of_type(read_state(state_b2), "result")), 6)
 
     def test_return_progress_only_to_llamacpp(self):
         llama = self.server(flavor="llamacpp")

@@ -10,7 +10,7 @@ import traceback
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from . import backend, noise, paths, perf, report
+from . import backend, manifest, noise, paths, perf, report
 from . import fmt as F
 from . import parallel as parallel_mod
 from . import reference as reference_mod
@@ -194,7 +194,7 @@ def _interrupt_guard():
         signal.signal(signal.SIGINT, previous)
 
 
-def _resume_plan(path, mode, replay, targets, test_cases):
+def _resume_plan(path, mode, replay, targets, test_cases, force_done=False):
     """Checks of --resume against the live target, before anything is sent. {"path", "loaded": {id: metrics} of the
     graded results of the selection, "todo": ids still to send (no result, or an error)}. A UserError when the run
     cannot continue: several targets, another model, suite or fixture. Differences in server, commit or context
@@ -228,17 +228,98 @@ def _resume_plan(path, mode, replay, targets, test_cases):
     if header.get("backend") != target["backend"]:
         report.warn("--resume: endpoint differs: %s before, %s now" % (header.get("backend"), target["backend"]))
     ids = {tc["id"] for tc in test_cases}
-    loaded = {i: m for i, m in results.items() if i in ids and "error" not in m}
-    todo = {tc["id"] for tc in test_cases if tc["id"] not in loaded}
-    if replay is not None and replay.get("own_compaction") and test_cases:
-        # the requests an errored compaction halted are sent with it: it is decided again, and so are they
-        halted = _own_compaction(replay, test_cases[0]["fixture"], test_cases).halted_by(loaded, todo)
-        todo |= halted
-        loaded = {i: m for i, m in loaded.items() if i not in halted}
-        results = {i: m for i, m in results.items() if i not in halted}  # a halted compaction is decided anew too
+    if force_done:
+        loaded = {i: m for i, m in results.items() if i in ids}
+        todo = set()
+    else:
+        loaded = {i: m for i, m in results.items() if i in ids and "error" not in m}
+        todo = {tc["id"] for tc in test_cases if tc["id"] not in loaded}
+        if replay is not None and replay.get("own_compaction") and test_cases:
+            # the requests an errored compaction halted are sent with it: it is decided again, and so are they
+            halted = _own_compaction(replay, test_cases[0]["fixture"], test_cases).halted_by(loaded, todo)
+            todo |= halted
+            loaded = {i: m for i, m in loaded.items() if i not in halted}
+            results = {i: m for i, m in results.items() if i not in halted}  # a halted compaction is decided anew too
     print("resuming %s: %d of %d cases done, %d to run" % (report.rel_path(path), len(loaded), len(test_cases), len(todo)),
           file=sys.stderr, flush=True)
     return {"path": path, "loaded": loaded, "todo": todo, "stored": results}
+
+
+def _match_manifest_target(entry, pool):
+    """Find and remove the discovered target matching a manifest entry (prefer exact backend+model, else model)."""
+    for pred in (lambda t: t["backend"] == entry.get("backend") and t["name"] == entry["model"],
+                 lambda t: t["name"] == entry["model"]):
+        for i, t in enumerate(pool):
+            if pred(t):
+                return pool.pop(i)
+    return None
+
+
+def _manifest_resume_plan(mf_path, mode, replay, targets, test_cases):
+    """Match a run manifest's entries (one per model and pass) against discovered targets and build per-entry resume
+    plans: `(entry index, target, pass index or None, state path, plan)`. The passes of a model share its target.
+    A missing file is normal for a `pending` entry; for any other status it is one warning, and a `done` entry is
+    then skipped (a finished pass is never sent again) while an unfinished one starts over."""
+    mf_data = manifest.load_manifest(mf_path)
+    pool = list(targets)
+    served = {}
+    matched, unserved, skipped = [], 0, 0
+    for idx, entry in enumerate(mf_data["targets"]):
+        group = manifest.entry_group(entry)
+        if group not in served:
+            served[group] = _match_manifest_target(entry, pool)
+            if served[group] is None:
+                report.warn("--resume: target %s (%s) is no longer served; skipping"
+                            % (entry["model"], entry.get("backend") or "?"))
+        target = served[group]
+        if target is None:
+            unserved += 1
+            continue
+        sp = manifest.target_state_path(mf_path, entry)
+        status = entry.get("status")
+        pass_index = manifest.entry_pass(entry)
+        plan = None
+        if status == "pending":
+            pass
+        elif os.path.isfile(sp):
+            plan = _resume_plan(sp, mode, replay, [target], test_cases, force_done=status == "done")
+        else:
+            what = "%s%s" % (entry["model"], " pass %d" % pass_index if pass_index else "")
+            if status == "done":
+                report.warn("--resume: state file %s of %s is missing (status done); skipping it; resume a moved "
+                            "file by its own path" % (report.rel_path(sp), what))
+                skipped += 1
+                continue
+            report.warn("--resume: state file %s of %s is missing (status %s); sending it again from the start"
+                        % (report.rel_path(sp), what, status))
+        matched.append((idx, target, pass_index, sp, plan))
+    if not matched:
+        if skipped:
+            raise UserError("--resume: no state file of %s is left" % mf_path)
+        raise UserError("--resume: none of the recorded targets in %s are served" % mf_path)
+    return mf_data, matched
+
+
+def _plan_state_path(states_dir, state_file, run_started, mode, target, taken, n_targets,
+                     request_settings, preset, run_note, replay, own_compaction, parallel_cfg,
+                     pass_index=None, seed=None):
+    """Compute the state file path for one (model, pass) target, avoiding collisions with `taken`."""
+    if state_file:
+        return _case_state_path(state_file, target["name"], taken, n_targets=n_targets, repeat_index=pass_index)
+    pass_request = dict(request_settings, seed=seed)
+    cand = state_mod.default_path(
+        states_dir, target.get("backend_info"), target["name"], mode,
+        when=run_started, request=pass_request, dev=target.get("device"),
+        preset=preset, note=run_note, model_info=target.get("model_info"),
+        repeat_index=pass_index, fixture=replay["fixture"] if replay else None,
+        own_compaction=bool(own_compaction), parallel=parallel_cfg)
+    if cand not in taken:
+        return cand
+    stem, ext = os.path.splitext(cand)
+    n = 2
+    while "%s-%d%s" % (stem, n, ext) in taken or os.path.exists("%s-%d%s" % (stem, n, ext)):
+        n += 1
+    return "%s-%d%s" % (stem, n, ext)
 
 
 def _case_state_path(path, model, taken, n_targets=1, repeat_index=None):
@@ -306,7 +387,7 @@ def _open_state(ctx, tr):
         argv=ctx.cmdline, selection=ctx.selection, preset=ctx.preset, note=ctx.run_note,
         reference=ctx.reference.info() if ctx.reference else None,
         repeat=target.get("repeat"), cache_warm_start=bool(target.get("cache_warm_start")),
-        parallel=ctx.parallel_cfg,
+        parallel=ctx.parallel_cfg, run=ctx.manifest_run,
         started_at=ctx.run_started.astimezone(timezone.utc).isoformat(timespec="seconds"))
     target["suite"] = ctx.mode
     target["header"] = hdr
@@ -318,15 +399,11 @@ def _open_state(ctx, tr):
         return writer, ctx.resume["path"]
     if not ctx.save_state:
         return None, None
-    if ctx.state_file:
-        path = _case_state_path(ctx.state_file, target["name"], ctx.state_paths,
-                                n_targets=ctx.n_targets, repeat_index=tr.pass_index)
-    else:
-        path = state_mod.default_path(ctx.states_dir, target.get("backend_info"), target["name"], ctx.mode,
-                                      when=ctx.run_started, request=pass_request, dev=target.get("device"),
-                                      preset=ctx.preset, note=ctx.run_note, model_info=target.get("model_info"),
-                                      repeat_index=tr.pass_index, fixture=ctx.replay["fixture"] if ctx.replay else None,
-                                      own_compaction=bool(ctx.own_compaction), parallel=ctx.parallel_cfg)
+    planned = ctx.planned_paths.get(target["key"])
+    path = planned or _plan_state_path(
+        ctx.states_dir, ctx.state_file, ctx.run_started, ctx.mode, target, ctx.state_paths, ctx.n_targets,
+        ctx.request_settings, ctx.preset, ctx.run_note, ctx.replay, ctx.own_compaction, ctx.parallel_cfg,
+        pass_index=tr.pass_index, seed=tr.seed)
     writer = state_mod.StateWriter(path)
     writer.write(hdr)
     return writer, path
@@ -672,17 +749,29 @@ def _replay_selection(replay, own_compaction):
     return selection
 
 
-def _pass_target(ctx, target, pass_idx, repeat):
-    """The target of one pass: with --repeat a copy keyed per pass, whose info is registered in ctx."""
+def _pass_key(target, pass_idx, repeat):
+    """The key of one pass of a target: its own with a single pass, else `<key>#r<pass>`."""
+    return target["key"] if repeat <= 1 else "%s#r%d" % (target["key"], pass_idx)
+
+
+def _pass_copy(target, pass_idx, repeat):
+    """The target of one pass: with --repeat a copy keyed per pass."""
     if repeat <= 1:
         return target
-    pass_target = dict(
+    return dict(
         target,
-        key="%s#r%d" % (target["key"], pass_idx),
+        key=_pass_key(target, pass_idx, repeat),
         base_key=target["key"],
         repeat={"index": pass_idx, "of": repeat},
         cache_warm_start=pass_idx > 1,
     )
+
+
+def _pass_target(ctx, target, pass_idx, repeat):
+    """The target of one pass, whose info is registered in ctx."""
+    pass_target = _pass_copy(target, pass_idx, repeat)
+    if pass_target is target:
+        return target
     ctx.infos[pass_target["key"]] = dict(
         ctx.infos[target["key"]],
         repeat=pass_target["repeat"],
@@ -696,9 +785,26 @@ def _run_targets(ctx, targets, rules, progress):
     gate blocks of the finished ones."""
     repeat, seed = ctx.repeat, ctx.seed
     for target in targets:
+        # a resumed manifest names the passes it still has; a pass it left out is finished or gone
+        passes = [k for k in range(1, repeat + 1)
+                  if ctx.target_resumes is None or _pass_key(target, k, repeat) in ctx.target_resumes]
+        if not passes:
+            continue
+        first = passes[0]
+        if ctx.target_resumes is not None:  # warm up for the first pass with something to send, else the first
+            plans = {k: ctx.target_resumes[_pass_key(target, k, repeat)] for k in passes}
+            first = next((k for k in passes if plans[k] is None or plans[k]["todo"]), first)
+            ctx.resume = plans[first]
+        progress.target = _pass_copy(target, first, repeat)
         warm = _warm_up(ctx, target)
-        for pass_idx in range(1, repeat + 1):
+        for pass_idx in passes:
             pass_target = _pass_target(ctx, target, pass_idx, repeat)
+            progress.target = pass_target
+            if ctx.target_resumes is not None:
+                ctx.resume = ctx.target_resumes[pass_target["key"]]
+            mf_idx = ctx.manifest_indices.get(pass_target["key"])
+            if mf_idx is not None and ctx.manifest_data["targets"][mf_idx].get("status") != "done":
+                manifest.update_status(ctx.manifest_path, ctx.manifest_data, mf_idx, "running")
             pass_seed = (seed + pass_idx - 1) if seed is not None else None
             progress.tr = SimpleNamespace(
                 target=pass_target, writer=None, path=None, base_run=None, has_stats=False, started=False,
@@ -711,12 +817,21 @@ def _run_targets(ctx, targets, rules, progress):
             if warm is None and progress.tr.has_stats:
                 warm = True
             progress.tr = None
+            if mf_idx is not None:
+                manifest.update_status(ctx.manifest_path, ctx.manifest_data, mf_idx, "done")
+        progress.target = None
 
 
-def _stop_run(ctx, tr, interrupted, rules):
-    """Stop cleanly: record why in the state, then report everything that finished."""
+def _stop_run(ctx, tr, interrupted, rules, active_target=None):
+    """Stop cleanly: record why in the state and manifest, then report everything that finished."""
     print(f"\n{Clr.BYEL}⚠ {interrupted}: stopping, reporting the finished cases{Clr.RST}",
           file=sys.stderr, flush=True)
+    stopped_target = tr.target if tr else active_target
+    if ctx.manifest_path and stopped_target is not None:
+        mf_idx = ctx.manifest_indices.get(stopped_target["key"])
+        if mf_idx is not None:
+            status = "interrupted" if interrupted == "Ctrl+C" else "failed"
+            manifest.update_status(ctx.manifest_path, ctx.manifest_data, mf_idx, status)
     if not tr:
         return
     key = tr.target["key"]
@@ -735,6 +850,67 @@ def _stop_run(ctx, tr, interrupted, rules):
             del ctx.raw_results[key]
     except Exception:  # noqa: BLE001 reporting an interrupted run must never hide the interruption itself
         traceback.print_exc()
+
+
+def _init_manifest(resume, save_state, targets, mode, replay, test_cases, states_dir, state_file, run_started,
+                   cmdline, request_settings, selection, preset, run_note, own_compaction, parallel_cfg, seed, repeat):
+    """Initialize manifest and resume plans. Returns `(targets, resume_plan, mf_state)`; `mf_state["repeat"]` is the
+    number of passes of the run (a resumed manifest says how many it had)."""
+    mf_state = {"path": None, "data": None, "run": None, "planned": {}, "indices": {}, "resumes": None,
+                "repeat": repeat}
+    if resume and manifest.is_manifest(resume):
+        mf_data, matched = _manifest_resume_plan(resume, mode, replay, targets, test_cases)
+        mf_repeat = max((t.get("repeat") or {}).get("of", 1) for t in mf_data["targets"])
+        keys = [_pass_key(t, p, mf_repeat) for _, t, p, _, _ in matched]
+        mf_state.update(
+            path=resume, data=mf_data, run=os.path.basename(resume), repeat=mf_repeat,
+            planned={k: sp for k, (_, _, _, sp, _) in zip(keys, matched)},
+            indices={k: idx for k, (idx, _, _, _, _) in zip(keys, matched)},
+            resumes={k: plan for k, (_, _, _, _, plan) in zip(keys, matched)},
+        )
+        return list({id(t): t for _, t, _, _, _ in matched}.values()), None, mf_state
+    if resume:
+        return targets, _resume_plan(resume, mode, replay, targets, test_cases), mf_state
+    if not save_state:
+        return targets, None, mf_state
+    multi = len(targets) > 1
+    mf_path = manifest.manifest_path(states_dir, state_file, run_started) if multi else None
+    taken, planned_list, pass_targets = [], [], []
+    for t in targets:
+        for k in range(1, repeat + 1):
+            sp = _plan_state_path(
+                states_dir, state_file, run_started, mode, t, taken, len(targets),
+                request_settings, preset, run_note, replay, own_compaction, parallel_cfg,
+                pass_index=k if repeat > 1 else None, seed=(seed + k - 1) if seed is not None else None)
+            taken.append(sp)
+            planned_list.append(sp)
+            pass_targets.append(_pass_copy(t, k, repeat))
+    _refuse_written_paths(planned_list, mf_path)
+    if multi:
+        mf_data = manifest.make_manifest(
+            mode, pass_targets, planned_list, cmdline, request_settings, selection, preset,
+            replay["fixture"] if replay else None,
+            run_started.astimezone(timezone.utc).isoformat(timespec="seconds"), mf_path)
+        manifest.write_manifest(mf_path, mf_data)
+        mf_state.update(
+            path=mf_path, data=mf_data, run=os.path.basename(mf_path),
+            planned={t["key"]: sp for t, sp in zip(pass_targets, planned_list)},
+            indices={t["key"]: i for i, t in enumerate(pass_targets)},
+        )
+    return targets, None, mf_state
+
+
+def _refuse_written_paths(state_paths, mf_path):
+    """A fresh run never writes into a state file that already holds a run, nor over a run manifest: appending a second
+    run block makes the file one `--resume` refuses. Checked once every path is planned, before any request is sent."""
+    for p in state_paths:
+        if os.path.exists(p) and os.path.getsize(p) > 0:
+            again = mf_path if mf_path and os.path.exists(mf_path) else p
+            raise UserError("%s already holds a run: continue it with --resume %s, or name a new --state-file"
+                            % (p, again))
+    if mf_path and os.path.exists(mf_path):
+        raise UserError("%s already exists: continue that run with --resume %s, or name a new --state-file"
+                        % (mf_path, mf_path))
 
 
 def run_benchmark(mode, target_test_ids=None,
@@ -807,7 +983,12 @@ def run_benchmark(mode, target_test_ids=None,
     if mode == depth_cases.SUITE:  # the suite's own cap: every request sends max_tokens (see cases/depth.py)
         request_settings["max_tokens"] = depth_cases.answer_budget(thinking)[0]
     selection = _replay_selection(replay, own_compaction)
-    resume_plan = _resume_plan(resume, mode, replay, targets, test_cases) if resume else None
+    run_started = datetime.now()
+    eff_states_dir = states_dir or paths.default_states_dir()
+    targets, resume_plan, mf_state = _init_manifest(
+        resume, save_state, targets, mode, replay, test_cases, eff_states_dir, state_file, run_started,
+        cmdline, request_settings, selection, preset, run_note, own_compaction, parallel_cfg, seed, repeat)
+    repeat = mf_state["repeat"]
     infos = [R.run_info(mode, t, request_settings, selection, selection_summary, run_note, preset) for t in targets]
     if repeat > 1:
         for info in infos:
@@ -817,11 +998,14 @@ def run_benchmark(mode, target_test_ids=None,
 
     ctx = SimpleNamespace(
         mode=mode, out=out, spinner=spinner, progress_policy=PromptProgress(prompt_progress), test_cases=test_cases,
-        resume=resume_plan, baseline=baseline,
+        resume=resume_plan, target_resumes=mf_state["resumes"],
+        manifest_path=mf_state["path"], manifest_data=mf_state["data"], manifest_run=mf_state["run"],
+        planned_paths=mf_state["planned"], manifest_indices=mf_state["indices"],
+        baseline=baseline,
         reference=reference, noise_floor=floor, infos={t["key"]: i for t, i in zip(targets, infos)},
         replay=replay, preset=preset, run_note=run_note, own_compaction=own_compaction,
-        selection=selection, request_settings=request_settings, cmdline=cmdline, run_started=datetime.now(),
-        save_state=save_state, state_file=state_file, states_dir=states_dir or paths.default_states_dir(),
+        selection=selection, request_settings=request_settings, cmdline=cmdline, run_started=run_started,
+        save_state=save_state, state_file=state_file, states_dir=eff_states_dir,
         reasoning_effort=reasoning_effort, thinking=thinking, temperature=temperature, seed=seed, repeat=repeat,
         parallel_cfg=parallel_cfg, parallel_streams=streams,
         save_reasoning=save_reasoning, warmup_first_test=warmup_first_test, mdcat=mdcat, max_context=max_context,
@@ -829,7 +1013,7 @@ def run_benchmark(mode, target_test_ids=None,
 
     interrupted = None  # why the run stopped early: "Ctrl+C" or "error: ..."
     exit_code = 0
-    progress = SimpleNamespace(tr=None, gate_blocks=[])  # tr: the model being run; one gate block per model finished
+    progress = SimpleNamespace(tr=None, target=None, gate_blocks=[])
     with _interrupt_guard():
         try:
             _run_targets(ctx, targets, rules, progress)
@@ -841,14 +1025,15 @@ def run_benchmark(mode, target_test_ids=None,
         spinner.stop()
 
         if interrupted:
-            _stop_run(ctx, progress.tr, interrupted, rules)
+            _stop_run(ctx, progress.tr, interrupted, rules, active_target=progress.target)
 
         state_mod.flush_all()
         print_final(out, ctx.targets, ctx.raw_results, ctx.base_runs, mdcat, ctx.state_paths, interrupted,
                     export_cases_path=export_cases_path, html_path=html_path)
         tr = progress.tr
-        if interrupted and tr and tr.path:  # only the model that was interrupted can be continued
-            hint = resume_hint([tr.path], sys.argv[0], len(test_cases))
+        if interrupted and (ctx.manifest_path or (tr and tr.path)):
+            hint = resume_hint([tr.path] if tr and tr.path else [], sys.argv[0], len(test_cases),
+                               manifest_path=ctx.manifest_path)
             if hint:
                 print(hint, file=sys.stderr, flush=True)
     if exit_code:

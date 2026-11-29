@@ -7,7 +7,7 @@ import re
 import shlex
 import sys
 
-from . import paths, report
+from . import manifest, paths, report
 from . import state as state_mod
 from .cases import replay as replay_cases
 from .endpoints import resolve_endpoints
@@ -176,16 +176,36 @@ def suggest_names(query, names, n=3):
     return [name for _, _, name in sorted(scored)[:n]]
 
 
+def _print_manifest_hint(state_path, run_name):
+    """When a single-model state belongs to a multi-model manifest, print a one-line hint to stderr."""
+    mf_path = os.path.join(os.path.dirname(os.path.abspath(state_path)), run_name)
+    shown = report.rel_path(mf_path) if os.path.isfile(mf_path) else run_name
+    n = None
+    if os.path.isfile(mf_path):
+        try:
+            n = len({manifest.entry_group(t) for t in manifest.load_manifest(mf_path)["targets"]})
+        except UserError:
+            n = None
+    prefix = "part of a %d-model run" % n if n else "part of a multi-model run"
+    print("%s: --resume %s continues all of it" % (prefix, shlex.quote(shown)), file=sys.stderr)
+
+
 def apply_resume(parser, args, argv, resolve_state=resolve_state):
     """--resume FILE: the namespace to run (the recorded command with the given presentation options laid over it)
-    and the state path. A UserError when an incompatible option is given or a result-affecting one differs."""
+    and the state path (or run manifest path). A UserError when an incompatible option is given or a result-affecting
+    one differs."""
     given = given_options(parser, sys.argv[1:] if argv is None else argv)
     flag = lambda d: next(a.option_strings[0] for a in parser._actions if a.dest == d)
     bad = sorted(flag(d) for d in given if d in RESUME_INCOMPATIBLE)
     if bad:
         raise UserError("--resume cannot be combined with %s" % ", ".join(bad))
     path = resolve_state(args.resume)
-    header, _, _ = state_mod.load_resume(path)
+    if manifest.is_manifest(path):
+        header = manifest.load_manifest(path)
+    else:
+        header, _, _ = state_mod.load_resume(path)
+        if header.get("run"):
+            _print_manifest_hint(path, header["run"])
     recorded_argv = header.get("argv")
     if recorded_argv is None:
         raise UserError("%s records no command line (its header has no argv); give the options and start a new run" % path)

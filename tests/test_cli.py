@@ -372,12 +372,13 @@ class NoReportFiles(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out:
             path = os.path.join(out, "run.jsonl")
             self.run_smoke("--state-file", path, models=("m1", "org/m2"))
-            self.assertEqual(sorted(os.listdir(out)), ["run_m1.jsonl", "run_org-m2.jsonl"])
+            self.assertEqual(sorted(os.listdir(out)), ["run.manifest.json", "run_m1.jsonl", "run_org-m2.jsonl"])
             for name, model in (("run_m1.jsonl", "m1"), ("run_org-m2.jsonl", "org/m2")):
                 _, targets = load_state(os.path.join(out, name))
                 self.assertEqual([t["name"] for t in targets], [model])  # one block, one model
         files, _ = self.run_smoke(models=("m1", "org/m2"))
-        self.assertEqual(len(self.saved), 2)  # the automatic names differ by model already
+        self.assertEqual(len([f for f in self.saved if f.endswith(".jsonl")]), 2)
+        self.assertEqual(len([f for f in self.saved if f.endswith("_run.json")]), 1)
 
     def test_resume_hint_only_for_the_interrupted_model(self):
         calls = []
@@ -400,7 +401,7 @@ class NoReportFiles(unittest.TestCase):
         self.assertEqual(cm.exception.code, 130)
         text = err.getvalue()
         self.assertEqual(text.count("--resume"), 1)
-        self.assertIn("run_org-m2.jsonl", text.split("--resume")[1])
+        self.assertIn("run.manifest.json", text.split("--resume")[1])
 
     def test_state_flags_are_exclusive(self):
         for argv in (("--state", "a", "--state-file", "b"), ("--state-file", "b", "--no-save-state")):
