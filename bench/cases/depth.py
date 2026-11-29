@@ -11,6 +11,9 @@ CHARS_PER_TOKEN with SIZE_MARGIN below the nominal size, and the case carries th
 `prompt_tokens_est`; the report calls a size by its nominal name and shows the prompt tokens the server actually
 reported.
 
+The case keeps its thinking-off answer cap (MAX_OUTPUT_TOKENS); what a run sends and reserves is `answer_budget`
+(thinking on sends 4096), applied by the runner, so the memoised case never holds a run's setting.
+
 Cases are built on demand (`build_case`): the 192k case is about 700 KB of text and the whole family about 4 MB, so
 none of it may exist at import. The registry (bench/cases/__init__.py) keeps the memo.
 
@@ -31,8 +34,23 @@ from .smoke import grade_into
 # counted: `prompt_tokens_est` is the estimate, the truth is the prompt tokens the server reports.
 SIZE_MARGIN = 0.90
 
-# The answer is one code: cap the generation (as the warmup does) so TTFT is the prefill, not a long answer.
+# The answer is one code: with thinking off cap the generation (as the warmup does) so TTFT is the prefill, not a long
+# answer. The tokens kept free for it at the fit test are OUTPUT_RESERVE: the 64-token answer plus tokenizer overshoot,
+# because the prompt size is a character estimate. With thinking on the cap is the replay reserve, and so is the
+# reserve (see `answer_budget`).
 MAX_OUTPUT_TOKENS = 64
+OUTPUT_RESERVE = 512
+THINKING_MAX_TOKENS = 4096
+
+
+def answer_budget(thinking):
+    """`(max_tokens, reserve)` of a depth request: the cap it is sent with and the tokens the fit test keeps free for
+    the answer. Thinking on (`"on"` or True) lets the model think, so both are the replay reserve (4096); off, or
+    unset (the CLI resolves depth to on or off), the answer is one code: 64 tokens and a 512 reserve."""
+    if thinking in (True, "on"):
+        return THINKING_MAX_TOKENS, THINKING_MAX_TOKENS
+    return MAX_OUTPUT_TOKENS, OUTPUT_RESERVE
+
 
 SIZES = (8192, 16384, 32768, 65536, 131072, 196608)  # nominal prompt tokens, k = 1024
 POSITIONS = (10, 50, 90)  # where the needle line sits, as a fraction of the text

@@ -281,6 +281,7 @@ def build_parser():
                    help="Only turns that fit a server with this much context\ndefault: full (no limit; k=1024)\n"
                         "choices: 32k, 64k, 128k, 236k, full, or a token count\n"
                         "with --suite depth: SKIP the sizes that do not fit\n"
+                        "(reserve 512 tokens, 4096 with --thinking on)\n"
                         "not with: %s suites" % case_suites_refusing("--max-context"))
     g.add_argument("--no-subagents", action="store_true", dest="no_subagents",
                    help="Skip subagent sessions (replay only the main agent)\n" + case_suites_not_with)
@@ -312,7 +313,9 @@ def build_parser():
     g.add_argument("--reasoning-effort", metavar="LEVEL", dest="reasoning_effort", default=None,
                    help="reasoning_effort to send (e.g. low, medium, high)\ndefault: no field sent")
     g.add_argument("--thinking", choices=["on", "off"], default=None,
-                   help="on/off sets chat_template_kwargs.enable_thinking (llama.cpp, vLLM, SGLang, Splash)\ndefault: as recorded")
+                   help="on/off sets chat_template_kwargs.enable_thinking (llama.cpp, vLLM, SGLang, Splash)\n"
+                        "default: as recorded; off for depth\n"
+                        "on with depth sends max_tokens 4096 and keeps the 4096 reserve")
     g.add_argument("--seed", type=int, default=None, metavar="N",
                    help="Sampling seed sent as `seed` (servers that ignore it give unseeded sampling)\n"
                         "with --repeat N, pass i sends seed S + i - 1\ndefault: no field sent")
@@ -662,7 +665,8 @@ def _main(argv=None):
     # The depth suite measures cold prefill, and its number is time to first token: a thinking phase would sit in
     # front of it and measure the wrong thing, so enable_thinking is sent false unless --thinking on asks for it.
     # The value chosen here is what the header's `request` records, as for the other request options. The answer is
-    # one code, so the cases cap the generation themselves (cases/depth.py, MAX_OUTPUT_TOKENS).
+    # one code, so with thinking off the run caps the generation at 64 tokens and with it on at 4096 (cases/depth.py,
+    # answer_budget), which is also the max_tokens the header records.
     if mode == "depth" and args.thinking is None:
         args.thinking = "off"
 

@@ -227,6 +227,9 @@ class CasesAndPayload(unittest.TestCase):
         self.assertIsNone(replay.skip_reason(c, {}))
         self.assertIsNone(replay.skip_reason(c, {"n_ctx": 4500 + replay.SKIP_RESERVE}))
         self.assertIn("ctx 8000", replay.skip_reason(c, {"n_ctx": 8000}))
+        # the depth suite's small reserve is not a replay turn's: whatever the switch, a fixture case keeps 4096
+        self.assertIn("+ 4096 reserve > ctx", replay.skip_reason(c, {"n_ctx": 4500 + replay.SKIP_RESERVE - 1},
+                                                                 thinking="off"))
 
     def test_fixture_loading(self):
         with tempfile.TemporaryDirectory() as d:

@@ -349,7 +349,8 @@ def _send_case(ctx, target, tc, label, live, prog, hist, seed=None):
                 lambda with_progress: post_with_fallback(target, lambda url: query_model(
                     url, target["name"], tc, reasoning_effort=ctx.reasoning_effort,
                     temperature=ctx.temperature, state=live, prompt_progress=with_progress,
-                    thinking=ctx.thinking, seed=seed, save_reasoning=ctx.save_reasoning)),
+                    thinking=ctx.thinking, seed=seed, save_reasoning=ctx.save_reasoning,
+                    max_tokens=ctx.request_settings.get("max_tokens"))),
                 policy, target, spinner, start_spinner),
             target["url"], spinner, start_spinner)
     finally:
@@ -431,7 +432,7 @@ def _case_metrics(ctx, tr, tc, idx, hist, prog, results, own=None):
     compaction's answer becomes the summary of the requests that follow it, and a request that would run on a
     summary that never came is skipped."""
     target = tr.target
-    skip = replay_cases.skip_reason(tc, target, ctx.max_context)
+    skip = replay_cases.skip_reason(tc, target, ctx.max_context, thinking=ctx.thinking)
     if skip is None and own is not None:
         skip = own.skip_reason(tc)  # its summary is gone: this request would run on history the model never wrote
     if skip:
@@ -731,7 +732,7 @@ def run_benchmark(mode, target_test_ids=None,
     if save_reasoning:
         request_settings["save_reasoning"] = True
     if mode == depth_cases.SUITE:  # the suite's own cap: every request sends max_tokens (see cases/depth.py)
-        request_settings["max_tokens"] = depth_cases.MAX_OUTPUT_TOKENS
+        request_settings["max_tokens"] = depth_cases.answer_budget(thinking)[0]
     selection = _replay_selection(replay, own_compaction)
     resume_plan = _resume_plan(resume, mode, replay, targets, test_cases) if resume else None
     infos = [R.run_info(mode, t, request_settings, selection, selection_summary, run_note, preset) for t in targets]

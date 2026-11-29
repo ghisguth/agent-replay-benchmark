@@ -111,7 +111,11 @@ is realistic, so speed and cache behaviour at depth are measured too.
   below the first compaction a stream simply ends at the limit), `--no-subagents`, `--turns A-B` (1-based).
   Subagents run interleaved in the recorded order, so prefix-cache behaviour matches the real run. The same
   prompt-plus-reserve test skips the depth sizes that do not fit (`replay_cases.skip_reason` takes the limit for the
-  generated suites, where the prompt size is estimated, not recorded). `--depth-warm` (depth only) adds the `DW_`
+  generated suites, where the prompt size is estimated, not recorded) with the reserve of the answer the request
+  allows: `depth.answer_budget(thinking)` gives `(max_tokens, reserve)`, `(64, 512)` with thinking off and
+  `(4096, 4096)` with `--thinking on`, on both the server-context and the `--max-context` test and for the `DW_`
+  cases. The cap is sent from the run's `request_settings` (never written into the memoised case), so the header
+  records what was sent; replay suites keep `SKIP_RESERVE`. `--depth-warm` (depth only) adds the `DW_`
   family: a second question about each size's prompt, to measure the cached time to first token (its own column).
 - A preset's `turns` is a rule, not a count. A range measured from the start of the selection (`quickstart`,
   `xlarge`/`236k` with `max_context` instead) is the same on any fixture; `compaction` is marked

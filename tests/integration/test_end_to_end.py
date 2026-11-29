@@ -192,8 +192,9 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual([k for k, v in by_id.items() if v["eval_result"] != "PASS"], ["TL08_NO_INVENTED_KEYS"], by_id)
 
     def test_depth_runs_the_sizes_that_fit_and_skips_the_rest(self):
-        # The mock reports one token per four characters, so with --max-context 32k the 8k and 16k nominal sizes fit
-        # (3+3 cases) and 32k and up do not. --max-context is the only selection option the depth suite takes.
+        # The mock reports one token per four characters. With thinking off the depth reserve is 512 tokens, so with
+        # --max-context 32k the 8k, 16k and 32k nominal sizes fit (3+3+3 cases) and 64k and up do not.
+        # --max-context is the only selection option the depth suite takes.
         srv = self.server()
         state = self.path("depth.jsonl")
         r = self.run_ok(srv, "--preset", "depth", "--max-context", "32k", "--report-format", "markdown",
@@ -209,15 +210,15 @@ class EndToEnd(unittest.TestCase):
         ran = [x for x in results if x["eval_result"] != "SKIP"]
         self.assertEqual([x["id"] for x in ran],
                          ["DP_008K_P10", "DP_008K_P50", "DP_008K_P90",
-                          "DP_016K_P10", "DP_016K_P50", "DP_016K_P90"], ran)
+                          "DP_016K_P10", "DP_016K_P50", "DP_016K_P90",
+                          "DP_032K_P10", "DP_032K_P50", "DP_032K_P90"], ran)
         # the mock reads the code out of the prompt
-        self.assertEqual([x["eval_result"] for x in ran], ["PASS"] * 6, ran)
+        self.assertEqual([x["eval_result"] for x in ran], ["PASS"] * 9, ran)
         self.assertTrue(all(x["prompt_tokens"] > 6000 for x in ran), [x["prompt_tokens"] for x in ran])
         skipped = {x["id"]: x["fail_reason"] for x in results if x["eval_result"] == "SKIP"}
-        self.assertEqual(len(skipped), 12)
-        for size in ("032", "064"):
-            for pos in ("10", "50", "90"):
-                self.assertIn("--max-context 32768", skipped["DP_%sK_P%s" % (size, pos)], skipped)
+        self.assertEqual(len(skipped), 9)
+        for pos in ("10", "50", "90"):
+            self.assertIn("+ 512 reserve > --max-context 32768", skipped["DP_064K_P%s" % pos], skipped)
         for size in ("128", "192"):
             for pos in ("10", "50", "90"):
                 self.assertIn("ctx 65536", skipped["DP_%sK_P%s" % (size, pos)], skipped)
@@ -227,7 +228,7 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn("DW_", r.stdout)  # no probes without --depth-warm
         asked = [q for q in srv.all_requests() if (q.get("messages") or [{}])[-1].get("content", "").endswith(
             "Which handover code appears in the log above? Answer with the code and nothing else.")]
-        self.assertEqual(len(asked), 6)  # the six cases that fit; the warm-up asks something else
+        self.assertEqual(len(asked), 9)  # the nine cases that fit; the warm-up asks something else
         for q in asked:
             self.assertEqual(q.get("max_tokens"), 64, q)
             self.assertIs(False, (q.get("chat_template_kwargs") or {}).get("enable_thinking"), q)
@@ -244,15 +245,36 @@ class EndToEnd(unittest.TestCase):
                                    "DP_008K_P90", "DW_008K_P90"])  # each probe runs right after its cold case
         by_id = {x["id"]: x for x in results}
         self.assertEqual([x["id"] for x in results if x["eval_result"] != "SKIP"],
-                         ["DP_008K_P10", "DW_008K_P10", "DP_008K_P50", "DW_008K_P50",
-                          "DP_008K_P90", "DW_008K_P90"])
-        for pos in ("10", "50", "90"):
-            cold, warm = by_id["DP_008K_P%s" % pos], by_id["DW_008K_P%s" % pos]
-            self.assertEqual((cold["eval_result"], warm["eval_result"]), ("PASS", "PASS"), pos)
-            # same haystack, other question
-            self.assertLess(abs(cold["prompt_tokens"] - warm["prompt_tokens"]), 16, pos)
+                         ["DP_%s_P%s" % (size, pos) if kind == "DP" else "DW_%s_P%s" % (size, pos)
+                          for size in ("008K", "016K") for pos in ("10", "50", "90") for kind in ("DP", "DW")])
+        for size in ("008K", "016K"):
+            for pos in ("10", "50", "90"):
+                cold, warm = by_id["DP_%s_P%s" % (size, pos)], by_id["DW_%s_P%s" % (size, pos)]
+                self.assertEqual((cold["eval_result"], warm["eval_result"]), ("PASS", "PASS"), pos)
+                # same haystack, other question
+                self.assertLess(abs(cold["prompt_tokens"] - warm["prompt_tokens"]), 16, pos)
         self.assertIn("### Depth", r.stdout)
         self.assertIn("Cached TTFT p50", r.stdout)
+
+    def test_depth_thinking_on_sends_the_replay_reserve_and_cap(self):
+        # With thinking on a 64-token cap cuts every thinking model off, so the depth cases send 4096 tokens and keep
+        # the 4096 reserve: 32k does not fit --max-context 32k any more. The header records what was sent.
+        srv = self.server()
+        state = self.path("depth-thinking.jsonl")
+        self.run_ok(srv, "--suite", "depth", "--max-context", "32k", "--depth-warm", "--thinking", "on",
+                    "--state-file", state)
+        recs = read_state(state)
+        self.assertEqual(recs[0]["request"]["max_tokens"], 4096)
+        self.assertEqual(recs[0]["request"]["thinking"], "on")
+        ran = [x["id"] for x in of_type(recs, "result") if x["eval_result"] != "SKIP"]
+        self.assertEqual(len(ran), 12, ran)  # 8k and 16k, cold and cached; 32k skips with the 4096 reserve
+        asked = [q for q in srv.all_requests() if (q.get("messages") or [{}])[-1].get("content", "").endswith(
+            ("Answer with the code and nothing else.",
+             "repeat only the handover code it contains, on a line of its own."))]
+        self.assertEqual(len(asked), 12)
+        for q in asked:
+            self.assertEqual(q.get("max_tokens"), 4096, q)
+            self.assertIs(True, (q.get("chat_template_kwargs") or {}).get("enable_thinking"), q)
 
     def test_depth_test_ids_run_as_the_depth_suite(self):
         # A bare --test resolved to the smoke suite, so a `--test DP_...` run recorded suite smoke, sent no
@@ -285,7 +307,7 @@ class EndToEnd(unittest.TestCase):
         r = self.run_ok(srv, "--suite", "depth", "--max-context", "32k", "--report-format", "markdown",
                         "--state-file", state)
         ran = [x for x in of_type(read_state(state), "result") if x["eval_result"] != "SKIP"]
-        self.assertEqual(len(ran), 6, ran)
+        self.assertEqual(len(ran), 9, ran)
         for x in ran:
             self.assertEqual(x["eval_result"], "WARN", x)
             self.assertGreater(x["cached_tokens"], 0.1 * x["prompt_tokens"], x)
@@ -295,8 +317,9 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(x["fail_reason"], x["notes"][0]["text"])
         self.assertIn("### Depth", r.stdout)
         self.assertIn("cache hit on a cold prefill", r.stdout)
-        row = next(line for line in r.stdout.splitlines() if line.startswith("| **8k**"))
-        self.assertEqual(row.count("\u2713"), 3, row)
+        for size in ("8k", "16k", "32k"):
+            row = next(line for line in r.stdout.splitlines() if line.startswith("| **%s**" % size))
+            self.assertEqual(row.count("\u2713"), 3, row)
         gate = cli("--state", state, "--gate", "warn<=0")
         self.assertEqual(gate.returncode, 3, gate.stdout + gate.stderr)
 

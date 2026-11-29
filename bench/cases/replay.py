@@ -16,6 +16,7 @@ import zlib
 from .. import paths, transport
 from ..prompt_format import prompt_format
 from ..utils import UserError, file_sha256
+from . import depth
 
 DEFAULT_FIXTURES = {"coding": "conv-3.json.gz", "judge": "judge.json.gz"}  # file names in paths.FIXTURES_DIR
 
@@ -739,14 +740,15 @@ def need_tokens(case):
     return case.get("prompt_tokens_est") or 0
 
 
-def skip_reason(case, target, limit=None):
+def skip_reason(case, target, limit=None, thinking=None):
     """A SKIP reason when the prompt cannot fit the target's known context window, else None.
 
     A generated case (no fixture) carries an estimate instead of a count, which the message marks `~`, and takes
     `limit` (--max-context, in tokens): a generated size above the limit is skipped the way a turn that does not fit
     the server's context is. A fixture case of a --own-compaction run also has an estimated count once the overlay
     has replaced a summary in its prompt, and says so; it is never measured against `limit`, which is the limit of a
-    generated case's size."""
+    generated case's size. A depth case keeps free what its answer can take (`depth.answer_budget(thinking)`: 512 with
+    thinking off, 4096 on); every other case keeps SKIP_RESERVE."""
     n_ctx = target.get("n_ctx")
     need = need_tokens(case)
     if case.get("fixture") is None:
@@ -756,10 +758,11 @@ def skip_reason(case, target, limit=None):
     else:
         mark = ""
         est = "~" if own_prompt_delta(case) else ""
-    if n_ctx is not None and need + SKIP_RESERVE > n_ctx:
-        return "prompt %s%d + %d reserve > ctx %d" % (est, need, SKIP_RESERVE, n_ctx)
-    if mark and limit is not None and need + SKIP_RESERVE > limit:
-        return "prompt ~%d + %d reserve > --max-context %d" % (need, SKIP_RESERVE, limit)
+    reserve = depth.answer_budget(thinking)[1] if depth.is_case_id(case.get("id")) else SKIP_RESERVE
+    if n_ctx is not None and need + reserve > n_ctx:
+        return "prompt %s%d + %d reserve > ctx %d" % (est, need, reserve, n_ctx)
+    if mark and limit is not None and need + reserve > limit:
+        return "prompt ~%d + %d reserve > --max-context %d" % (need, reserve, limit)
     return None
 
 

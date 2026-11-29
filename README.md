@@ -130,7 +130,8 @@ limit decides which of them run). Passing selection options that contradict an e
 
 - `--max-context LIMIT`: Filter turns that fit within this context limit (choices: `32k`, `64k`, `128k`, `236k`, `full`,
   or an integer token count; k = 1024). Requests needing more prompt tokens plus a 4096-token reserve are omitted. With
-  `--suite depth` it skips the generated sizes above the limit the same way.
+  `--suite depth` it skips the generated sizes above the limit the same way, with a 512-token reserve while thinking
+  is off (see the depth suite).
 - `--no-subagents`: Replay only main agent requests, skipping subagent turns.
 - `--turns A-B`: Replay requests A through B (inclusive, 1-based index).
 - `--test ID`: Run a specific case of a case suite by id (not with replay suites). A selection of only `DP_`/`DW_` ids
@@ -146,7 +147,8 @@ limit decides which of them run). Passing selection options that contradict an e
   (`smoke`, `sanity`, `toolcall`, `depth`), not sent by default for replay suites so the server default applies).
 - `--reasoning-effort LEVEL`: `reasoning_effort` value to send (default: not sent).
 - `--thinking on|off`: Sets `chat_template_kwargs.enable_thinking` (default: as recorded; `off` for `depth`, so its
-  time to first token measures the prefill and not a thinking phase).
+  time to first token measures the prefill and not a thinking phase). `--thinking on` with `depth` sends `max_tokens`
+  4096 and keeps the 4096 reserve, and its time to first token includes the thinking phase.
 - `--seed N`: Sampling seed sent as `seed` (servers that ignore it give unseeded sampling). With `--repeat N`, pass
   `i` sends `S + i - 1`.
 - `--repeat N`: Run the whole selection `N` times per model into separate state files (`_r1`, `_r2`, ...). Warms up
@@ -186,7 +188,8 @@ limit decides which of them run). Passing selection options that contradict an e
     before a token-cap cutoff or empty answer).
   - Broken compaction (compaction call emitting tool calls, missing mandatory summary sections, or retaining under 30%
     of required facts).
-- **`SKIP`**: Request prompt plus the 4096-token output reserve exceeded the model's configured context window.
+- **`SKIP`**: Request prompt plus the 4096-token output reserve (depth: 512 with thinking off) exceeded the
+  model's configured context window.
 
 ### Anomaly kinds
 
@@ -981,7 +984,9 @@ The 18 cases are one generated operations log at each of six nominal sizes (8k, 
 with a handover code planted in a single line at 10%, 50% or 90% of the text, and a question that asks for that code
 and nothing else. `--test DP_064K_P50` runs one case, as a depth run: a selection of only depth ids is this suite
 without `--suite depth`. Temperature defaults to 0 as for the other case suites, `max_tokens` is capped at 64 and
-`enable_thinking` is sent false (unless `--thinking on`), so time to first token measures the prefill.
+`enable_thinking` is sent false, so time to first token measures the prefill. `--thinking on` sends `max_tokens`
+4096 instead (a 64-token cap would cut every thinking model off) and its time to first token includes the thinking
+phase; the header's `request.max_tokens` records the value sent.
 
 **The sizes are nominal.** There is no tokenizer in the standard library, so a prompt is sized by characters at
 about 3.5 characters per token, 10% under the nominal size, and the table reports the prompt tokens the server
@@ -992,8 +997,11 @@ sentence and is generated from a different seed, so the server's prefix cache ca
 does report a warm prefix — more than 10% of the prompt cached — the case is a WARN with a `warm_prefill` note,
 `cache hit, not a cold prefill (cached N of M prompt tokens)` (a missed code stays a FAIL and carries the note too),
 and the depth table marks that size's prefill with `!`: the number measures nothing. `--max-context` and the
-server's own context window skip the sizes that do not fit, with the same prompt + 4096-token reserve rule as a
-replay turn.
+server's own context window skip the sizes that do not fit, with a prompt + reserve rule: the reserve is 512 tokens
+with thinking off (the 64-token answer plus tokenizer overshoot, since the prompt size is an estimate) and the
+replay turn's 4096 with `--thinking on`. So `--max-context 32k` runs the 8k, 16k and 32k sizes with thinking off;
+the 32k size fits only by the character estimate, and a tokenizer that counts more tokens than that makes a 32k
+server reject it.
 
 The time the suite needs at each size is not a number to write down: it is prompt tokens ÷ your prefill speed —
 measure it on the machine you run it on, then compare the two answers against the recall columns.

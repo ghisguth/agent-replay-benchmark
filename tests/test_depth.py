@@ -14,6 +14,7 @@ from bench import depth as depth_report  # noqa: E402 the repo root is put on sy
 from bench import fmt as F  # noqa: E402 the repo root is put on sys.path above
 from bench import presets, state  # noqa: E402 the repo root is put on sys.path above
 from bench.cases import depth, grading, smoke  # noqa: E402 the repo root is put on sys.path above
+from bench.cases import replay as replay_cases  # noqa: E402 the repo root is put on sys.path above
 from bench.utils import CHARS_PER_TOKEN  # noqa: E402 the repo root is put on sys.path above
 
 SMALL = (8192, 16384, 32768)  # sizes these tests build; the two large ones are checked by arithmetic only
@@ -489,6 +490,36 @@ class ReportBlock(unittest.TestCase):
         text = str(depth_report.block([self.result("DP_008K_P10", "PASS")])[1])
         self.assertIn("nominal", text)
         self.assertIn("cases/depth.py", text)
+
+
+class AnswerReserve(unittest.TestCase):
+    """The tokens kept free for the answer follow the answer the request allows: 64 plus overshoot with thinking off,
+    the replay reserve with thinking on."""
+
+    def test_the_budget_follows_the_thinking_switch(self):
+        self.assertEqual(depth.answer_budget("off"), (64, 512))
+        self.assertEqual(depth.answer_budget(None), (64, 512))
+        self.assertEqual(depth.answer_budget("on"), (4096, 4096))
+        self.assertEqual(depth.answer_budget(True), (4096, 4096))
+
+    def test_a_size_fits_its_own_limit_with_thinking_off(self):
+        for size, limit in ((8, 8192), (16, 16384), (32, 32768)):
+            for code in ("DP", "DW"):
+                for pos in (10, 50, 90):
+                    case = depth.build_case("%s_%03dK_P%02d" % (code, size, pos))
+                    self.assertIsNone(replay_cases.skip_reason(case, {}, limit, thinking="off"), case["id"])
+                    self.assertIsNone(replay_cases.skip_reason(case, {"n_ctx": limit}, None, thinking="off"),
+                                      case["id"])
+                    self.assertIn("+ 4096 reserve > --max-context %d" % limit,
+                                  replay_cases.skip_reason(case, {}, limit, thinking="on"), case["id"])
+                    self.assertIn("reserve > ctx %d" % limit,
+                                  replay_cases.skip_reason(case, {"n_ctx": limit}, None, thinking="on"), case["id"])
+
+    def test_the_next_size_still_skips_with_the_small_reserve(self):
+        case = depth.build_case("DP_064K_P10")
+        self.assertIn("+ 512 reserve > --max-context 32768",
+                      replay_cases.skip_reason(case, {}, 32768, thinking="off"))
+        self.assertIn("+ 512 reserve > ctx 32768", replay_cases.skip_reason(case, {"n_ctx": 32768}, None))
 
 
 class MockAnswers(unittest.TestCase):
