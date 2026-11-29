@@ -3,7 +3,6 @@
     python3 -m unittest tests.test_json_report
 """
 
-import contextlib
 import csv
 import io
 import json
@@ -17,6 +16,7 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolation  # noqa: E402,F401 sys.path and isolation first
+from helpers import run_code  # noqa: E402 sys.path is set up above
 from test_replay import synthetic_fixture, write_fixture  # noqa: E402 needs sys.path set above
 from test_report import TTY, run_main, write_state  # noqa: E402 needs sys.path set above
 from test_state import SplashLike, behaviour  # noqa: E402 needs sys.path set above
@@ -59,17 +59,6 @@ T0_SAMPLE_B = os.path.join(
     "fixtures/samples/"
     "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q4_0_coding-large_t0_20261110-135011.jsonl",
 )
-
-
-def run_code(*argv):
-    """Return ``(stdout, stderr, exit_code)`` from ``replay_bench.main(argv)``."""
-    out, err, code = io.StringIO(), io.StringIO(), 0
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        try:
-            replay_bench.main(list(argv))
-        except SystemExit as e:
-            code = e.code or 0
-    return out.getvalue(), err.getvalue(), code
 
 
 def _md_metrics_deltas(md_text):

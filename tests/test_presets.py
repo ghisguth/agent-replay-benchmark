@@ -17,8 +17,8 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolation  # noqa: E402,F401
+from helpers import run_code  # noqa: E402 sys.path is set up above
 from test_replay import synthetic_fixture, write_fixture  # noqa: E402
-from test_resume import run_code  # noqa: E402
 from test_state import SplashLike, behaviour  # noqa: E402
 
 import replay_bench  # noqa: E402

@@ -1,6 +1,5 @@
 """Offline unit tests for --seed, --repeat N, warm-cache marking, repeat summary, and determinism line."""
 
-import contextlib
 import io
 import json
 import os
@@ -13,6 +12,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolation  # noqa: F401 imported for its side effect (test isolation)
+from helpers import run_code
 from test_replay import synthetic_fixture, write_fixture
 from test_state import SplashLike, behaviour
 
@@ -21,17 +21,6 @@ from bench import noise, report, runner, state
 from bench import results as R
 from bench.cases import replay as replay_cases
 from bench.cases import select_cases
-
-
-def _run_cli(*argv):
-    """Run replay_bench.main(argv) and return (stdout, stderr, exit_code)."""
-    out, err, code = io.StringIO(), io.StringIO(), 0
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        try:
-            replay_bench.main(list(argv))
-        except SystemExit as e:
-            code = e.code or 0
-    return out.getvalue(), err.getvalue(), code
 
 
 def _read_jsonl(path):
@@ -122,7 +111,7 @@ class RepeatRunnerTests(unittest.TestCase):
     def test_repeat_writes_separate_files_warms_once_increments_seed_and_marks_warm_cache(self):
         state_arg = os.path.join(self.tmp.name, "run.jsonl")
         with SplashLike(behaviour) as srv, mock.patch.object(replay_bench, "STATES_DIR", self.states):
-            out, err, code = _run_cli(
+            out, err, code = run_code(
                 "--suite", "coding", "--fixture", self.fixture, "--turns", "1-3",
                 "--endpoint", srv.url, "--temperature", "0", "--seed", "10", "--repeat", "3",
                 "--state-file", state_arg, "--no-mdcat",
@@ -154,12 +143,12 @@ class RepeatRunnerTests(unittest.TestCase):
         self.assertIn("deterministic: yes (3/3 identical calls)", out)
 
         # Reloading pass 2 via --state still displays the warm-cache note, pass 1 does not.
-        out1, err1, code1 = _run_cli("--state", files[0], "--no-mdcat")
+        out1, err1, code1 = run_code("--state", files[0], "--no-mdcat")
         self.assertEqual(code1, 0, err1)
         self.assertNotIn("Warm cache start", out1)
         self.assertIn("R001_main_e0_t000", out1)
 
-        out2, err2, code2 = _run_cli("--state", files[1], "--no-mdcat")
+        out2, err2, code2 = run_code("--state", files[1], "--no-mdcat")
         self.assertEqual(code2, 0, err2)
         self.assertIn("Warm cache start (pass 2/3)", out2)
 
@@ -168,17 +157,17 @@ class RepeatRunnerTests(unittest.TestCase):
         base_path = os.path.join(self.tmp.name, "base.jsonl")
         rep_path = os.path.join(self.tmp.name, "rep.jsonl")
         with SplashLike(behaviour) as srv:
-            _, err0, c0 = _run_cli(
+            _, err0, c0 = run_code(
                 "--suite", "coding", "--fixture", self.fixture, "--turns", "1-3",
                 "--endpoint", srv.url, "--temperature", "0", "--state-file", ref_path, "--no-mdcat",
             )
             self.assertEqual(c0, 0, err0)
-            _, errb, cb = _run_cli(
+            _, errb, cb = run_code(
                 "--suite", "coding", "--fixture", self.fixture, "--turns", "1-3",
                 "--endpoint", srv.url, "--temperature", "0", "--state-file", base_path, "--no-mdcat",
             )
             self.assertEqual(cb, 0, errb)
-            out, err, code = _run_cli(
+            out, err, code = run_code(
                 "--suite", "coding", "--fixture", self.fixture, "--turns", "1-3",
                 "--endpoint", srv.url, "--temperature", "0", "--repeat", "2",
                 "--compare-state", base_path, "--reference", ref_path, "--match", "calls",
@@ -204,7 +193,7 @@ class RepeatRunnerTests(unittest.TestCase):
             ["--repeat", "2", "--dry-run"],
             ["--repeat", "2", "--resume", dummy],
         ):
-            _, err, code = _run_cli(*argv)
+            _, err, code = run_code(*argv)
             self.assertEqual(code, 2, argv)
             self.assertIn("error:", err, argv)
 
@@ -228,7 +217,7 @@ class RepeatResumeSeedTests(unittest.TestCase):
 
         with SplashLike(behaviour) as srv:
             with mock.patch.object(runner, "query_model", side_effect=interrupt_pass2):
-                _, _, code = _run_cli(
+                _, _, code = run_code(
                     "--suite", "coding", "--fixture", self.fixture, "--endpoint", srv.url,
                     "--seed", "10", "--repeat", "2", "--state-file", base, "--no-mdcat",
                 )
@@ -237,12 +226,12 @@ class RepeatResumeSeedTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(p2))
 
             srv.requests.clear()
-            _, err_diff, code_diff = _run_cli("--resume", p2, "--seed", "10")
+            _, err_diff, code_diff = run_code("--resume", p2, "--seed", "10")
             self.assertEqual(code_diff, 2)
             self.assertIn("--seed: recorded 11, given 10", err_diff)
             self.assertEqual(srv.requests, [])
 
-            _, err_ok, code_ok = _run_cli("--resume", p2, "--seed", "11", "--no-mdcat")
+            _, err_ok, code_ok = run_code("--resume", p2, "--seed", "11", "--no-mdcat")
             self.assertEqual(code_ok, 0, err_ok)
             case_reqs = [r for r in srv.requests if r.get("max_tokens") != 256]
             self.assertEqual(len(case_reqs), 8)
