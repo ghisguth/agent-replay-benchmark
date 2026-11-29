@@ -237,20 +237,20 @@ class CacheEfficiencyTests(unittest.TestCase):
     def test_shipped_full_and_quickstart_samples(self):
         full_q8 = os.path.join(
             ROOT, "fixtures/refs/"
-            "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_conv-3_t0.6_20261107-125422.jsonl",
+            "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_conv-3_t0.6_20261107-125422.jsonl.gz",
         )
         full_4bit = os.path.join(
             ROOT, "fixtures/refs/"
-            "splash-1.6.0-m1_MBP-M2Max-64GB_mlx-community-Qwen3.8-27B-4bit_coding-full_t0.6_20261107-212525.jsonl",
+            "splash-1.6.0-m1_MBP-M2Max-64GB_mlx-community-Qwen3.8-27B-4bit_coding-full_t0.6_20261107-212525.jsonl.gz",
         )
         qs_llama = os.path.join(
             ROOT, "fixtures/samples/"
             "llamacpp-b12117_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q4_K_M_"
-            "coding-quickstart_t0.6_20261109-171700.jsonl",
+            "coding-quickstart_t0.6_20261109-171700.jsonl.gz",
         )
         qs_lms = os.path.join(
             ROOT, "fixtures/samples/"
-            "lmstudio_MBP-M2Max-64GB_qwen3.8-27b-Q4_K_M_coding-quickstart_t0.6_20261109-174808.jsonl",
+            "lmstudio_MBP-M2Max-64GB_qwen3.8-27b-Q4_K_M_coding-quickstart_t0.6_20261109-174808.jsonl.gz",
         )
 
         b_q8 = state.read_blocks(full_q8)[0]

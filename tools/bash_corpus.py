@@ -17,14 +17,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from bench import scrub, state  # noqa: E402 sys.path is set above
+from bench import scrub, state, utils  # noqa: E402 sys.path is set above
 from bench.cases import grading, replay, vocabulary  # noqa: E402 sys.path is set above
 
 CORPUS_PATH = os.path.join(ROOT, "tests", "data", "bash_corpus.jsonl.gz")
 CATEGORIES_PATH = os.path.join(ROOT, "tests", "data", "conv3_tool_categories.json")
 FIXTURES_GLOB = os.path.join(ROOT, "fixtures", "*.json.gz")
-REFS_GLOB = os.path.join(ROOT, "fixtures", "refs", "*.jsonl")
-SAMPLES_GLOB = os.path.join(ROOT, "fixtures", "samples", "*.jsonl")
+REFS_DIR = os.path.join(ROOT, "fixtures", "refs")
+SAMPLES_DIR = os.path.join(ROOT, "fixtures", "samples")
 CONV3_PATH = os.path.join(ROOT, "fixtures", "conv-3.json.gz")
 MAX_CORPUS_BYTES = 300 * 1024
 
@@ -93,9 +93,9 @@ def build_corpus(fixture_paths=None, ref_paths=None, sample_paths=None, max_byte
     """Collect, scan, and gzip-encode the golden bash corpus. Returns (commands, gz_bytes)."""
     vocab = vocabulary.default()
     primary = _commands_from_fixtures(glob.glob(FIXTURES_GLOB) if fixture_paths is None else fixture_paths)
-    primary |= _commands_from_states(glob.glob(REFS_GLOB) if ref_paths is None else ref_paths, vocab)
+    primary |= _commands_from_states(utils.state_files(REFS_DIR) if ref_paths is None else ref_paths, vocab)
     sample_only = sorted(
-        _commands_from_states(glob.glob(SAMPLES_GLOB) if sample_paths is None else sample_paths, vocab) - primary
+        _commands_from_states(utils.state_files(SAMPLES_DIR) if sample_paths is None else sample_paths, vocab) - primary
     )
     commands = sorted(primary | set(sample_only))
     _scan_commands(commands)

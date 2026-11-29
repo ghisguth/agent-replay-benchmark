@@ -39,6 +39,8 @@ dev = [
 replay-bench = "replay_bench:main"
 
 [tool.setuptools]
+# MANIFEST.in is for the sdist only: the wheel carries what package-data names, no more
+include-package-data = false
 py-modules = ["replay_bench"]
 # The repository keeps fixtures/ at its root; it installs as the data-only package bench.fixtures (bench/paths.py)
 packages = ["bench", "bench.cases", "bench.fixtures", "bench.fixtures.refs", "bench.fixtures.samples"]
@@ -50,5 +52,6 @@ packages = ["bench", "bench.cases", "bench.fixtures", "bench.fixtures.refs", "be
 
 [tool.setuptools.package-data]
 "bench.fixtures" = ["*.json.gz", "*.checks.json"]
-"bench.fixtures.refs" = ["*.jsonl"]
-"bench.fixtures.samples" = ["*.jsonl"]
+"bench.fixtures.refs" = ["*.jsonl.gz"]
+# the wheel carries the quickstart samples only (one per engine, small); the large and full ones stay in the repository
+"bench.fixtures.samples" = ["*quickstart*.jsonl.gz"]

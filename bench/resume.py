@@ -12,7 +12,7 @@ from . import state as state_mod
 from .cases import replay as replay_cases
 from .endpoints import resolve_endpoints
 from .presets import CASE_SUITES, SUITES, resolve_selection
-from .utils import UserError
+from .utils import UserError, is_gz_twin, is_state_name, state_spellings
 
 # --resume: every option of the parser is in exactly one class (tests/test_resume.py checks it, so a new flag cannot be
 # forgotten). Keys are argparse dests.
@@ -104,6 +104,9 @@ def _show(v):
     return "none" if v is None or v == [] else ("[%s]" % ", ".join(map(str, v)) if isinstance(v, list) else str(v))
 
 
+SAMPLES_URL = "https://github.com/ghisguth/agent-replay-benchmark/tree/main/fixtures/samples"
+
+
 def search_dirs(states_dir, refs_dir, samples_dir):
     """The folders a state name is looked up in, in order: the states folder, ./states (runs saved by 0.1.0 when
     installed) when it differs, fixtures/refs, fixtures/samples."""
@@ -118,7 +121,8 @@ def search_dirs(states_dir, refs_dir, samples_dir):
 def resolve_state(path, states_dir=None, refs_dir=None, samples_dir=None):
     """A state file given by name: as is when it exists, else looked up in the states folder, ./states (when it
     differs), fixtures/refs and then fixtures/samples (a bare file name, or a path relative to any); else a unique
-    substring (so also prefix) of one name among the *.jsonl files there (a symlink and its target count once).
+    substring (so also prefix) of one name among the *.jsonl and *.jsonl.gz files there (`x`, `x.jsonl` and
+    `x.jsonl.gz` are one name; both files present: the plain one) (a symlink and its target count once).
     Several matches: a UserError listing them; none: a UserError that lists the folders searched and points at the
     closest names. Symlinks are followed."""
     if os.path.exists(path):
@@ -131,14 +135,18 @@ def resolve_state(path, states_dir=None, refs_dir=None, samples_dir=None):
         samples_dir = paths.SAMPLES_DIR
     dirs = search_dirs(states_dir, refs_dir, samples_dir)
     for d in dirs:
-        cand = os.path.join(d, path)
-        if os.path.isfile(cand):
-            return cand
+        for cand in state_spellings(os.path.join(d, path)):
+            if os.path.isfile(cand):
+                return cand
+    typed = next((c for c in state_spellings(path) if os.path.isfile(c)), None)
+    if typed:   # a path as it was typed before the run was gzipped (fixtures/refs/x.jsonl for x.jsonl.gz)
+        return typed
     found = {}  # realpath -> path, in search order
     for d in dirs:
-        for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        names = sorted(os.listdir(d)) if os.path.isdir(d) else []
+        for n in names:
             full = os.path.join(d, n)
-            if n.endswith(".jsonl") and path in n and os.path.isfile(full):
+            if is_state_name(n) and path in n and not is_gz_twin(d, n) and os.path.isfile(full):
                 found.setdefault(os.path.realpath(full), full)
     if len(found) == 1:
         return next(iter(found.values()))
@@ -154,7 +162,8 @@ def state_not_found(name, dirs):
     near = suggest_names(os.path.basename(name), names)
     hint = " (did you mean %s?)" % " or ".join(near) if near else ""
     searched = ", ".join(report.rel_path(d) for d in dirs)
-    return UserError("state file not found: %s%s (searched: %s)" % (name, hint, searched))
+    where = "" if paths.is_checkout() else "; a sample missing here may be in the git checkout only: %s" % SAMPLES_URL
+    return UserError("state file not found: %s%s (searched: %s%s)" % (name, hint, searched, where))
 
 
 def _tokens(text):
@@ -200,6 +209,7 @@ def apply_resume(parser, args, argv, resolve_state=resolve_state):
     if bad:
         raise UserError("--resume cannot be combined with %s" % ", ".join(bad))
     path = resolve_state(args.resume)
+    state_mod.refuse_gzipped(path)  # before the recorded endpoint is probed
     if manifest.is_manifest(path):
         header = manifest.load_manifest(path)
     else:

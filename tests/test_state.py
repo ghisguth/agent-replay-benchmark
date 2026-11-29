@@ -5,6 +5,8 @@ run (header, results with Splash-style telemetry, --state re-display, divergence
 """
 
 import contextlib
+import gzip
+import hashlib
 import io
 import json
 import os
@@ -1209,6 +1211,54 @@ class StateFileDecisions(unittest.TestCase):
         with mock.patch.object(w, "close", side_effect=OSError("disk gone")) as closing:
             state.flush_all()
         closing.assert_called_once()
+
+
+class GzippedStates(unittest.TestCase):
+    """A `.jsonl.gz` state reads as its plain form; writing stays plain JSONL."""
+
+    RECS = [{"type": "run", "schema": 1, "backend": "h:1", "model": "m", "endpoint": "http://h:1/v1"},
+            {"type": "result", "id": "A", "content": "x", "eval_result": "PASS"},
+            {"type": "end", "interrupted": False}]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = self.tmp.name
+        self.text = "".join(json.dumps(r) + "\n" for r in self.RECS)
+        self.plain = os.path.join(self.dir, "s.jsonl")
+        with open(self.plain, "w", encoding="utf-8") as f:
+            f.write(self.text)
+        self.gz = self.plain + ".gz"
+        with gzip.GzipFile(self.gz, "wb", mtime=0) as f:
+            f.write(self.text.encode("utf-8"))
+
+    def test_a_gzipped_state_loads_like_the_plain_one(self):
+        self.assertEqual(state.read_blocks(self.gz), state.read_blocks(self.plain))
+        self.assertEqual(state.first_header(self.gz), self.RECS[0])
+
+    def test_the_sha256_of_a_gzipped_state_is_that_of_its_content(self):
+        self.assertEqual(utils.file_sha256(self.gz), utils.file_sha256(self.plain))
+        with open(self.gz, "rb") as f:
+            raw = hashlib.sha256(f.read()).hexdigest()
+        self.assertNotEqual(utils.file_sha256(self.gz), raw)
+
+    def test_a_truncated_gzip_is_one_error_line(self):
+        with open(self.gz, "rb") as f:
+            data = f.read()
+        cut = os.path.join(self.dir, "cut.jsonl.gz")
+        with open(cut, "wb") as f:
+            f.write(data[:len(data) // 2])
+        with self.assertRaisesRegex(UserError, "cut.jsonl.gz.*(truncated|damaged)"):
+            state.read_blocks(cut)
+        junk = os.path.join(self.dir, "junk.jsonl.gz")
+        with open(junk, "wb") as f:
+            f.write(b"not gzip at all")
+        with self.assertRaisesRegex(UserError, "junk.jsonl.gz.*(truncated|damaged)"):
+            state.read_blocks(junk)
+
+    def test_a_gzipped_state_is_never_appended_to(self):
+        with self.assertRaisesRegex(UserError, "gunzip"):
+            state.StateWriter(self.gz)
 
 
 if __name__ == "__main__":

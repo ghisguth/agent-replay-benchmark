@@ -17,7 +17,9 @@ these notes (layout, flags, grading, redaction, servers) is `docs/design.md`.
   mlx_lm, generic), capture and fixture build (`proxy.py`, `capture_fixture.py`, `omp_*.py`, `redaction.py`), and
   `check.py` behind `make check*`.
 - `fixtures/`: redacted replay fixtures (`*.json.gz`) with one `<fixture>.checks.json` sidecar each; `refs/` the
-  expected answers; `samples/` other runs, for comparison only. `sources/` is gitignored scratch for raw inputs.
+  expected answers; `samples/` other runs, for comparison only. Both hold gzipped states (`*.jsonl.gz`, read like
+  plain ones; the wheel carries every ref and only the `quickstart` samples). `sources/` is gitignored scratch for raw
+  inputs.
 - `tests/`: offline unit tests, `tests/integration/` against the mock server, `tests/data/` recorded responses.
 - `docs/`: `methodology.md`, `results.md`, `comparing.md`, `states.md`, `fixtures.md`, `design.md`,
   `capture-traces.md`, `report-json.md`, `servers/` (one page per supported server).

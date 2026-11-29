@@ -20,10 +20,12 @@ fixtures/refs/ (refused when it is already there, unless --force) and the checks
 the added runs record in their header, found by that name, so a second fixture gets its own sidecar. --dry-run stops
 after the scan and prints what would be replaced.
 
-Afterwards a regular source file under states/ is replaced by a relative symlink to its fixtures/refs (or samples) copy and the
+Afterwards a regular source file under states/ is replaced by a relative symlink (named `x.jsonl.gz`) to its
+fixtures/refs (or samples) copy and the
 original is moved to states/review/refs-originals/ (not with --dry-run, for a symlink, or for a file outside states/).
 """
 import argparse
+import gzip
 import json
 import os
 import sys
@@ -34,7 +36,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import build_checks  # noqa: E402
 
 from bench import scrub as scrub_mod  # noqa: E402 the repo root is put on sys.path above
-from bench import state  # noqa: E402 the repo root is put on sys.path above
+from bench import state, utils  # noqa: E402 the repo root is put on sys.path above
 from bench.cases import replay  # noqa: E402 the repo root is put on sys.path above
 from bench.scrub import (  # noqa: E402,F401 the repo root is put on sys.path above
     LOCAL_HOSTS,
@@ -108,14 +110,12 @@ def header_fixture_path(text):
 
 
 def ref_paths_after(refs_dir, dests):
-    """The state files in `refs_dir` that are still there once `dests` are written: what is added now, plus the ones
-    a plan does not replace. The folder need not exist yet (`--sample` into a fresh one, a first run ever)."""
-    try:
-        names = {f for f in os.listdir(refs_dir) if f.endswith(".jsonl")}
-    except FileNotFoundError:
-        names = set()
-    return sorted([os.path.join(refs_dir, f) for f in names - {os.path.basename(d) for d in dests}] +
-                  sorted(d for d in dests if d.endswith(".jsonl")))
+    """The state files (`.jsonl` or `.jsonl.gz`) in `refs_dir` that are still there once `dests` are written: what is
+    added now, plus the ones a plan does not replace (a file counts as replaced by a plan of the same name, plain or
+    gzipped). The folder need not exist yet (`--sample` into a fresh one, a first run ever)."""
+    replaced = {utils.state_stem(os.path.basename(d)) for d in dests}
+    kept = [p for p in utils.state_files(refs_dir) if utils.state_stem(os.path.basename(p)) not in replaced]
+    return sorted(kept + sorted(d for d in dests if utils.is_state_name(d)))
 
 
 def known_refs(ref_paths, plans):
@@ -158,8 +158,9 @@ def fixtures_of_runs(plans, fixture_arg):
 
 
 def link_source(src, dest, states_dir):
-    """Replace the regular file src (under states_dir) by a relative symlink to dest; the original goes to
-    states_dir/review/refs-originals/. Returns the new location of the original, or None when src is skipped."""
+    """Replace the regular file src (under states_dir) by a relative symlink to dest, named like dest (`x.jsonl.gz`:
+    a link read as `x.jsonl` would be taken for plain text); the original goes to states_dir/review/refs-originals/.
+    Returns the new location of the original, or None when src is skipped."""
     real_states = os.path.realpath(states_dir)
     if os.path.islink(src) or not os.path.isfile(src) or os.path.dirname(os.path.realpath(src)) != real_states:
         return None
@@ -167,7 +168,8 @@ def link_source(src, dest, states_dir):
     os.makedirs(keep_dir, exist_ok=True)
     kept = os.path.join(keep_dir, os.path.basename(src))
     os.replace(src, kept)
-    os.symlink(os.path.relpath(dest, os.path.dirname(os.path.abspath(src))), src)
+    link = os.path.join(os.path.dirname(os.path.abspath(src)), os.path.basename(dest))
+    os.symlink(os.path.relpath(dest, os.path.dirname(link)), link)
     return kept
 
 
@@ -243,8 +245,7 @@ def header_passes_api_key(text):
 
 def plan_run(args, path, aliases):
     """((destination, scrubbed text, source path), 0) for one state file, or (None, exit code) when it is blocked."""
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
+    text = state.read_state_text(path)
     if own_compaction_run(text):      # asked before anything else is done with the file: no scrub, no copy, no link
         print("%s: BLOCKED own compaction: an --own-compaction run continues after its compaction on a summary "
               "that run wrote, which no other run has, so the requests past it are not comparable with the "
@@ -279,9 +280,10 @@ def plan_run(args, path, aliases):
             print("%s: BLOCKED %s %r x%d" % (os.path.basename(path), name, v, n), file=sys.stderr)
         print("not added: %s" % path, file=sys.stderr)
         return None, 1
-    dest = os.path.join(args.refs_dir, os.path.basename(path))
-    if not args.dry_run and os.path.exists(dest) and not args.force:
-        print("%s already exists (use --force to overwrite)" % dest, file=sys.stderr)
+    dest = os.path.join(args.refs_dir, utils.state_stem(os.path.basename(path)) + utils.STATE_GZ)
+    twins = [d for d in (dest, dest[:-len(".gz")]) if os.path.exists(d)]
+    if not args.dry_run and twins and not args.force:
+        print("%s already exists (use --force to overwrite)" % twins[0], file=sys.stderr)
         return None, 1
     return (dest, text, path), 0
 
@@ -325,12 +327,23 @@ def plan_rebuilds(args, plans):
     return rebuilds, ref_paths, None
 
 
+def write_gzip(dest, text):
+    """Write `text` to `dest` gzipped, the same bytes every time (no file name or time in the gzip header), so a
+    reference run added twice is one file for git. An older plain copy of the same run is removed: the pair would be
+    one name twice."""
+    with open(dest, "wb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=9, mtime=0) as f:
+            f.write(text.encode("utf-8"))
+    plain = dest[:-len(".gz")]
+    if os.path.isfile(plain):
+        os.unlink(plain)
+
+
 def write_plans(args, plans, aliases):
     """Copy the scrubbed runs into the target directory and save the host alias table."""
     os.makedirs(args.refs_dir, exist_ok=True)
     for dest, text, _ in plans:
-        with open(dest, "w", encoding="utf-8") as f:
-            f.write(text)
+        write_gzip(dest, text)
         try:
             note = json.loads(text.split("\n", 1)[0]).get("note")  # the run note stays in the header, as written
         except ValueError:
@@ -373,7 +386,9 @@ def main(argv=None):
         for dest, _, src in plans:
             kept = link_source(os.path.abspath(src), dest, args.states_dir)
             if kept:
-                print("linked %s -> %s (original moved to %s)" % (src, os.path.relpath(dest, os.path.dirname(os.path.abspath(src))), kept))
+                print("linked %s -> %s (original moved to %s)" % (
+                    os.path.join(os.path.dirname(src), os.path.basename(dest)),
+                    os.path.relpath(dest, os.path.dirname(os.path.abspath(src))), kept))
     if args.sample:
         print("sample added, checks not rebuilt")
         return rc

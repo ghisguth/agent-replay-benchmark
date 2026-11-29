@@ -643,6 +643,17 @@ class TaskLevelHelpersTest(unittest.TestCase):
         self.assertIn("(absent)", kinds["cases"][0][1])
         self.assertIn("R005", kinds["head-only"][0][1])
 
+    def test_invariant_jobs_have_the_same_names_whether_states_are_plain_or_gzipped(self):
+        with tempfile.TemporaryDirectory() as plain, tempfile.TemporaryDirectory() as zipped:
+            for root, ext in ((plain, ".jsonl"), (zipped, ".jsonl.gz")):
+                os.makedirs(os.path.join(root, "fixtures", "refs"))
+                os.makedirs(os.path.join(root, "fixtures", "samples"))
+                for rel in (check.INVARIANT_REF, check.INVARIANT_LEFT):
+                    open(os.path.join(root, rel + ext), "w", encoding="utf-8").close()
+            names = [[(j[0], j[1]) for j in check.invariant_jobs(r)] for r in (plain, zipped)]
+        self.assertEqual(names[0], names[1])
+        self.assertIn("ref-step", [tag for tag, _ in names[1]])
+
     def test_identical_dumps_have_no_differences(self):
         lines = ["plain a R1 PASS ", "json {}", "skip ref all gone"]
         empty = {k: [] for k in check.CHANGE_KINDS + ("head-only", "skipped-at-base")}

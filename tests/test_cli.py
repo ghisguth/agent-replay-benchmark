@@ -468,7 +468,7 @@ class HelpFormatting(unittest.TestCase):
 class GateTests(unittest.TestCase):
     QUICKSTART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "samples",
                               "mtplx-2.12.3_MBP-M2Max-64GB_Youssofal-Qwen3.8-27B-MTPLX-Optimized-Speed-FP16"
-                              "_coding-quickstart_t0.6_20261109-181350.jsonl")
+                              "_coding-quickstart_t0.6_20261109-181350.jsonl.gz")
 
     def show(self, *argv):
         """main() on a saved run, for real (nothing mocked): (exit code or None, stdout, stderr)."""

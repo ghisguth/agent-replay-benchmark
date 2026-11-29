@@ -454,11 +454,11 @@ class SignificanceIntegration(Base):
 
     Q4 = os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "samples",
-        "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0.6_20261107-222306.jsonl",
+        "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0.6_20261107-222306.jsonl.gz",
     )
     Q8 = os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "refs",
-        "llamacpp-b12117_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0.6_20261108-161443.jsonl",
+        "llamacpp-b12117_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0.6_20261108-161443.jsonl.gz",
     )
 
     def _metrics_rows(self, text):
@@ -547,15 +547,15 @@ class SignificanceIntegration(Base):
     def test_150_col_reference_keeps_by_tool_rows_whole(self):
         q4 = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "samples",
-            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0_20261110-124535.jsonl",
+            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0_20261110-124535.jsonl.gz",
         )
         q8 = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "samples",
-            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-165042.jsonl",
+            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-165042.jsonl.gz",
         )
         ref_p = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "refs",
-            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-101551.jsonl",
+            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-101551.jsonl.gz",
         )
         with mock.patch.dict(os.environ, {"COLUMNS": "150"}):
             tui, _ = run("--state", q4, "--compare-state", q8, "--reference", ref_p, "--match", "targets", "--no-mdcat")

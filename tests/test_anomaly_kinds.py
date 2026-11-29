@@ -302,13 +302,13 @@ class Shipped(unittest.TestCase):
 
     Q4M = os.path.join(ROOT, "fixtures", "samples",
                        "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M"
-                       "_coding-large_t0_20261110-124535.jsonl")
+                       "_coding-large_t0_20261110-124535.jsonl.gz")
     Q8 = os.path.join(ROOT, "fixtures", "refs",
                       "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL"
-                      "_coding-large_t0_20261110-101551.jsonl")
+                      "_coding-large_t0_20261110-101551.jsonl.gz")
     FULL = os.path.join(ROOT, "fixtures", "samples",
                         "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-flint-GGUF-UD-Q4_K_XL"
-                        "_coding-full_t0.6_20261108-161737.jsonl")
+                        "_coding-full_t0.6_20261108-161737.jsonl.gz")
 
     @staticmethod
     def _anomaly_section(tui):

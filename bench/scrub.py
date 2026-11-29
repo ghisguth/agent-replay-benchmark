@@ -388,8 +388,8 @@ def export_state_text(text, *, path_options, source="the input", no_device=False
 def default_export_path(src_path):
     """Default output path in the current directory: <stem>.shared.jsonl."""
     base = os.path.basename(src_path)
-    stem = base[:-len(".jsonl")] if base.endswith(".jsonl") else os.path.splitext(base)[0]
-    return stem + ".shared.jsonl"
+    stem = utils.state_stem(base)
+    return (stem if stem != base else os.path.splitext(base)[0]) + ".shared.jsonl"
 
 
 def export_state_file(src_path, out_path=None, *, path_options, no_device=False, no_answers=False):
@@ -397,11 +397,7 @@ def export_state_file(src_path, out_path=None, *, path_options, no_device=False,
     target = default_export_path(src_path) if out_path is None else out_path
     if target != "-" and os.path.realpath(target) == os.path.realpath(src_path):
         raise UserError("refusing to overwrite source state file: %s" % src_path)
-    try:
-        with open(src_path, encoding="utf-8") as f:
-            text = f.read()
-    except OSError as e:
-        raise UserError("cannot read state file %s: %s" % (src_path, e.strerror or e))
+    text = state_mod.read_state_text(src_path)
 
     out_text, counts, findings = export_state_text(
         text, path_options=path_options, source=src_path, no_device=no_device, no_answers=no_answers)

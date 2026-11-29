@@ -8,7 +8,8 @@ discipline, and inference speed at realistic long contexts (prompts up to about 
 context runs every preset). See [Methodology and limitations](docs/methodology.md) for what the numbers mean and where
 their limits are.
 
-<!-- demo: record a quickstart run, convert to GIF, save as docs/images/demo.gif -->
+<!-- demo: record a quickstart run, convert to GIF, save as docs/images/demo.gif; re-encoded with gifsicle (every
+     second frame, --scale 0.65, --colors 32, --lossy=120) to stay under 1.5 MB -->
 ![replay-bench running the quickstart preset](docs/images/demo.gif)
 
 ---
@@ -21,6 +22,9 @@ their limits are.
   (`quickstart` ~28k, `small` 32k, `medium` 64k, `large` 128k, `xlarge`/`compaction`/`main`/`full` ~236k).
 - **Time.** On an M2 Max 64GB the shipped samples took 2–5 minutes for `quickstart` and ~1 hour for `large`; `full`
   takes many hours.
+- **What is installed.** A `pipx install` carries the fixtures, every reference run and the `quickstart` samples (one
+  per engine), all gzipped; the `large` and `full` samples are in the git repository only
+  (see [docs/fixtures.md](docs/fixtures.md)).
 - **Comparing with the shipped samples.** All of them were run with `--temperature 0.6`; use the same setting for a
   comparable run. **omp** is oh-my-pi, the coding agent the replayed session was recorded with.
 - **Sharing state files.** State files record the endpoint host, client device, `argv` and model answers. Run

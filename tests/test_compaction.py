@@ -2,7 +2,6 @@
 
 import ast
 import contextlib
-import glob
 import io
 import os
 import re
@@ -18,7 +17,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import build_checks  # noqa: E402 needs sys.path set above
 import isolation  # noqa: E402,F401 needs sys.path set above; side effects only
 
-from bench import compare, export, report, state  # noqa: E402 needs sys.path set above
+from bench import compare, export, report, state, utils  # noqa: E402 needs sys.path set above
 from bench import results as R  # noqa: E402 needs sys.path set above
 from bench.cases import compaction, grading, replay  # noqa: E402 needs sys.path set above
 from bench.chat import ChatTranscript  # noqa: E402 needs sys.path set above
@@ -287,7 +286,7 @@ class SidecarAndRealFixtureTests(unittest.TestCase):
         self.assertEqual(comp["invented"], [])
 
     def test_shipped_runs_all_pass_with_zero_invented(self):
-        ref_paths = sorted(glob.glob(os.path.join(ROOT, "fixtures", "refs", "*.jsonl")))
+        ref_paths = utils.state_files(os.path.join(ROOT, "fixtures", "refs"))
         checked_refs = 0
         for p in ref_paths:
             for b in state.read_blocks(p):
@@ -301,7 +300,7 @@ class SidecarAndRealFixtureTests(unittest.TestCase):
 
         flint_path = os.path.join(
             ROOT, "fixtures", "samples",
-            "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-flint-GGUF-UD-Q4_K_XL_coding-full_t0.6_20261108-161737.jsonl",
+            "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-flint-GGUF-UD-Q4_K_XL_coding-full_t0.6_20261108-161737.jsonl.gz",
         )
         flint_m = state.read_blocks(flint_path)[0]["results"]["R157_main_c0"]
         self.assertEqual(flint_m["eval_result"], "PASS")

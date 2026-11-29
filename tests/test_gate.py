@@ -23,10 +23,10 @@ from bench.state import load_state  # noqa: E402 needs sys.path set above
 
 FLINT_FULL = os.path.join(ROOT, "fixtures", "samples",
                           "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-flint-GGUF-UD-Q4_K_XL_coding-full"
-                          "_t0.6_20261108-161737.jsonl")
+                          "_t0.6_20261108-161737.jsonl.gz")
 BIT4_FULL = os.path.join(ROOT, "fixtures", "refs",
                          "splash-1.6.0-m1_MBP-M2Max-64GB_mlx-community-Qwen3.8-27B-4bit_coding-full"
-                         "_t0.6_20261107-212525.jsonl")
+                         "_t0.6_20261107-212525.jsonl.gz")
 
 
 def res(tid, ev="PASS", dec=10.0, pre=100.0, ttft=50.0, wall=1000.0, cached=50, prompt=100, tokens=5,

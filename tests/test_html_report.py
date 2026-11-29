@@ -22,11 +22,11 @@ from bench import html_report, svg  # noqa: E402 sys.path setup for repo root
 REFS_DIR = os.path.join(REPO, "fixtures", "refs")
 SAMPLE_A = os.path.join(
     REFS_DIR,
-    "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0_20261110-113106.jsonl",
+    "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0_20261110-113106.jsonl.gz",
 )
 SAMPLE_B = os.path.join(
     REFS_DIR,
-    "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-101551.jsonl",
+    "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-101551.jsonl.gz",
 )
 
 VOID_TAGS = frozenset({

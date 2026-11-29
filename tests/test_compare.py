@@ -782,7 +782,7 @@ class TargetAgreementReportTests(unittest.TestCase):
         from bench import state
         ref_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "refs",
-            "llamacpp-b12117_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0.6_20261108-161443.jsonl",
+            "llamacpp-b12117_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0.6_20261108-161443.jsonl.gz",
         )
         raw, targets = state.load_state(ref_path)
         self.assertTrue(targets[0].get("accepted_ref_omitted"))

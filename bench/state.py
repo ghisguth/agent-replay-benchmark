@@ -34,11 +34,13 @@ Loaded results keep the runner's in-memory shape: "text" is rebuilt as content p
 """
 
 import atexit
+import gzip
 import json
 import os
 import re
 import sys
 import threading
+import zlib
 from datetime import datetime, timezone
 
 from . import device, paths, telemetry, utils
@@ -46,7 +48,7 @@ from . import results as R
 from .cases import context_checks, depth, grading, smoke, toolcall, vocabulary
 from .cases import replay as replay_cases
 from .presets import is_default_fixture
-from .utils import CASE_SUITES_TEXT, UserError, file_sha256, is_case_suite
+from .utils import CASE_SUITES_TEXT, STATE_GZ, UserError, file_sha256, is_case_suite, open_state_text
 
 SCHEMA = 1
 
@@ -184,9 +186,9 @@ def first_header(path):
     """The first line of a state file parsed, or None when it cannot be read or is not a JSON object. The header
     only on purpose: deciding what to do with a file must not require re-grading the whole thing first."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open_state_text(path) as f:
             line = next((ln for ln in f if ln.strip()), "")
-    except OSError:
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError):  # BadGzipFile is an OSError
         return None
     try:
         head = json.loads(line)
@@ -369,10 +371,17 @@ def flush_all():
 atexit.register(flush_all)
 
 
+def refuse_gzipped(path):
+    """A UserError for a gzipped state named as one to write or resume: states are written as plain JSONL."""
+    if path.endswith(STATE_GZ):
+        raise UserError("%s is gzipped: states are written and resumed as plain JSONL (gunzip it first)" % path)
+
+
 class StateWriter:
     """Writes JSON lines to a state file, appended, flushed and fsynced after each record."""
 
     def __init__(self, path):
+        refuse_gzipped(path)
         self.path = path
         dirname = os.path.dirname(self.path)
         if dirname:
@@ -659,7 +668,7 @@ def _is_accepted_ref(checks, state_path):
     """True when `state_path` is one of the reference runs listed in the fixture checks sidecar."""
     if not state_path or not isinstance(checks, dict):
         return False
-    names = {os.path.basename(state_path), os.path.basename(os.path.realpath(state_path))}
+    names = {utils.state_name(state_path), utils.state_name(os.path.realpath(state_path))}
     ref_files = set(checks.get("accepted_ref_files") or ())
     return bool(names & ref_files)
 
@@ -760,7 +769,7 @@ def read_blocks(path):
     file that cannot be read or is not a schema 1 JSONL state. The fixture a header records is looked for in the shipped
     folder, next to this file and in the current directory (or given as --fixture FILE); one line on stderr says which
     block could not be re-graded and why."""
-    text = _read_state_text(path)
+    text = read_state_text(path)
     first = next((ln for ln in text.splitlines() if ln.strip()), "")
     try:
         head = json.loads(first)
@@ -794,11 +803,13 @@ def read_blocks(path):
     return blocks
 
 
-def _read_state_text(path):
+def read_state_text(path):
     """The text of a state file; a UserError for a file that cannot be read or is not text."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open_state_text(path) as f:
             return f.read()
+    except (EOFError, zlib.error, gzip.BadGzipFile) as e:  # the last is an OSError: it must come first
+        raise UserError("cannot read state file %s: the gzip data is truncated or damaged (%s)" % (path, e))
     except OSError as e:
         raise UserError("cannot read state file %s: %s" % (path, e.strerror or e))
     except UnicodeDecodeError:

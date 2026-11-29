@@ -1,4 +1,5 @@
 import contextlib
+import gzip
 import io
 import json
 import os
@@ -95,6 +96,17 @@ class ExportStateTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.src = os.path.join(self.tmp.name, "sample_run.jsonl")
         self.out = os.path.join(self.tmp.name, "exported.jsonl")
+
+    def test_a_gzipped_state_is_exported_and_named_without_its_extensions(self):
+        _make_state(self.src, host="boxy.local")
+        gz = self.src + ".gz"
+        with open(self.src, "rb") as f, gzip.open(gz, "wb") as g:
+            g.write(f.read())
+        self.assertEqual(scrub.default_export_path(gz), "sample_run.shared.jsonl")
+        rc, _, err = _run_cli("--export-state", gz, "-o", self.out)
+        self.assertEqual(rc, 0, err)
+        with open(self.out, encoding="utf-8") as f:
+            self.assertNotIn("boxy", f.read())
 
     def test_host_scrubbing_consistent_and_localhost_untouched(self):
         _make_state(self.src, host="boxy.local", extra_content="and http://localhost:8080/v1")

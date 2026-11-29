@@ -718,7 +718,7 @@ class EntryKeysAndShaTests(unittest.TestCase):
 
             # Test default reference set (mocked glob to r1, r2)
             out2 = io.StringIO()
-            with contextlib.redirect_stdout(out2), mock.patch("build_checks.glob.glob", return_value=[r1, r2]):
+            with contextlib.redirect_stdout(out2), mock.patch("build_checks.utils.state_files", return_value=[r1, r2]):
                 rc2 = build_checks.main(["--fixture", fx_path, "--checks", checks_path])
             self.assertEqual(rc2, 0)
             self.assertIn("accepted steps for 2 turns (compactions excluded) from 2 reference runs of 2 models, a step needs 2 models", out2.getvalue())
@@ -855,7 +855,7 @@ class NoteCodes(unittest.TestCase):
 
         sample = os.path.join(
             ROOT, "fixtures", "samples",
-            "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-flint-GGUF-UD-Q4_K_XL_coding-full_t0.6_20261108-161737.jsonl")
+            "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-flint-GGUF-UD-Q4_K_XL_coding-full_t0.6_20261108-161737.jsonl.gz")
         for b in state.read_blocks(sample):
             for cid, m in b["results"].items():
                 v = m.get("eval_result")
@@ -865,7 +865,7 @@ class NoteCodes(unittest.TestCase):
     def test_fallback_matches_fresh_grading_on_shipped_sample(self):
         sample = os.path.join(
             ROOT, "fixtures", "samples",
-            "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-flint-GGUF-UD-Q4_K_XL_coding-full_t0.6_20261108-161737.jsonl")
+            "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-flint-GGUF-UD-Q4_K_XL_coding-full_t0.6_20261108-161737.jsonl.gz")
         blocks = state.read_blocks(sample)
         checked = 0
         for b in blocks:

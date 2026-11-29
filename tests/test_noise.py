@@ -499,15 +499,15 @@ class NoiseFloorReportIntegration(unittest.TestCase):
         # Matching floor (shipped UD-Q8_K_XL t=0 pair against UD-Q8_K_XL t=0 reference) gives zero warnings
         ud_ref = os.path.join(
             ROOT, "fixtures", "refs",
-            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-101551.jsonl",
+            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-101551.jsonl.gz",
         )
         ud_rep = os.path.join(
             ROOT, "fixtures", "samples",
-            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-165042.jsonl",
+            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-165042.jsonl.gz",
         )
         ud_cand = os.path.join(
             ROOT, "fixtures", "samples",
-            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0_20261110-124535.jsonl",
+            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0_20261110-124535.jsonl.gz",
         )
         ud_floor = self._p("ud_t0_floor.json")
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):

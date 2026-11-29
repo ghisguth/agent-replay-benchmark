@@ -37,27 +37,27 @@ from bench import results as R  # noqa: E402 needs sys.path set above
 SAMPLE = os.path.join(
     ROOT,
     "fixtures/samples/"
-    "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0.6_20261107-222306.jsonl",
+    "splash-1.6.0-m1_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0.6_20261107-222306.jsonl.gz",
 )
 BASE_REF = os.path.join(
     ROOT,
     "fixtures/refs/"
-    "llamacpp-b12117_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0.6_20261108-161443.jsonl",
+    "llamacpp-b12117_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0.6_20261108-161443.jsonl.gz",
 )
 T0_REF = os.path.join(
     ROOT,
     "fixtures/refs/"
-    "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-101551.jsonl",
+    "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_coding-large_t0_20261110-101551.jsonl.gz",
 )
 T0_SAMPLE = os.path.join(
     ROOT,
     "fixtures/samples/"
-    "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0_20261110-124535.jsonl",
+    "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0_20261110-124535.jsonl.gz",
 )
 T0_SAMPLE_B = os.path.join(
     ROOT,
     "fixtures/samples/"
-    "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q4_0_coding-large_t0_20261110-135011.jsonl",
+    "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q4_0_coding-large_t0_20261110-135011.jsonl.gz",
 )
 
 

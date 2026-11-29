@@ -27,7 +27,7 @@ from test_resume import N_CASES  # noqa: E402 sys.path is set up above
 from test_state import SplashLike, behaviour  # noqa: E402
 
 import replay_bench  # noqa: E402
-from bench import cli_args, compare, perf, results, resume, state  # noqa: E402
+from bench import cli_args, compare, perf, results, resume, state, utils  # noqa: E402 sys.path is set above
 
 
 def states_entries(paths):
@@ -43,7 +43,7 @@ TARGET = {"key": "h:1::m", "backend": "h:1", "name": "m", "url": "http://h:1/v1/
 
 
 def first_line(path):
-    with open(path) as f:
+    with utils.open_state_text(path) as f:
         return json.loads(f.readline())
 
 
@@ -208,7 +208,7 @@ class AddRef(unittest.TestCase):
         refs = os.path.join(ROOT, "fixtures", "refs")
         notes = {}
         for name in os.listdir(refs):
-            if name.endswith(".jsonl") and "Q8_0_coding-large" in name and name.startswith("llamacpp"):
+            if name.endswith(".jsonl.gz") and "Q8_0_coding-large" in name and name.startswith("llamacpp"):
                 notes[name.rsplit("_", 1)[1].split(".")[0]] = first_line(os.path.join(refs, name)).get("note")
         self.assertEqual(notes, {"20261108-161443": "MTP", "20261108-175742": "DFlash2"})
         with open(os.path.join(refs, "README.txt")) as f:

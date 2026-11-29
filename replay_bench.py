@@ -559,6 +559,8 @@ def _resolve_state_flags(parser, args):
         args.reference = resolve_state(args.reference, states_dir=STATES_DIR)
     if args.load_state and args.state_file:
         parser.error("--state and --state-file are mutually exclusive.")
+    if args.state_file:
+        state.refuse_gzipped(args.state_file)
     if args.state_file and args.no_save_state:
         parser.error("--state-file and --no-save-state are mutually exclusive.")
     if args.repeat and args.load_state:

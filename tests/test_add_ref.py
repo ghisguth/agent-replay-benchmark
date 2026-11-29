@@ -1,4 +1,5 @@
 import contextlib
+import gzip
 import io
 import json
 import os
@@ -98,18 +99,45 @@ class AddRefTest(unittest.TestCase):
         with mock.patch("add_ref.build_checks.main", side_effect=AssertionError("checks rebuilt")):
             rc, err = self.run_main("--sample", "--checks", checks)
         self.assertEqual(rc, 0, err)
-        self.assertTrue(os.path.isfile(os.path.join(self.refs, "x.jsonl")))
+        self.assertTrue(os.path.isfile(os.path.join(self.refs, "x.jsonl.gz")))
         self.assertFalse(os.path.exists(checks))
+
+    def test_sample_is_copied_gzipped_with_the_same_bytes_every_time(self):
+        self.write(state_text())
+        with mock.patch("add_ref.build_checks.main", side_effect=AssertionError("checks rebuilt")):
+            with mock.patch("gzip.time.time", return_value=1_700_000_000):
+                self.assertEqual(self.run_main("--sample")[0], 0)
+            dest = os.path.join(self.refs, "x.jsonl.gz")
+            with open(dest, "rb") as f:
+                first = f.read()
+            with mock.patch("gzip.time.time", return_value=1_800_000_000):   # a later clock must not show in the bytes
+                self.assertEqual(self.run_main("--sample", "--force")[0], 0)
+        with open(dest, "rb") as f:
+            self.assertEqual(f.read(), first)   # no name, no time in the gzip header
+        with gzip.open(dest, "rt", encoding="utf-8") as f:
+            self.assertIn("ssh host-", f.read())
+        self.assertFalse(os.path.exists(os.path.join(self.refs, "x.jsonl")))
+
+    def test_an_older_plain_copy_is_replaced_by_the_gzipped_one(self):
+        self.write(state_text())
+        os.makedirs(self.refs)
+        plain = os.path.join(self.refs, "x.jsonl")
+        with open(plain, "w", encoding="utf-8") as f:
+            f.write("old")
+        with mock.patch("add_ref.build_checks.main", side_effect=AssertionError("checks rebuilt")):
+            self.assertEqual(self.run_main("--sample")[0], 1)    # the same name: refused without --force
+            self.assertEqual(self.run_main("--sample", "--force")[0], 0)
+        self.assertEqual(os.listdir(self.refs), ["x.jsonl.gz"])
 
     def test_refuses_overwrite(self):
         self.write(state_text())
         os.makedirs(self.refs)
-        with open(os.path.join(self.refs, "x.jsonl"), "w") as f:
+        with open(os.path.join(self.refs, "x.jsonl.gz"), "w", encoding="utf-8") as f:
             f.write("old")
         rc, err = self.run_main()
         self.assertEqual(rc, 1)
         self.assertIn("already exists", err)
-        with open(os.path.join(self.refs, "x.jsonl")) as f:
+        with open(os.path.join(self.refs, "x.jsonl.gz"), encoding="utf-8") as f:
             self.assertEqual(f.read(), "old")
 
     def test_refuses_stored_reasoning_unless_allowed_and_still_scans_pii(self):

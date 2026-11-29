@@ -26,7 +26,7 @@ from bench.cases import replay as replay_cases  # noqa: E402 needs sys.path set 
 ANSI = fmt.ANSI
 T0_REF = (
     "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL_"
-    "coding-large_t0_20261110-101551.jsonl"
+    "coding-large_t0_20261110-101551.jsonl.gz"
 )
 
 
@@ -716,6 +716,42 @@ class LeaderboardShippedStates(unittest.TestCase):
     def setUp(self):
         self.addCleanup(lambda: report.configure("tui", io.StringIO()))
 
+    def test_a_folder_of_gzipped_states_is_listed_and_a_plain_twin_wins(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("a.jsonl.gz", "b.jsonl.gz", "b.jsonl", "c.txt"):
+                open(os.path.join(d, name), "w", encoding="utf-8").close()
+            self.assertEqual([os.path.basename(p) for p in leaderboard.resolve_paths([d])],
+                             ["a.jsonl.gz", "b.jsonl"])
+
+    def test_a_name_matching_a_plain_and_gzipped_twin_is_one_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("qzabc.jsonl", "qzabc.jsonl.gz", "only.jsonl.gz"):
+                open(os.path.join(d, name), "w", encoding="utf-8").close()
+            os.makedirs(os.path.join(d, "x"))
+            for name in ("qzabd.jsonl", "qzabd.jsonl.gz"):
+                open(os.path.join(d, name), "w", encoding="utf-8").close()
+            got = leaderboard.resolve_paths(["qzab"], states_dir=d)   # a substring of both pairs
+            self.assertEqual([os.path.basename(p) for p in got], ["qzabc.jsonl", "qzabd.jsonl"])
+            old = os.getcwd()
+            os.chdir(d)
+            self.addCleanup(os.chdir, old)
+            got = leaderboard.resolve_paths([os.path.join("x", "..", "only.jsonl")], states_dir=os.path.join(d, "none"))
+            self.assertEqual([os.path.basename(p) for p in got], ["only.jsonl.gz"])
+
+    # passes-at-base: BASE had no .gz spellings to shadow or double
+    def test_a_file_in_the_current_directory_does_not_shadow_the_states_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            states, cwd = os.path.join(d, "states"), os.path.join(d, "cwd")
+            os.makedirs(states)
+            os.makedirs(cwd)
+            wanted = os.path.join(states, "ghi.jsonl")
+            for path in (wanted, os.path.join(cwd, "ghi.jsonl.gz")):
+                open(path, "w", encoding="utf-8").close()
+            old = os.getcwd()
+            os.chdir(cwd)
+            self.addCleanup(os.chdir, old)
+            self.assertEqual(leaderboard.resolve_paths(["ghi.jsonl"], states_dir=states), [wanted])
+
     def test_all_shipped_refs_and_samples_render_tui_markdown_json_and_reference(self):
         refs = os.path.join(ROOT, "fixtures", "refs")
         samples = os.path.join(ROOT, "fixtures", "samples")
@@ -753,11 +789,12 @@ class LeaderboardShippedStates(unittest.TestCase):
 
         # End-to-end CLI with --reference on 3 shipped files (keeps total test runtime under ~5s)
         q8_t0 = os.path.join(
-            refs, "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0_20261110-113106.jsonl",
+            refs,
+            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0_20261110-113106.jsonl.gz",
         )
         q4_t0 = os.path.join(
             samples,
-            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0_20261110-124535.jsonl",
+            "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M_coding-large_t0_20261110-124535.jsonl.gz",
         )
         out_ref, err_ref, code_ref = run_cli(
             "--leaderboard", os.path.join(refs, T0_REF), q8_t0, q4_t0,

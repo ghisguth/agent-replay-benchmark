@@ -4,6 +4,14 @@
   including the compaction, and two subagents with 72 and 100 requests). `fixtures/judge.json.gz` is the `judge` case.
 - `fixtures/conv-3.checks.json`: expectations per turn (required compaction headings, subagent report patterns,
   accepted action categories). Built by `tools/build_checks.py` from the references.
+- States in `fixtures/refs/` and `fixtures/samples/` are stored gzipped (`name.jsonl.gz`, about a quarter of the
+  size). Any command that takes a state reads `.jsonl` and `.jsonl.gz` alike and `name`, `name.jsonl` and
+  `name.jsonl.gz` are one name (a plain file beside a gzipped one wins); only writing and `--resume` need plain JSONL
+  (`gunzip` a state first). The sha256 a header records for a reference run is that of its content, so it does not
+  change with the compression.
+- What an installed copy (`pipx install`) carries: the fixtures, the sidecar, every reference run and the `quickstart`
+  samples (one per engine, 5 requests each). The `large` and `full` samples are in the git checkout only
+  (`https://github.com/ghisguth/agent-replay-benchmark/tree/main/fixtures/samples`); naming one there says so.
 - `fixtures/refs/` (10 runs, see [`fixtures/refs/README.txt`](../fixtures/refs/README.txt)): the expected answers,
   runs of high-fidelity models (Qwen3.8-27B at
   UD-Q8_K_XL, Q8_0 and mlx 4bit, Qwen3.8-Flash-Next at GSQ-RCO and UD-IQ1_S, on llama.cpp and Splash; the UD-Q8_K_XL and

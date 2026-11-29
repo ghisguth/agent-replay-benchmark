@@ -12,13 +12,22 @@ import os
 import sys
 import zipfile
 
-MAX_BYTES = 4_600_000   # the wheel was 3.8 MB when this was set; lower it when the shipped samples shrink
+MAX_BYTES = 3_200_000   # the wheel is about 2.8 MB (it was 3.8 MB before only the quickstart samples shipped)
 
 REQUIRED = ("bench/fixtures/conv-3.json.gz", "bench/fixtures/judge.json.gz", "bench/fixtures/conv-3.checks.json",
             "replay_bench.py")
 REQUIRED_DIRS = ("bench/fixtures/refs/", "bench/fixtures/samples/")   # at least one file in each
 FORBIDDEN_TOP = ("tests", "tools", "docs", "states", "sources")
+SAMPLE_MARK = "quickstart"   # the wheel carries the quickstart samples only; large and full ones stay in the repository
 ENTRY_POINT = "replay-bench = replay_bench:main"
+
+
+SAMPLES = "bench/fixtures/samples/"
+
+
+def _is_run(name):
+    """True for a shipped state (a file under refs/ or samples/ that is not a directory entry)."""
+    return name.startswith(("bench/fixtures/refs/", SAMPLES)) and not name.endswith("/")
 
 
 def problems(wheel, max_bytes=MAX_BYTES):
@@ -32,6 +41,9 @@ def problems(wheel, max_bytes=MAX_BYTES):
         found += ["missing %s" % n for n in REQUIRED if n not in names]
         found += ["no file under %s" % d for d in REQUIRED_DIRS if not any(n.startswith(d) and n != d for n in names)]
         found += ["%s must not be shipped" % n for n in names if n.split("/")[0] in FORBIDDEN_TOP]
+        found += ["%s must be gzipped (.jsonl.gz)" % n for n in names if _is_run(n) and not n.endswith(".jsonl.gz")]
+        found += ["%s is a repository-only sample (only %s ones ship)" % (n, SAMPLE_MARK) for n in names
+                  if n.startswith(SAMPLES) and not n.endswith("/") and SAMPLE_MARK not in n]
         entry = [n for n in names if n.endswith(".dist-info/entry_points.txt")]
         if not entry or ENTRY_POINT not in z.read(entry[0]).decode("utf-8"):
             found.append("entry point %r not declared" % ENTRY_POINT)
@@ -41,7 +53,7 @@ def problems(wheel, max_bytes=MAX_BYTES):
 def sample_name(wheel):
     """The file name of the first shipped sample, or None."""
     with zipfile.ZipFile(wheel) as z:
-        names = sorted(n for n in z.namelist() if n.startswith("bench/fixtures/samples/") and n.endswith(".jsonl"))
+        names = sorted(n for n in z.namelist() if n.startswith(SAMPLES) and n.endswith(".jsonl.gz"))
     return os.path.basename(names[0]) if names else None
 
 

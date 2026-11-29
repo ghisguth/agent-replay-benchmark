@@ -2,6 +2,7 @@
 
 import collections
 import contextlib
+import gzip
 import hashlib
 import json
 import os
@@ -235,10 +236,64 @@ def is_case_suite(suite):
 
 
 _SHA_CACHE = {}
+STATE_GZ = ".jsonl.gz"
+
+
+def is_state_name(name):
+    """True for the file name of a state: plain `.jsonl`, or `.jsonl.gz` (read-only: shipped refs and samples)."""
+    return name.endswith((".jsonl", STATE_GZ))
+
+
+def state_stem(name):
+    """The name of a state without its `.jsonl` or `.jsonl.gz`: `x.jsonl`, `x.jsonl.gz` and `x` are one state."""
+    for ext in (STATE_GZ, ".jsonl"):
+        if name.endswith(ext):
+            return name[:-len(ext)]
+    return name
+
+
+def state_spellings(path):
+    """The files a state named `path` can be stored as, the plain one first: `x`, `x.jsonl` and `x.jsonl.gz` are one
+    name, and when both a plain and a gzipped file exist the plain one wins. `path` itself comes last (any other
+    file name)."""
+    stem = state_stem(path)
+    return [stem + ".jsonl", stem + STATE_GZ, path]
+
+
+def is_gz_twin(folder, name):
+    """True when `name` is a gzipped state with a plain file of the same name beside it (the plain one counts)."""
+    return name.endswith(STATE_GZ) and os.path.isfile(os.path.join(folder, name[:-len(".gz")]))
+
+
+def state_name(path):
+    """The file name of a state as plain JSONL (`x.jsonl` for `dir/x.jsonl.gz`): the name a state goes by in the checks
+    sidecar, so gzipping a shipped run changes nothing there."""
+    return state_stem(os.path.basename(path)) + ".jsonl"
+
+
+def state_files(folder):
+    """The state files directly inside `folder`, sorted by name: `.jsonl` and `.jsonl.gz` regular files, a gzipped
+    one left out when a plain file of the same name stands beside it (one run, the plain one wins). [] for a folder
+    that does not exist."""
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    return [os.path.join(folder, n) for n in names
+            if is_state_name(n) and os.path.isfile(os.path.join(folder, n)) and not is_gz_twin(folder, n)]
+
+
+def open_state_text(path):
+    """A state file opened for reading as UTF-8 text, a `.jsonl.gz` decompressed on the fly."""
+    if path.endswith(STATE_GZ):
+        return gzip.open(path, "rt", encoding="utf-8")
+    return open(path, "r", encoding="utf-8")
 
 
 def file_sha256(path):
-    """The sha256 hex digest of a file, cached by (resolved path, mtime, size)."""
+    """The sha256 hex digest of a file, cached by (resolved path, mtime, size). For a `.jsonl.gz` state it is the
+    digest of the decompressed content, so the sha256 a header records for a reference run is the same whether the
+    file is stored plain or gzipped (any other file, a gzipped fixture included, is hashed as stored)."""
     try:
         ap = os.path.abspath(path)
         st = os.stat(ap)
@@ -248,7 +303,8 @@ def file_sha256(path):
     if key and key in _SHA_CACHE:
         return _SHA_CACHE[key]
     h = hashlib.sha256()
-    with open(path, "rb") as f:
+    opener = gzip.open if path.endswith(STATE_GZ) else open
+    with opener(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
             h.update(block)
     digest = h.hexdigest()

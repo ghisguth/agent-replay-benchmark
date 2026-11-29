@@ -25,7 +25,7 @@ import isolation  # noqa: E402,F401 imported for its side effect (test isolation
 from test_replay import synthetic_fixture, write_fixture  # noqa: E402 the repo root is put on sys.path above
 
 import replay_bench  # noqa: E402 the repo root is put on sys.path above
-from bench import paths, presets, state  # noqa: E402 the repo root is put on sys.path above
+from bench import paths, presets, state, utils  # noqa: E402 the repo root is put on sys.path above
 from bench.cases import replay as replay_cases  # noqa: E402 the repo root is put on sys.path above
 from bench.cases import vocabulary  # noqa: E402 the repo root is put on sys.path above
 from bench.resume import resolve_state  # noqa: E402 the repo root is put on sys.path above
@@ -314,7 +314,7 @@ class Sidecars(unittest.TestCase):
         args = list(argv)
         if checks:
             args += ["--checks", checks]
-        args += sorted(os.path.join(self.refs, f) for f in os.listdir(self.refs) if f.endswith(".jsonl"))
+        args += utils.state_files(self.refs)
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = build_checks.main(args)
         return rc, out.getvalue(), err.getvalue()
@@ -527,12 +527,12 @@ class ShippedRuns(unittest.TestCase):
 
     def candidates(self, folder):
         """[(stem, name)] of the states in `folder` whose stem no other shipped state has as a substring."""
-        names = sorted(n for n in os.listdir(folder) if n.endswith(".jsonl"))
+        names = [os.path.basename(p) for p in utils.state_files(folder)]
         self.assertTrue(names, folder)
         others = [] if folder == paths.SAMPLES_DIR else sorted(
-            n for n in os.listdir(paths.SAMPLES_DIR) if n.endswith(".jsonl"))
+            os.path.basename(p) for p in utils.state_files(paths.SAMPLES_DIR))
         for name in names:
-            stem = name[:-len(".jsonl")]
+            stem = utils.state_stem(name)
             if sum(1 for n in names + others if stem in n) == 1:
                 yield stem, name
 

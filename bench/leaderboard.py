@@ -3,6 +3,7 @@
 import glob
 import json
 import os
+import zlib
 
 from . import (
     backend,
@@ -22,7 +23,7 @@ from . import reference as ref
 from . import results as R
 from . import stats as S
 from .report import Cell, Line, Note, Table
-from .utils import UserError, add_new
+from .utils import UserError, add_new, is_gz_twin, is_state_name, open_state_text, state_files
 
 SORT_KEYS = ("quality", "decode", "prefill", "ttft", "date", "model")
 BAND_METRICS = ("decode", "prefill", "ttft", "targets", "calls", "fail")
@@ -47,15 +48,6 @@ _SORT_PROTECTED_COL = {
 }
 
 
-def _dir_jsonl(folder):
-    """Return sorted ``*.jsonl`` regular file paths directly inside ``folder``."""
-    return [
-        os.path.join(folder, name)
-        for name in sorted(os.listdir(folder))
-        if name.endswith(".jsonl") and os.path.isfile(os.path.join(folder, name))
-    ]
-
-
 def _append_unique(out, seen, path):
     """Append ``path`` to ``out`` unless its ``realpath`` is already in ``seen``."""
     if add_new(seen, os.path.realpath(path)):
@@ -71,7 +63,7 @@ def _glob_files(name, expanded, dirs):
     files = []
     for m in matches:
         if os.path.isdir(m):
-            files.extend(_dir_jsonl(m))
+            files.extend(state_files(m))
         elif os.path.isfile(m):
             files.append(m)
     if not files:
@@ -84,13 +76,17 @@ def _named_files(name, dirs):
     substring; a ``state_not_found`` error when nothing matches."""
     for d in dirs:
         cand = os.path.join(d, name)
-        if os.path.isfile(cand):
-            return [cand]
+        found = next((c for c in utils.state_spellings(cand) if os.path.isfile(c)), None)
+        if found:
+            return [found]
         if os.path.isdir(cand):
-            files = _dir_jsonl(cand)
+            files = state_files(cand)
             if not files:
                 raise UserError("no state files found in %s" % name)
             return files
+    typed = next((c for c in utils.state_spellings(name) if os.path.isfile(c)), None)
+    if typed:   # a path as it was typed before the run was gzipped
+        return [typed]
 
     sub_matches, sub_seen = [], set()
     for d in dirs:
@@ -98,7 +94,7 @@ def _named_files(name, dirs):
             continue
         for fn in sorted(os.listdir(d)):
             full = os.path.join(d, fn)
-            if fn.endswith(".jsonl") and name in fn and os.path.isfile(full):
+            if is_state_name(fn) and name in fn and not is_gz_twin(d, fn) and os.path.isfile(full):
                 _append_unique(sub_matches, sub_seen, full)
     if sub_matches:
         return sub_matches
@@ -109,7 +105,7 @@ def _name_files(name, dirs):
     """The state files one ``--leaderboard`` argument stands for (a folder, a glob, a file or a name)."""
     expanded = os.path.expanduser(name)
     if os.path.isdir(expanded):
-        files = _dir_jsonl(expanded)
+        files = state_files(expanded)
         if not files:
             raise UserError("no state files found in %s" % name)
         return files
@@ -130,7 +126,7 @@ def resolve_paths(names, states_dir=None, refs_dir=None, samples_dir=None):
     out, seen = [], set()
     if not names:
         if os.path.isdir(states_dir):
-            for p in _dir_jsonl(states_dir):
+            for p in state_files(states_dir):
                 _append_unique(out, seen, p)
         if not out:
             raise UserError("no state files found in %s" % report.rel_path(states_dir))
@@ -145,7 +141,7 @@ def resolve_paths(names, states_dir=None, refs_dir=None, samples_dir=None):
 def _peek_fixture_sha(path):
     """Return the first run header's fixture sha256 without loading the whole file, or ``None``."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open_state_text(path) as f:
             for line in f:
                 if not line.strip():
                     continue
@@ -154,7 +150,7 @@ def _peek_fixture_sha(path):
                     fx = rec.get("fixture")
                     return fx.get("sha256") if isinstance(fx, dict) else None
                 return None
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, EOFError, zlib.error, ValueError, UnicodeDecodeError):  # BadGzipFile is an OSError
         return None
     return None
 

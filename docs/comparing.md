@@ -40,6 +40,9 @@ python3 replay_bench.py --leaderboard fixtures/samples fixtures/refs \
     --reference UD-Q8_K_XL_coding-large_t0_20261110-101551.jsonl --match targets
 ```
 
+(An installed copy carries the references and the `quickstart` samples only; for the `large` samples use a git
+checkout.)
+
 Each argument resolves as a file path, directory, glob, or substring in the states folder, `./states`,
 `fixtures/refs/`, and `fixtures/samples/` (with no names, every state in the states folder is loaded). Comparable runs
 (same suite, fixture SHA-256, and selection) share a table headed by the selection and request count; runs that differ

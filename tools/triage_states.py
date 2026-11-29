@@ -15,7 +15,6 @@ the totals; a verdict that changed because grading changed as "regraded: id old 
 unchanged files. Colors only on a terminal (NO_COLOR respected).
 """
 import argparse
-import glob
 import json
 import os
 import sys
@@ -26,7 +25,7 @@ from bench import results, state  # noqa: E402
 from bench.cases import replay  # noqa: E402 the repo root is put on sys.path above
 from bench.colors import Clr, configure  # noqa: E402
 from bench.report import color_ok  # noqa: E402
-from bench.utils import UserError  # noqa: E402
+from bench.utils import UserError, state_files  # noqa: E402 sys.path is set above
 
 STATES_DIR = os.path.join(ROOT, "states")
 MEMORY_NAME = ".triage.json"
@@ -177,7 +176,7 @@ def triage_file(path, mem, args):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Incremental triage of state files (see the module docstring).")
-    ap.add_argument("files", nargs="*", help="state files (default: states/*.jsonl)")
+    ap.add_argument("files", nargs="*", help="state files (default: states/*.jsonl and *.jsonl.gz)")
     ap.add_argument("--all", action="store_true", help="ignore the memory, show everything")
     ap.add_argument("--reset", action="store_true", help="forget what was shown and exit")
     ap.add_argument("--no-save", action="store_true", help="do not update the memory")
@@ -195,7 +194,7 @@ def main(argv=None):
         except FileNotFoundError:
             print("no triage memory")
         return 0
-    files = [os.path.abspath(f) for f in args.files] or sorted(glob.glob(os.path.join(args.states_dir, "*.jsonl")))
+    files = [os.path.abspath(f) for f in args.files] or state_files(args.states_dir)
     memory = load_memory(mem_path)
     new_memory = dict(memory)
     unchanged = 0

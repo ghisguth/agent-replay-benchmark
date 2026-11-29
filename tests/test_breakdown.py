@@ -593,17 +593,17 @@ class ReferenceBreakdownAndTrendTests(unittest.TestCase):
             os.path.join(
                 root, "fixtures", "samples",
                 "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q4_K_M"
-                "_coding-large_t0_20261110-124535.jsonl",
+                "_coding-large_t0_20261110-124535.jsonl.gz",
             ),
             os.path.join(
                 root, "fixtures", "samples",
                 "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q4_0"
-                "_coding-large_t0_20261110-135011.jsonl",
+                "_coding-large_t0_20261110-135011.jsonl.gz",
             ),
             os.path.join(
                 root, "fixtures", "refs",
                 "splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-UD-Q8_K_XL"
-                "_coding-large_t0_20261110-101551.jsonl",
+                "_coding-large_t0_20261110-101551.jsonl.gz",
             ),
         )
 

@@ -74,11 +74,11 @@ HEAD_ONLY = "head-only"
 BASE_SKIPPED = "skipped-at-base"
 MATCHES = ("step", "targets", "calls", "exact")
 INVARIANT_REF = ("fixtures/refs/splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q8_0_coding-large_t0_"
-                 "20261110-113106.jsonl")
+                 "20261110-113106")
 INVARIANT_LEFT = ("fixtures/samples/splash-37c550ac_MBP-M2Max-64GB_unsloth-Qwen3.8-27B-GGUF-Q4_0_coding-large_t0_"
-                  "20261110-135011.jsonl")
+                  "20261110-135011")
 INVARIANT_RIGHT = ("fixtures/samples/splash-37c550ac_MBP-M2Max-64GB_mlx-community-Qwen3.8-27B-4bit_coding-large_t0_"
-                   "20261110-144927.jsonl")
+                   "20261110-144927")
 MEANINGS = {
     "ruff": ("repo ruff rules are broken", "run .venv/bin/ruff check . and fix what it lists"),
     "ruff-strict": ("a strict rule is broken on a line you added or touched",
@@ -1324,22 +1324,42 @@ def check_tests_fail_at_base(ctx, python, work_root=WORK_DIR, step=skip_step):
     return found or [info("tests-fail-at-base", "%d tests fail at BASE" % len(ids))]
 
 
+def state_rels(root, folder):
+    """{state name as plain JSONL: relative path} of the states in a folder: `.jsonl` or `.jsonl.gz`, so a tree that
+    ships them gzipped and one that ships them plain dump the same job names (the plain file wins a pair)."""
+    found = {}
+    for rel in sorted(glob_names(root, folder, ".jsonl.gz")) + sorted(glob_names(root, folder, ".jsonl")):
+        name = os.path.basename(rel)
+        found[name[:-len(".gz")] if name.endswith(".gz") else name] = rel
+    return found
+
+
+def state_rel(root, rel_without_ext):
+    """The relative path of a state given without its extension, in `root`: the plain file, else the gzipped one, else
+    None."""
+    for ext in (".jsonl", ".jsonl.gz"):
+        if os.path.isfile(os.path.join(root, rel_without_ext + ext)):
+            return rel_without_ext + ext
+    return None
+
+
 def invariant_jobs(root):
     """(tag, name, argv, skip reason) jobs of the invariants dump for a tree."""
     jobs = []
     for folder in ("refs", "samples"):
-        for rel in sorted(glob_names(root, "fixtures/%s" % folder, ".jsonl")):
-            jobs.append(("plain", os.path.basename(rel), ["--state", rel], None))
-    if not os.path.isfile(os.path.join(root, INVARIANT_REF)):
+        for name, rel in state_rels(root, "fixtures/%s" % folder).items():
+            jobs.append(("plain", name, ["--state", rel], None))
+    ref = state_rel(root, INVARIANT_REF)
+    if ref is None:
         return jobs + [("ref", "all", None, "%s does not exist" % INVARIANT_REF)]
-    for rel in sorted(glob_names(root, "fixtures/samples", ".jsonl")):
+    for name, rel in state_rels(root, "fixtures/samples").items():
         if "coding-large_t0_" in rel:
             for match in MATCHES:
-                jobs.append(("ref-" + match, os.path.basename(rel),
-                             ["--state", rel, "--reference", INVARIANT_REF, "--match", match], None))
-    if os.path.isfile(os.path.join(root, INVARIANT_LEFT)) and os.path.isfile(os.path.join(root, INVARIANT_RIGHT)):
-        jobs.append(("json", "compare", ["--state", INVARIANT_LEFT, "--compare-state", INVARIANT_RIGHT,
-                                         "--reference", INVARIANT_REF, "--match", "targets"], None))
+                jobs.append(("ref-" + match, name, ["--state", rel, "--reference", ref, "--match", match], None))
+    left, right = state_rel(root, INVARIANT_LEFT), state_rel(root, INVARIANT_RIGHT)
+    if left and right:
+        jobs.append(("json", "compare", ["--state", left, "--compare-state", right,
+                                         "--reference", ref, "--match", "targets"], None))
     return jobs
 
 

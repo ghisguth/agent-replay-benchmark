@@ -24,7 +24,7 @@ from test_replay import call, synthetic_fixture, write_fixture  # noqa: E402 sys
 from test_state import SplashLike, behaviour, lines, run_main  # noqa: E402
 
 import replay_bench  # noqa: E402
-from bench import backend, results, state  # noqa: E402 the repo root is put on sys.path above
+from bench import backend, paths, results, state, utils  # noqa: E402 the repo root is put on sys.path above
 from bench.cases import replay, vocabulary  # noqa: E402 the repo root is put on sys.path above
 from bench.resume import RESUME_PRESENTATION, resolve_state  # noqa: E402
 from bench.utils import UserError  # noqa: E402
@@ -131,6 +131,49 @@ class ResolveState(unittest.TestCase):
         self.assertTrue(self.res("ref-a").endswith("ref-a.jsonl"))
         self.assertEqual(os.path.realpath(self.res("ref-")), os.path.realpath(r))
 
+    def test_plain_and_gzipped_names_are_one_name(self):
+        gz = touch(os.path.join(self.refs, "run-a_t0.jsonl.gz"))
+        for name in ("run-a_t0", "run-a_t0.jsonl", "run-a_t0.jsonl.gz", "run-a"):
+            self.assertEqual(self.res(name), gz, name)
+
+    def test_both_extensions_present_the_plain_file_wins(self):
+        plain = touch(os.path.join(self.refs, "run-b.jsonl"))
+        touch(os.path.join(self.refs, "run-b.jsonl.gz"))
+        for name in ("run-b", "run-b.jsonl", "run-b.jsonl.gz"):
+            self.assertEqual(self.res(name), plain, name)
+
+    def test_a_path_without_or_with_the_other_extension_resolves(self):
+        gz = touch(os.path.join(self.refs, "run-d.jsonl.gz"))
+        old = os.getcwd()
+        os.chdir(self.tmp.name)
+        self.addCleanup(os.chdir, old)
+        rel = os.path.join("fixtures", "refs", "run-d")   # a relative path as typed before gzipping
+        for typed in (rel + ".jsonl", rel):
+            self.assertEqual(os.path.realpath(self.res(typed)), os.path.realpath(gz), typed)
+
+    # passes-at-base: BASE had no .gz spellings to shadow or double
+    def test_a_file_in_the_current_directory_does_not_shadow_the_states_folder(self):
+        wanted = touch(os.path.join(self.states, "ghi.jsonl"))
+        old = os.getcwd()
+        os.chdir(self.tmp.name)
+        self.addCleanup(os.chdir, old)
+        touch(os.path.join(self.tmp.name, "ghi.jsonl.gz"))
+        self.assertEqual(self.res("ghi.jsonl"), wanted)
+
+    # passes-at-base: BASE had no .gz spellings to shadow or double
+    def test_a_substring_matching_both_extensions_is_one_state_and_the_plain_one(self):
+        plain = touch(os.path.join(self.refs, "run-c_t0_20261101.jsonl"))
+        touch(os.path.join(self.refs, "run-c_t0_20261101.jsonl.gz"))
+        self.assertEqual(self.res("run-c_t0"), plain)
+
+    def test_a_missing_sample_says_it_may_be_in_the_checkout_only(self):
+        touch(os.path.join(self.samples, "kept_coding-quickstart_t0.6.jsonl.gz"))
+        with mock.patch.object(paths, "is_checkout", return_value=False):
+            with self.assertRaises(UserError) as cm:
+                self.res("some-coding-large_t0.6_2026.jsonl")
+        self.assertIn("git checkout only", str(cm.exception))
+        self.assertIn("github.com/ghisguth/agent-replay-benchmark/tree/main/fixtures/samples", str(cm.exception))
+
     def test_not_found_with_hint(self):
         touch(os.path.join(self.refs, "something.jsonl"))
         with self.assertRaises(UserError) as cm:
@@ -150,6 +193,15 @@ class AddRefLink(unittest.TestCase):
         os.makedirs(self.refs)
         self.src = touch(os.path.join(self.states, "x.jsonl"), "orig\n")
         self.dest = touch(os.path.join(self.refs, "x.jsonl"), "scrubbed\n")
+
+    @unittest.skipUnless(os.name == "posix", "os.symlink needs a privilege on Windows; tools/add_ref.py links on POSIX")
+    def test_a_gzipped_copy_is_linked_under_its_own_name(self):
+        gz = touch(os.path.join(self.refs, "x.jsonl.gz"), "gz\n")
+        kept = add_ref.link_source(self.src, gz, self.states)
+        link = os.path.join(self.states, "x.jsonl.gz")   # a link named x.jsonl would be read as plain text
+        self.assertTrue(os.path.islink(link))
+        self.assertFalse(os.path.exists(self.src))
+        self.assertTrue(os.path.isfile(kept))
 
     @unittest.skipUnless(os.name == "posix", "os.symlink needs a privilege on Windows; tools/add_ref.py links on POSIX")
     def test_regular_file_is_replaced_by_relative_symlink(self):
@@ -252,7 +304,7 @@ class ShippedSidecarTargetsTests(unittest.TestCase):
         fx_path = os.path.join(root, "fixtures", "conv-3.json.gz")
         checks_path = os.path.join(root, "fixtures", "conv-3.checks.json")
         refs_dir = os.path.join(root, "fixtures", "refs")
-        expected_ref_files = sorted(f for f in os.listdir(refs_dir) if f.endswith(".jsonl"))
+        expected_ref_files = [utils.state_name(p) for p in utils.state_files(refs_dir)]
 
         checks = replay.load_checks(fx_path)
         self.assertIn("accepted_targets", checks)
@@ -276,7 +328,7 @@ class ShippedSidecarTargetsTests(unittest.TestCase):
                 rc = build_checks.main([
                     "--fixture", fx_path,
                     "--checks", rebuilt,
-                    *[os.path.join(refs_dir, f) for f in expected_ref_files],
+                    *utils.state_files(refs_dir),
                 ])
             self.assertEqual(rc, 0)
             with open(rebuilt, "rb") as f:
@@ -290,7 +342,7 @@ class ShippedSidecarTargetsTests(unittest.TestCase):
         root = os.path.abspath(os.path.join(HERE, ".."))
         fx_path = os.path.join(root, "fixtures", "conv-3.json.gz")
         refs_dir = os.path.join(root, "fixtures", "refs")
-        paths = [os.path.join(refs_dir, f) for f in sorted(os.listdir(refs_dir)) if f.endswith(".jsonl")]
+        paths = utils.state_files(refs_dir)
         rep = build_checks.report_of(fx_path, build_checks.read_refs(paths), build_checks.MIN_RUNS)
         with tempfile.TemporaryDirectory() as tmp:
             copy = os.path.join(tmp, "README.txt")

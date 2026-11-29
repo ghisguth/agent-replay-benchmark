@@ -1,6 +1,7 @@
 """MTPLX telemetry shapes (bench/telemetry.py): mtplx_stats, mtplx_progress and timings. No server.
 
-The chunks follow MTPLX 2.12.x's own tests and the timings recorded in fixtures/refs/mtplx-2.12.3_*.jsonl.
+The chunks follow MTPLX 2.12.x's own tests and the timings recorded in
+fixtures/samples/mtplx-2.12.3_*.jsonl.gz.
 """
 
 import glob
@@ -13,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolation  # noqa: E402,F401
 
-from bench import telemetry  # noqa: E402
+from bench import telemetry, utils
 
 REFS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fixtures", "samples")
 
@@ -44,9 +45,9 @@ class MtplxShapes(unittest.TestCase):
         self.assertEqual(acc["exact_tokens"], 7)  # never goes back
 
     def test_timings_shape_from_recorded_mtplx_run(self):
-        files = sorted(glob.glob(os.path.join(REFS, "mtplx-*.jsonl")))
+        files = sorted(glob.glob(os.path.join(REFS, "mtplx-*.jsonl.gz")))
         self.assertTrue(files)
-        with open(files[0]) as f:
+        with utils.open_state_text(files[0]) as f:
             recs = [r for r in map(json.loads, f) if r.get("type") == "result" and r.get("timings")]
         self.assertTrue(recs)
         for r in recs[:20]:

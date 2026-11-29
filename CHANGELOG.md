@@ -5,6 +5,16 @@ and state formats, fixtures).
 
 ## [Unreleased]
 
+- Smaller install: the shipped reference runs and samples are gzipped (`*.jsonl.gz`), so an installed copy takes about
+  3.6 MB instead of 15 MB, and the wheel (3.8 MB before) carries every reference run but only the `quickstart` samples
+  (2.7 MB); the `large` and `full` samples stay in the git repository. States are read from `.jsonl` or `.jsonl.gz`
+  alike (`name`, `name.jsonl` and `name.jsonl.gz` are one name, a plain file beside a gzipped one wins); the sha256
+  a header records for a gzipped reference is that of its decompressed content; writing and `--resume` stay plain JSONL
+  (a gzipped state is refused there with a hint to gunzip it). `tools/add_ref.py` gzips what it adds, the same bytes
+  every time. A name missing in an installed copy points at the repository's `fixtures/samples/`. The source
+  distribution now carries `tools/`, `docs/` and `Makefile`, never `states/` or `sources/`; `docs/images/demo.gif` was
+  re-encoded from 6.0 MB to 1.4 MB.
+
 - Sidecars found by sha256: a fixture's `.checks.json` is looked for by name first, then among the sidecars in
   `fixtures/` for one whose `fixture_sha256` is the fixture's, so a renamed copy of a shipped fixture grades with the
   expectations of its content. A fixture no sidecar matches grades without expectations and says so once on stderr

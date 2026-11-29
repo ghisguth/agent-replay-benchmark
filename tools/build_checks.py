@@ -1,7 +1,8 @@
 """Add the accepted first steps of reference runs to a fixture's checks sidecar.
 
 Usage: build_checks.py [--fixture NAME|FILE] [--checks FILE] [--min-runs N] [--report] [STATE ...]
-  STATE ...   reference state files (JSONL; default: fixtures/refs/*.jsonl; fixtures/samples/ is never read)
+  STATE ...   reference state files (JSONL, gzipped or not; default: fixtures/refs/*.jsonl.gz and
+              *.jsonl; fixtures/samples/ is never read)
   --fixture   the fixture to rebuild the sidecar of: a shipped name (conv-3) or a file path. Only the states whose
               header records that fixture's sha256 are used. Without it every fixture in fixtures/ is rebuilt: the
               ones with at least two reference runs of their own get a sidecar, the others are counted and skipped.
@@ -17,7 +18,6 @@ Usage: build_checks.py [--fixture NAME|FILE] [--checks FILE] [--min-runs N] [--r
               README.txt, or --readme FILE, which --write-readme needs).
 """
 import argparse
-import glob
 import json
 import os
 import sys
@@ -31,7 +31,7 @@ from bench import report, state, utils  # noqa: E402 sys.path is set above
 from bench.cases import compaction, grading, replay, vocabulary  # noqa: E402 sys.path is set above
 
 MIN_RUNS = 2   # distinct reference models that must have taken a step at a turn for it to be accepted there
-DEFAULT_REFS_GLOB = os.path.join(ROOT, "fixtures", "refs", "*.jsonl")
+DEFAULT_REFS_DIR = os.path.join(ROOT, "fixtures", "refs")
 DEFAULT_README = os.path.join(ROOT, "fixtures", "refs", "README.txt")
 
 
@@ -266,8 +266,8 @@ def _build_all(fixture, ref_paths, min_runs=MIN_RUNS, vocab=None):
                 cat = grading.tool_category(grading.calls_from(m), vocab)
                 taken[ek].setdefault(cat, set()).add(mk)
                 _add_target(target_buckets[ek], grading.calls_from(m), cwds[ek], vocab)
-        refs.append("%s (%s, %s)" % (state.with_note(header.get("model") or "?", header.get("note")), os.path.basename(p),
-                                     (header.get("started_at") or "?")[:10]))
+        label = state.with_note(header.get("model") or "?", header.get("note"))
+        refs.append("%s (%s, %s)" % (label, utils.state_name(p), (header.get("started_at") or "?")[:10]))
     for ek, counts in taken.items():
         accepted_by_key[ek].update(c for c, ms in counts.items() if len(ms) >= min_runs)
     accepted_targets = {}
@@ -439,7 +439,7 @@ def write_sidecar(fixture_path, matched, out_path, min_runs=MIN_RUNS, report_for
     checks["accepted"] = accepted
     checks["accepted_targets"] = accepted_targets
     checks["accepted_refs"] = refs
-    checks["accepted_ref_files"] = sorted({os.path.basename(p) for p in paths})
+    checks["accepted_ref_files"] = sorted({utils.state_name(p) for p in paths})
     notes = family_notes(matched)
     if notes:
         checks["accepted_notes"] = notes
@@ -498,7 +498,7 @@ def vocab_from_checks(path):
 def _parser():
     """The command-line parser."""
     ap = argparse.ArgumentParser(description="Add the accepted first steps of reference runs to a checks sidecar.")
-    ap.add_argument("states", nargs="*", help="reference state files (default: fixtures/refs/*.jsonl)")
+    ap.add_argument("states", nargs="*", help="reference state files (default: fixtures/refs/*.jsonl and *.jsonl.gz)")
     ap.add_argument("--fixture", metavar="NAME|FILE",
                     help="the fixture to rebuild the sidecar of: a shipped name (conv-3) or a file path; "
                          "default: every fixture in fixtures/ that has reference runs of its own")
@@ -607,7 +607,7 @@ def main(argv=None):
     report.configure(args.format)
     _check_args(ap, args)
 
-    given = list(args.states) or sorted(glob.glob(DEFAULT_REFS_GLOB))
+    given = list(args.states) or utils.state_files(DEFAULT_REFS_DIR)
     if not given:
         ap.error("no reference states found")
     try:

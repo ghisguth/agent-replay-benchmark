@@ -261,9 +261,9 @@ class DivergenceTests(unittest.TestCase):
 class DivergenceToolTest(unittest.TestCase):
     # passes-at-base: moved here unchanged from test_polish or test_review_fixes
     def test_state_names_and_checks_resolve_from_any_directory(self):
-        from bench import paths
+        from bench import paths, utils
         from tools import replay_divergence
-        refs = sorted(f for f in os.listdir(paths.REFS_DIR) if f.endswith(".jsonl"))
+        refs = [os.path.basename(p) for p in utils.state_files(paths.REFS_DIR)]
         self.assertTrue(refs)
         old = os.getcwd()
         with tempfile.TemporaryDirectory() as d:

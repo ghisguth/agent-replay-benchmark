@@ -1,0 +1,11 @@
+# What the source distribution carries, on top of setuptools' defaults and the package data of pyproject.toml: the
+# whole repository content a user needs to build and test it (the wheel carries less: see [tool.setuptools.package-data]).
+include AGENTS.md CHANGELOG.md CONTRIBUTING.md THIRD_PARTY_NOTICES.md Makefile replay-bench ruff.toml .coveragerc
+recursive-include tools *
+recursive-include docs *.md *.png
+recursive-include tests *
+recursive-include fixtures *.json.gz *.checks.json *.jsonl.gz *.txt
+# run outputs and raw inputs never ship, whatever the gitignore says
+prune states
+prune sources
+global-exclude __pycache__ *.pyc .DS_Store

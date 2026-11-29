@@ -3,9 +3,11 @@
     python3 -m unittest tests.test_resume
 """
 
+import gzip
 import io
 import json
 import os
+import socket
 import sys
 import tempfile
 import unittest
@@ -93,6 +95,22 @@ class Resume(unittest.TestCase):
         order = [r["id"] for r in recs if r["type"] == "result"]
         self.assertEqual(list(raw[keys[0]["key"]]), order)
         self.assertIsNone(keys[0]["end"].get("reason"))
+
+    def test_a_gzipped_state_is_refused_before_any_server_is_contacted(self):
+        with SplashLike(behaviour) as srv:
+            self.first_run(srv, 3)
+            gz = self.path + ".gz"
+            with open(self.path, "rb") as f, gzip.GzipFile(gz, "wb", mtime=0) as g:
+                g.write(f.read())
+            os.remove(self.path)
+            srv.requests.clear()
+            for argv in (("--resume", gz), ("--suite", "smoke", "--endpoint", srv.url, "--state-file", gz)):
+                with mock.patch.object(socket.socket, "connect", side_effect=AssertionError("network call")):
+                    _, err, code = run_code(*argv)
+                self.assertEqual(code, 2, err)
+                self.assertRegex(err, r"error: .*gunzip")
+                self.assertEqual(len(err.strip().splitlines()), 1, err)
+            self.assertEqual(srv.requests, [])
 
     def test_thinking_is_restored_on_resume(self):
         with SplashLike(behaviour) as srv:
