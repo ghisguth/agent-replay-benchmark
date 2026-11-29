@@ -141,13 +141,15 @@ def _fixture_summary(fixture):
 def fixture_meta(path):
     """What a fixture is and how big it is, for `--list-fixtures` and anything else that lists them.
 
-    `name` is the file name without its suffix; `title`, `description`, `agent` and `language` come from the fixture
-    and are None for a fixture built without those keys (they are optional, and every shipped fixture is). The rest
-    is derived: `model` and `recorded_model` are the model the session was recorded on (`recorded_model` is the
-    fixture's own key, `model` falls back to what the entries asked for), `requests` is the number of replayed
-    requests, `max_prompt` the largest recorded prompt, `streams` how many streams it holds.
+    `name` is the file name without its suffix; `title`, `description`, `agent` and `language` come from the fixture,
+    or from its `.checks.json` sidecar when the fixture itself has no such key (the fixture wins; both are optional,
+    and a fixture with neither is described by the derived counts alone). The rest is derived: `model` and
+    `recorded_model` are the model the session was recorded on (`recorded_model` is the fixture's own key, `model`
+    falls back to what the entries asked for), `requests` is the number of replayed requests, `max_prompt` the largest
+    recorded prompt, `streams` how many streams it holds.
     """
     fixture = load_fixture(path) if isinstance(path, str) else path
+    checks = fixture.get("checks") or {}
     counts = fixture.get("counts") if isinstance(fixture.get("counts"), dict) else {}
     entries = fixture.get("turns") or []
     model = fixture.get("model")
@@ -167,10 +169,10 @@ def fixture_meta(path):
     streams = len(fixture.get("streams") or _stream_counts(fixture))
     return {
         "name": fixture_stem(path) if isinstance(path, str) else "",
-        "title": fixture.get("title"),
-        "description": fixture.get("description"),
-        "agent": fixture.get("agent"),
-        "language": fixture.get("language"),
+        "title": fixture.get("title") or checks.get("title"),
+        "description": fixture.get("description") or checks.get("description"),
+        "agent": fixture.get("agent") or checks.get("agent"),
+        "language": fixture.get("language") or checks.get("language"),
         "model": model,
         "recorded_model": recorded_model,
         "requests": requests,
@@ -195,9 +197,9 @@ def fixture_rows(directory=None):
 
 
 def fixtures_table(rows=None):
-    """The `--list-fixtures` table: one row per fixture (name, its description or the derived summary, requests, the
-    largest prompt, streams, the model it was recorded on) plus the `agent` and `language` columns when any fixture
-    carries them. `rows`: fixture_meta dicts (default: the shipped fixtures)."""
+    """The `--list-fixtures` table: one row per fixture (name, its description, else its title, else the derived
+    summary; requests, the largest prompt, streams, the model it was recorded on) plus the `agent` and `language`
+    columns when any fixture carries them. `rows`: fixture_meta dicts (default: the shipped fixtures)."""
     rows = list(rows) if rows is not None else fixture_rows()
     if not rows:
         return ""
@@ -206,7 +208,7 @@ def fixtures_table(rows=None):
         return "%.1fk" % (n / 1024) if n and n >= 1024 else str(n or 0)
 
     headers = ["name", "description", "requests", "max prompt", "streams", "recorded model"]
-    cells = [[m["name"], m["description"] or m["summary"], str(m["requests"]), kfmt(m["max_prompt"]),
+    cells = [[m["name"], m["description"] or m["title"] or m["summary"], str(m["requests"]), kfmt(m["max_prompt"]),
               str(m["streams"]), m["model"] or "-"] for m in rows]
     for key in ("agent", "language"):
         if any(m[key] for m in rows):

@@ -1,4 +1,8 @@
 {
+  "title": "Auto-wrong census (C# CLI)",
+  "description": "Auto-wrong census (C# CLI) — omp's F-428 P12.13 session: 470 requests, 298 main (incl. the compaction), 2 subagents (72 and 100), 1 compaction",
+  "agent": "omp",
+  "language": "csharp",
   "intent_field": "i",
   "intent_max": 200,
   "compaction": {

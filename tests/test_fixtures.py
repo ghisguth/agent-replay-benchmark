@@ -33,6 +33,8 @@ from bench.utils import UserError  # noqa: E402 the repo root is put on sys.path
 
 FIXTURE = os.path.join(ROOT, "fixtures", "conv-3.json.gz")
 JUDGE = os.path.join(ROOT, "fixtures", "judge.json.gz")
+CONV3_DESCRIPTION = ("Auto-wrong census (C# CLI) — omp's F-428 P12.13 session: 470 requests, 298 main "
+                     "(incl. the compaction), 2 subagents (72 and 100), 1 compaction")
 
 
 def without_compaction(fx):
@@ -121,21 +123,34 @@ class Resolving(unittest.TestCase):
 
 
 class Listing(unittest.TestCase):
-    def test_the_shipped_fixtures_are_described_without_metadata(self):
+    def test_the_shipped_fixtures_are_described(self):
+        """conv-3's description, agent and language come from its sidecar; judge has neither fixture keys nor a
+        sidecar, so it keeps the derived summary and shows `-` in the columns conv-3 fills."""
         by_name = {r["name"]: r for r in replay_cases.fixture_rows()}
         self.assertIn("conv-3", by_name)
         self.assertIn("judge", by_name)
         conv3 = by_name["conv-3"]
-        self.assertIsNone(conv3["description"])  # a fixture built before the metadata keys carries none
-        self.assertIsNone(conv3["agent"])
+        self.assertEqual(conv3["title"], "Auto-wrong census (C# CLI)")
+        self.assertEqual(conv3["description"], CONV3_DESCRIPTION)
+        self.assertEqual(conv3["agent"], "omp")
+        self.assertEqual(conv3["language"], "csharp")
         self.assertEqual(conv3["requests"], 470)
         self.assertEqual(conv3["max_prompt"], 236614)
         self.assertEqual(conv3["streams"], 3)
         self.assertEqual(conv3["model"], "unsloth/Qwen3.8-Flash-Next-GGUF")
         self.assertEqual(conv3["recorded_model"], conv3["model"])
+        judge = by_name["judge"]
+        self.assertIsNone(judge["description"])  # described by the derived counts instead
+        self.assertIsNone(judge["agent"])
+        self.assertEqual(judge["summary"], "main 6")
         table = replay_cases.fixtures_table()
-        self.assertIn("main 298, 2 subagents 172, 1 compaction", table)  # the derived summary
-        self.assertNotIn("agent", table.splitlines()[0])  # those columns come only when a fixture has them
+        head = table.splitlines()[0]
+        self.assertIn("agent", head)  # the columns appear because some fixture carries them
+        self.assertIn("language", head)
+        self.assertIn(conv3["description"], table)
+        self.assertNotIn("main 298, 2 subagents 172, 1 compaction", table)  # no longer the row's description
+        self.assertIn("main 6", table)  # judge still described by its derived counts
+        self.assertEqual(table.splitlines()[2].split()[-2:], ["-", "-"])  # its two empty columns
 
     def test_a_fixture_with_metadata_is_shown_with_it(self):
         with tempfile.TemporaryDirectory() as d:
@@ -157,6 +172,39 @@ class Listing(unittest.TestCase):
             table = replay_cases.fixtures_table([meta])
             self.assertIn("a bug hunt over a small package", table)
             self.assertIn("agent", table.splitlines()[0])
+
+    def test_metadata_in_a_sidecar_is_used_when_the_fixture_has_none(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = write_fixture(synthetic_fixture(), d, "py-refactor-1.json.gz")
+            with open(os.path.join(d, "py-refactor-1.checks.json"), "w", encoding="utf-8") as f:
+                json.dump({"title": "Python refactor", "agent": "omp", "language": "python"}, f)
+            meta = replay_cases.fixture_meta(path)
+            self.assertEqual(meta["title"], "Python refactor")
+            self.assertEqual(meta["agent"], "omp")
+            self.assertEqual(meta["language"], "python")
+            self.assertIsNone(meta["description"])  # nothing in the sidecar describes it further
+
+    def test_the_fixture_own_keys_win_over_the_sidecar(self):
+        meta = replay_cases.fixture_meta({"turns": [], "description": "the fixture says",
+                                         "checks": {"description": "the sidecar says", "agent": "omp"}})
+        self.assertEqual(meta["description"], "the fixture says")
+        self.assertEqual(meta["agent"], "omp")
+        meta = replay_cases.fixture_meta({"turns": []})  # no `checks` key at all: no crash, no metadata
+        self.assertIsNone(meta["title"])
+        self.assertIsNone(meta["agent"])
+
+    def test_the_description_cell_falls_back_to_title_then_summary(self):
+        rows = [{"name": "named", "title": "the title", "description": "the description", "summary": "main 1",
+                 "requests": 1, "max_prompt": 10, "streams": 1, "model": "m", "agent": "omp", "language": "python"},
+                {"name": "titled", "title": "only its title", "description": None, "summary": "main 2",
+                 "requests": 2, "max_prompt": 20, "streams": 1, "model": None, "agent": None, "language": None},
+                {"name": "bare", "title": None, "description": None, "summary": "main 3",
+                 "requests": 3, "max_prompt": 30, "streams": 1, "model": None, "agent": None, "language": None}]
+        table = replay_cases.fixtures_table(rows)
+        self.assertIn("the description", table)
+        self.assertIn("only its title", table)  # no description: the title, not the derived counts
+        self.assertIn("main 3", table)          # no title either: the derived summary
+        self.assertNotIn("main 2", table)
 
     def test_a_model_missing_from_a_fixture_still_shows_one(self):
         with tempfile.TemporaryDirectory() as d:

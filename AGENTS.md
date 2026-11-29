@@ -184,7 +184,9 @@ Cutoffs: 32768 output tokens, 1800 s per request. A case is SKIP when prompt plu
 Only `turns` and `messages` are required. `fixture_version`, `case`, `suite`, `model`, `provider`, `session_id` and
 `counts` come out of the build; `title`, `description`, `agent` and `language` are optional metadata, read only for
 `--list-fixtures` and `fixture_meta` (`replay.py`), never for grading or selection — a fixture built before them is
-described by the derived counts (`counts.streams`, a `main 298, 2 subagents 172, 1 compaction` summary) instead.
+described by the derived counts (`counts.streams`, a `main 298, 2 subagents 172, 1 compaction` summary) instead. The
+same four keys may also sit in the fixture's `.checks.json` sidecar, which is how a fixture whose sha must not change
+(`conv-3`) carries them; the fixture's own keys win, and hand-written sidecar keys survive a rebuild.
 
 ### Proof that a rebuilt request is exact
 A fixture is built only from streams that rebuild exactly (`docs/capture-traces.md`):

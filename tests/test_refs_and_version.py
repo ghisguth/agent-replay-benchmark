@@ -19,6 +19,7 @@ import build_checks  # noqa: E402 needs sys.path set above
 import isolation  # noqa: E402,F401
 import ref_report  # noqa: E402 sys.path is set above
 import triage_states  # noqa: E402
+from test_fixtures import CONV3_DESCRIPTION  # noqa: E402 the shipped fixture's pinned description
 from test_replay import call, synthetic_fixture, write_fixture  # noqa: E402 sys.path is set above
 from test_state import SplashLike, behaviour, lines, run_main  # noqa: E402
 
@@ -240,6 +241,8 @@ class TriageRefs(unittest.TestCase):
 
 class ShippedSidecarTargetsTests(unittest.TestCase):
     def test_shipped_sidecar_has_accepted_targets_and_rebuilds_byte_identically(self):
+        """The hand-written display keys in `fixtures/conv-3.checks.json` are carried through a rebuild verbatim, in
+        the order they were inserted: `build_checks` regenerates only the derived keys."""
         root = os.path.abspath(os.path.join(HERE, ".."))
         fx_path = os.path.join(root, "fixtures", "conv-3.json.gz")
         checks_path = os.path.join(root, "fixtures", "conv-3.checks.json")
@@ -253,6 +256,11 @@ class ShippedSidecarTargetsTests(unittest.TestCase):
         sample_entry = checks["accepted_targets"]["main/0/turn/0"]
         self.assertIn("tools", sample_entry)
         self.assertIn("bash", sample_entry["tools"])
+        self.assertEqual(list(checks)[:4], ["title", "description", "agent", "language"])
+        self.assertEqual(checks["title"], "Auto-wrong census (C# CLI)")
+        self.assertEqual(checks["description"], CONV3_DESCRIPTION)
+        self.assertEqual(checks["agent"], "omp")
+        self.assertEqual(checks["language"], "csharp")
 
         with tempfile.TemporaryDirectory() as tmp:
             rebuilt = os.path.join(tmp, "conv-3.checks.json")
@@ -267,7 +275,9 @@ class ShippedSidecarTargetsTests(unittest.TestCase):
                 ])
             self.assertEqual(rc, 0)
             with open(rebuilt, "rb") as f:
-                self.assertEqual(f.read(), orig_bytes)
+                rebuilt_bytes = f.read()
+            self.assertEqual(rebuilt_bytes, orig_bytes)
+            self.assertEqual(list(json.loads(rebuilt_bytes))[:4], ["title", "description", "agent", "language"])
 
     def test_shipped_readme_numbers_block_is_the_generated_one(self):
         """The numbers block of fixtures/refs/README.txt is generated output: regenerating it from the shipped refs

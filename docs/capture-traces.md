@@ -254,6 +254,9 @@ ones):
  "title": "Python refactor", "description": "a bug hunt over a small package: many reads, one grep",
  "turns": [...], "messages": [...]}
 ```
+The same four keys may live in the sidecar `fixtures/<name>.checks.json` instead — that is how `conv-3` describes
+itself without touching its bytes, since its sha is what matches it to its reference runs. A key the fixture carries
+wins over the sidecar's; hand-written sidecar keys survive every rebuild.
 `agent` and `language` matter to a comparison: a fixture recorded with a different agent, or in another language,
 is what makes a second column of results mean something other than the first one again.
 

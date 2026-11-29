@@ -412,7 +412,8 @@ def build_parser():
     g.add_argument("--list", "--discover", action="store_true", dest="list",
                    help="Probe endpoints, show what the servers report for the selected models, then exit\nshows: quant, context, family, runner per model; version, build, device, prefill progress per server\nsends no chat request; exit code 1 when no model matched, else 0")
     g.add_argument("--list-fixtures", action="store_true", dest="list_fixtures",
-                   help="Show the fixtures shipped under fixtures/ (name, requests, largest prompt, streams, model),\n"
+                   help="Show the fixtures shipped under fixtures/ (name, description or title, requests, largest\n"
+                        "prompt, streams, model, plus agent and language once a fixture carries them),\n"
                         "then exit; a name there is what --fixture NAME addresses\n"
                         "sends no request and needs no server")
 
