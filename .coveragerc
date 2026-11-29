@@ -1,0 +1,15 @@
+# coverage.py settings for `make coverage` (tools/coverage_run.py). Patterns start with `*/` so that the integration
+# tests' subprocesses, which run in other directories, match as well; tests/ itself is not measured.
+[run]
+branch = true
+parallel = true
+data_file = .coverage
+include =
+    */bench/*
+    */tools/*
+    */replay_bench.py
+
+[report]
+show_missing = true
+skip_empty = true
+sort = Cover

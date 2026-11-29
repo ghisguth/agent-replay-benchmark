@@ -10,7 +10,7 @@ CA_FILE  ?=
 ARGS     ?=
 
 .DEFAULT_GOAL := help
-.PHONY: smoke triage add-ref add-sample help bootstrap test integration lint clean distclean
+.PHONY: smoke triage add-ref add-sample help bootstrap test integration lint coverage clean distclean
 .PHONY: check check-task check-release
 
 help: ## Show this help
@@ -56,9 +56,9 @@ bootstrap: ## Create .venv and install the package with dev extras (needs networ
 	@[ -d $(VENV) ] || python3 -m venv $(VENV)
 	$(VENV)/bin/pip install -e '.[dev]'
 
-clean: ## Remove __pycache__ and integration temp output
+clean: ## Remove __pycache__ and coverage data
 	find . -name __pycache__ -type d -not -path './$(VENV)/*' -prune -exec rm -rf {} +
-	rm -rf /tmp/replay-bench-it-*
+	rm -rf .coverage .coverage.* htmlcov
 
 distclean: clean ## clean, and remove .venv
 	rm -rf $(VENV)
@@ -69,6 +69,9 @@ test: ## Unit tests (offline, no server)
 
 integration: ## End-to-end tests: real CLI against tools/mock_server.py on 127.0.0.1
 	$(PYTHON) -m unittest discover -s tests/integration
+
+coverage: ## Unit + integration tests under coverage.py (dev extra): per-module table with the missing lines, no threshold
+	$(PYTHON) tools/coverage_run.py
 
 lint: ## ruff check (skipped when ruff is not installed)
 	@if [ -n "$(RUFF)" ]; then $(RUFF) check .; else echo "ruff not found: run 'make bootstrap' or install ruff"; fi

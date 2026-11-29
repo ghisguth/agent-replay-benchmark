@@ -4,6 +4,9 @@ Layout, rules and design decisions are in [AGENTS.md](AGENTS.md); read it first.
 
 - Run `make test lint integration` before sending a change. All three run offline (the integration tests use
   `tools/mock_server.py` on 127.0.0.1). `make bootstrap` sets up a `.venv` with ruff.
+- A new test goes in the test file named after the module it exercises (`bench/results.py` is tested in
+  `tests/test_results.py`); create that file when it is missing. `make coverage` runs both suites under coverage.py
+  (the `dev` extra) and prints a per-module table with the missing lines; there is no threshold.
 - Python 3.9+, standard library only, no runtime dependencies.
 - CI (`.github/workflows/ci.yml`) runs the unit and integration tests on Linux with Python 3.9 to 3.14, on macOS and
   on Windows (3.14 on both; the Windows job is marked `continue-on-error` until its first green run), lint once, the

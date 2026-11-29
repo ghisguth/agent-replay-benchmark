@@ -13,3 +13,7 @@ build/
 *.egg-info/
 # local agent settings
 .claude/settings.local.json
+# coverage.py data and reports (make coverage)
+.coverage
+.coverage.*
+htmlcov/
