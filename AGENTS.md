@@ -130,7 +130,8 @@ Detail and reasons for each are in `docs/design.md`.
   checked against `CODES`.
 - **Capture.** `docs/capture-traces.md` covers `tools/capture_fixture.py` and `tools/proxy.py`; `build` and `check`
   rebuild payloads, check prefix consistency and rescan for personal data. Never build or edit a fixture by hand.
-- **Not built.** Teacher-forced token agreement (needs a Splash scoring path), `--only-subagents`, `--all-fixtures`.
+- **Not built.** Token-level agreement via logprobs (research and capture commands in `docs/logprobs.md`),
+  `--only-subagents`, `--all-fixtures`.
 
 ## Agent workflow
 Skills in `.claude/skills/` (Antigravity reads them through `.agents/skills`, OMP natively): `/arb-brief`,
