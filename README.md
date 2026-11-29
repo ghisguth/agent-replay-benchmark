@@ -595,6 +595,34 @@ history only it had.
 
 ---
 
+## Load mode
+
+`--parallel N` (with `N >= 2`, replay suites only) runs up to `N` streams concurrently to measure how a server handles
+concurrent load: batching throughput, slot contention, and cache eviction between slots. **It is not the default**;
+sequential runs remain the basis for model comparison.
+
+Two stream sources are available via `--parallel-streams`:
+
+- `recorded` (default when the selection has subagents): replays the fixture's main and subagent streams concurrently,
+  starting each stream once the request before its first entry in recorded order has completed. Within each stream,
+  requests stay strictly ordered so prefix caches remain valid.
+- `clone` (default when there are no subagents): runs `N` copies of the main stream, each given a distinct first-line
+  marker in the system prompt so they do not share a cache prefix. Because this alters the prompt by a few tokens,
+  quality figures of clone runs are not comparable with normal runs.
+
+```
+replay_bench.py --endpoint http://localhost:8080/v1 --preset full --parallel 3
+replay_bench.py --endpoint http://localhost:8080/v1 --suite judge --parallel 3 --parallel-streams clone
+```
+
+A parallel run adds a `### Load` section to the report with wall time vs sequential sum (speedup), aggregate output and
+new-prompt throughput, a contention curve (decode tok/s p50, TTFT p50, and cache hit rate by in-flight count), and
+HTTP 429/503 load errors and retries. Comparing a parallel state against a sequential one with `--compare-state` is
+allowed with a note that per-request speeds reflect concurrent load. Parallel runs are excluded from `build_checks.py`
+references and `add_ref.py` refuses them without `--sample`.
+
+---
+
 ## Using it in CI
 
 `--gate RULE` (repeatable, comma-separated) evaluates a run against its rules and prints a gate block, then exits with

@@ -4,7 +4,7 @@ import csv
 import json
 import os
 
-from . import compare, perf, utils
+from . import compare, parallel, perf, utils
 from . import reference as ref
 from . import results as R
 from .utils import UserError
@@ -89,7 +89,7 @@ def case_record(r):
     return rec
 
 
-def summary_data(results, floor=None):
+def summary_data(results, floor=None, parallel_cfg=None):
     """Compute run summary numbers from the same helpers that feed the report tables."""
     res_list = list(results.values()) if isinstance(results, dict) else list(results or ())
     il = R.in_line_share(res_list)
@@ -113,6 +113,8 @@ def summary_data(results, floor=None):
     own = compare.own_compaction_split(res_list)
     if own is not None:  # the split of --own-compaction: the epoch the model's own summary reaches
         out["own_compaction"] = own
+    if parallel_cfg:
+        out["load"] = parallel.load_summary(res_list, parallel_cfg)
     return out
 
 
@@ -145,7 +147,7 @@ def run_data(target, entry, comparison=None, base_run=None, interrupted=False):
             model_fallback=target.get("name"),
             interrupted=interrupted,
         ),
-        "summary": summary_data(all_res, floor=entry.get("noise_floor")),
+        "summary": summary_data(all_res, floor=entry.get("noise_floor"), parallel_cfg=entry.get("parallel")),
         "by_context": R.breakdown_data(all_res),
         "append": append_data(entry["label"], all_res),
         "cases": [case_record(r) for r in all_res],

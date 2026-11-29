@@ -105,7 +105,7 @@ def sanitize_argv(argv, cwd=None):
 
 
 def make_header(suite, target, request=None, fixture_path=None, argv=None, selection=None, started_at=None,
-                preset=None, note=None, reference=None, repeat=None, cache_warm_start=False):
+                preset=None, note=None, reference=None, repeat=None, cache_warm_start=False, parallel=None):
     """The run header of one (endpoint, model) target."""
     fixture = None
     if fixture_path:
@@ -144,6 +144,8 @@ def make_header(suite, target, request=None, fixture_path=None, argv=None, selec
         header["repeat"] = repeat
     if cache_warm_start:
         header["cache_warm_start"] = True
+    if parallel:
+        header["parallel"] = parallel
     if target.get("model_info"):
         header["model_info"] = target["model_info"]
     return header
@@ -206,6 +208,17 @@ def own_compaction_flag(header):
     return bool(isinstance(sel, dict) and sel.get("own_compaction"))
 
 
+def parallel_info(header):
+    """The `parallel` dict (`{"n": N, "streams": ...}`) of a run header, or None for sequential runs."""
+    par = (header or {}).get("parallel")
+    return par if isinstance(par, dict) and par.get("n") else None
+
+
+def parallel_run(path):
+    """True when a state file's header records a `--parallel` load run."""
+    return bool(parallel_info(first_header(path)))
+
+
 def decoded_model(model, model_info):
     """The model id, or model_info["label"] (ORG/NAME of an MLX server's hash or path id, never a local path)."""
     label = model_info.get("label") if isinstance(model_info, dict) else None
@@ -236,7 +249,7 @@ def model_file_slug(model, model_info=None):
 
 
 def default_path(states_dir, info, model, suite, when=None, request=None, dev=None, preset=None, note=None,
-                 model_info=None, repeat_index=None, fixture=None, own_compaction=False):
+                 model_info=None, repeat_index=None, fixture=None, own_compaction=False, parallel=None):
     """Automatic JSONL path under `states_dir`:
     `<backend>-<version>[_<device>]_<model-slug>_<suite>[_t<temp>][_e-<effort>][_think-on|off][_s<seed>]`
     followed by `[_<fixture>][_owncomp][_<note>]_<YYYYmmdd-HHMMSS>[_r<pass>].jsonl` (never overwrites an existing file).
@@ -263,6 +276,7 @@ def default_path(states_dir, info, model, suite, when=None, request=None, dev=No
         sampling += "_s%d" % request["seed"]
     fixture_part = _fixture_part(suite, fixture)
     own_part = "_owncomp" if own_compaction else ""
+    par_part = "_par%d" % parallel["n"] if parallel and parallel.get("n") else ""
     if note:
         sampling += "_%s" % slug(note).lower()
     short = device.short(dev.get("name")) if dev else None
@@ -271,8 +285,8 @@ def default_path(states_dir, info, model, suite, when=None, request=None, dev=No
     m_slug = model_file_slug(model, model_info)
     suite_part = slug("%s-%s" % (suite, preset) if preset and preset != suite else suite)
     rep_part = "_r%d" % repeat_index if repeat_index else ""
-    base = os.path.join(states_dir, "%s_%s_%s%s%s%s_%s%s" % (prefix, m_slug, suite_part, fixture_part, own_part,
-                                                             sampling, stamp, rep_part))
+    base = os.path.join(states_dir, "%s_%s_%s%s%s%s%s_%s%s" % (prefix, m_slug, suite_part, fixture_part, own_part,
+                                                               par_part, sampling, stamp, rep_part))
     path, n = base + ".jsonl", 1
     while os.path.exists(path):
         n += 1
@@ -448,6 +462,7 @@ def _target(backend, name, url, n_ctx, key, header=None):
 
 FIXTURES_DIR = paths.FIXTURES_DIR
 _fixture_cache = {}  # path -> (sha256, fixture, {case id: (position, entry)}); the last one only
+_FIXTURE_CACHE_LOCK = threading.Lock()
 _explicit_fixture = None  # the --fixture FILE given on the command line: the first candidate of every lookup
 _explicit_checked = False  # it was given with --state, so a state whose sha256 differs must be refused
 
@@ -534,16 +549,18 @@ def fixture_lookup(header, state_path=None):
     for path in candidates:
         if file_sha256(path) != sha:
             continue
-        hit = _fixture_cache.get(path)
-        if hit is not None and hit[0] == sha:
-            return "ok", name, (hit[1], hit[2])
+        with _FIXTURE_CACHE_LOCK:
+            hit = _fixture_cache.get(path)
+            if hit is not None and hit[0] == sha:
+                return "ok", name, (hit[1], hit[2])
         try:
             fixture = replay_cases.load_fixture(path)
         except (OSError, ValueError):
             continue
         cases = {replay_cases.case_id(pos, e): (pos, e) for pos, e in enumerate(fixture["turns"], 1)}
-        _fixture_cache.clear()
-        hit = _fixture_cache[path] = (sha, fixture, cases)
+        with _FIXTURE_CACHE_LOCK:
+            _fixture_cache.clear()
+            hit = _fixture_cache[path] = (sha, fixture, cases)
         return "ok", name, (hit[1], hit[2])
     return "changed", name, None
 

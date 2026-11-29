@@ -14,7 +14,14 @@ import textwrap
 from bench import auth, device, gate, leaderboard, paths, reference, report, state
 from bench.cases import depth as depth_cases
 from bench.cases import replay as replay_cases
-from bench.cli_args import parse_max_context, parse_repeat, parse_run_note, parse_server_version, parse_turns_range
+from bench.cli_args import (
+    parse_max_context,
+    parse_parallel,
+    parse_repeat,
+    parse_run_note,
+    parse_server_version,
+    parse_turns_range,
+)
 from bench.colors import Clr
 from bench.discovery import describe_targets, discover_and_report
 from bench.endpoints import DEFAULT_ENDPOINT, parse_endpoint, resolve_endpoints
@@ -323,6 +330,18 @@ def build_parser():
                    help="Run the selection N times per model into separate state files (_r1, _r2, ...);\n"
                         "warms up once per model and summarizes pass agreement (and determinism at\n"
                         "temperature 0)\nnot with: --resume, --state, --dry-run\ndefault: 1")
+    g.add_argument("--parallel", type=parse_parallel, default=None, metavar="N",
+                   help="Load mode: run up to N streams concurrently (N >= 2, replay suites only);\n"
+                        "measures batching throughput, slot contention and cache behaviour under load\n"
+                        "not with: %s suites, --state, --leaderboard" % CASE_SUITES_TEXT)
+    g.add_argument("--parallel-streams", choices=["recorded", "clone"], default=None, dest="parallel_streams",
+                   metavar="MODE",
+                   help="Stream source for --parallel:\n"
+                        "  recorded  run the fixture's main and subagent streams concurrently (default when\n"
+                        "            the selection has subagents)\n"
+                        "  clone     N copies of the main stream with distinct system-prompt markers (default\n"
+                        "            when there are no subagents)\n"
+                        "with: --parallel")
 
     g = parser.add_argument_group("State files & resume")
     g.add_argument("--state-file", metavar="FILE", dest="state_file",
@@ -428,7 +447,8 @@ _LEADERBOARD_INCOMPATIBLE = (
     ("own_compaction", "--own-compaction"), ("test", "--test"),
     ("warmup_first_test", "--warmup-first-test"), ("temperature", "--temperature"),
     ("no_temperature", "--no-temperature"), ("reasoning_effort", "--reasoning-effort"), ("thinking", "--thinking"),
-    ("seed", "--seed"), ("repeat", "--repeat"), ("load_state", "--state"), ("state_file", "--state-file"),
+    ("seed", "--seed"), ("repeat", "--repeat"), ("parallel", "--parallel"),
+    ("parallel_streams", "--parallel-streams"), ("load_state", "--state"), ("state_file", "--state-file"),
     ("no_save_state", "--no-save-state"), ("save_reasoning", "--save-reasoning"),
     ("compare_state", "--compare-state"), ("noise_floor", "--noise-floor"),
     ("export_cases", "--export-cases"), ("dry_run", "--dry-run"), ("list", "--list"),
@@ -503,9 +523,12 @@ def _resolve_state_flags(parser, args):
     if args.load_state:
         if (args.preset is not None or args.turns is not None
                 or args.max_context is not UNSET or args.no_subagents
-                or args.own_compaction or args.suite is not None):
+                or args.own_compaction or args.suite is not None
+                or args.parallel is not None or args.parallel_streams is not None):
             parser.error("selection options don't apply to --state; the saved run is shown as recorded")
         args.load_state = resolve_state(args.load_state[0], states_dir=STATES_DIR)
+    if args.parallel_streams is not None and args.parallel is None:
+        parser.error("--parallel-streams needs --parallel")
     if args.compare_state:
         args.compare_state = resolve_state(args.compare_state, states_dir=STATES_DIR)
     if args.match and not args.reference:
@@ -558,6 +581,7 @@ def _resolve_suite(parser, args):
     selection_given = [flag for flag, given in (
         ("--max-context", args.max_context is not UNSET), ("--no-subagents", args.no_subagents),
         ("--turns", args.turns is not None), ("--own-compaction", args.own_compaction),
+        ("--parallel", args.parallel is not None), ("--parallel-streams", args.parallel_streams is not None),
         ("--fixture", args.fixture is not None and not args.load_state),  # with --state it names the run's fixture
         ("--dry-run", args.dry_run)) if given and not suite_accepts_flag(suite_key, flag)]
     if selection_given:
@@ -693,6 +717,8 @@ def _main(argv=None):
         temperature=temperature,
         seed=args.seed,
         repeat=args.repeat or 1,
+        parallel=args.parallel,
+        parallel_streams=args.parallel_streams,
         save_reasoning=args.save_reasoning,
         replay=replay,
         max_context=args.max_context if args.max_context is not UNSET else None,

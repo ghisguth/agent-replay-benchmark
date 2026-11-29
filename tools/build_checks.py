@@ -173,9 +173,8 @@ def build_compaction_facts(fixture, ref_blocks_list, followup_limit=20):
 
 def read_header(path):
     """(header of the first run block, its fixture sha256 or None, all blocks) of a state file. An `--own-compaction`
-    run is answered from its header line alone, with no blocks: it is never a reference, and reading its blocks would
-    re-grade it against a fixture whose recorded summary its own answers replaced."""
-    if state.own_compaction_run(path):
+    or `--parallel` run is answered from its header line alone, with no blocks: it is never a reference."""
+    if state.own_compaction_run(path) or state.parallel_run(path):
         header = state.first_header(path) or {}
         fx = header.get("fixture")
         return header, (fx.get("sha256") if isinstance(fx, dict) else None), []
@@ -257,6 +256,9 @@ def _build_all(fixture, ref_paths, min_runs=MIN_RUNS, vocab=None):
         header, _, blocks = read_header(p)
         if state.own_compaction_flag(header):   # a path list given by hand cannot bring such a run in either
             skip_own_compaction(p)
+            continue
+        if state.parallel_info(header):
+            print("%s: skipped, not a reference: parallel load-mode run" % p, file=sys.stderr)
             continue
         mk = model_key(header.get("model"))
         for ek, m in _usable_results(blocks, fixture):
@@ -342,6 +344,9 @@ def matching_refs(fixture_path, refs):
             continue
         if state.own_compaction_flag(header):
             skip_own_compaction(path)
+            continue
+        if state.parallel_info(header):
+            print("%s: skipped, not a reference: parallel load-mode run" % path, file=sys.stderr)
             continue
         out.append((path, header, blocks))
     return out

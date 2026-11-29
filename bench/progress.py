@@ -1,10 +1,11 @@
 """Terminal spinner used while requests are in flight."""
 
+import contextlib
 import sys
 import threading
 import time
 
-from . import colors
+from . import colors, live
 from .colors import Clr
 
 
@@ -41,23 +42,39 @@ class ProgressAnimation:
     def _spin(self):
         i = 0
         while self.running:
-            with self.lock:
+            with self.lock:  # held while drawing, so `hold` never interleaves a report row with the spinner line
+                if not self.running:
+                    break
                 lbl = self.label
-            with colors.live():  # stderr's own colors, not the report format's
-                if self.formatter:
-                    lbl = self.formatter(lbl, self.state)
-                elif self.state:
-                    from . import live
-                    lbl = live.live_line(lbl, self.state, time.time())
-                # Autowrap off while drawing: a line wider than the terminal is clipped, never wrapped (a wrapped line
-                # leaves a copy behind on every redraw, since \r only returns to the start of the last row).
-                sys.stderr.write(f"\r\033[?7l\033[K{Clr.BCYN}{self.frames[i % len(self.frames)]}{Clr.RST} {lbl}\033[?7h")
-            sys.stderr.flush()
+                with colors.live():  # stderr's own colors, not the report format's
+                    if self.formatter:
+                        lbl = self.formatter(lbl, self.state)
+                    elif self.state:
+                        lbl = live.live_line(lbl, self.state, time.time())
+                    # Autowrap off while drawing: a line wider than the terminal is clipped, never wrapped (a wrapped
+                    # line leaves a copy behind on every redraw, since \r only returns to the start of the last row).
+                    sys.stderr.write(
+                        f"\r\033[?7l\033[K{Clr.BCYN}{self.frames[i % len(self.frames)]}{Clr.RST} {lbl}\033[?7h")
+                sys.stderr.flush()
             i += 1
             time.sleep(0.08)
 
+    @contextlib.contextmanager
+    def hold(self):
+        """Clear the spinner line and keep the spinner from drawing while the caller writes other output (a report row
+        printed while the spinner keeps running, as in --parallel); it redraws on its next frame."""
+        with self.lock:
+            if self.running:
+                sys.stderr.write("\r\033[K")
+                sys.stderr.flush()
+            try:
+                yield
+            finally:
+                sys.stdout.flush()
+
     def stop(self):
-        self.running = False
+        with self.lock:
+            self.running = False
         if self.thread:
             self.thread.join()
             self.thread = None

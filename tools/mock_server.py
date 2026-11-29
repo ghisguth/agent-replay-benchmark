@@ -487,7 +487,10 @@ class MockHandler(BaseHTTPRequestHandler):
         mock = self.mock
         path = self.path.split("?")[0]
         self._note_path()
-        if mock.flavor == "mtplx" and path == "/v1/mtplx/snapshot":
+        if path == "/mock/stats":
+            with mock.lock:
+                self._json(200, dict(mock.state))
+        elif mock.flavor == "mtplx" and path == "/v1/mtplx/snapshot":
             with mock.lock:
                 flights = [{"request_id": rid, "prefill_state": dict(ps) if ps else None}
                            for rid, ps in mock.in_flight.items()]
@@ -533,16 +536,22 @@ class MockHandler(BaseHTTPRequestHandler):
             return
         with mock.lock:
             mock.state["req_count"] += 1
+            mock.state["active"] += 1
+            mock.state["max_in_flight"] = max(mock.state["max_in_flight"], mock.state["active"])
             req_idx = mock.state["req_count"]
-        mtplx_stream = mock.flavor == "mtplx" and payload.get("stream")
-        if mock.delay and not mtplx_stream:
-            time.sleep(mock.delay)
-        ans = _completion(payload, req_idx, mock.loop_reasoning, mock.vary_on, mock.breaks)
-        if not payload.get("stream"):
-            self._json(200, _plain_response(mock.flavor, mock.no_usage, ans))
-            return
-        chunks, stall_at, mtplx_cached = _stream_chunks(mock, payload, ans, req_idx, mtplx_stream)
-        self._send_stream(chunks, stall_at, mtplx_stream, ans.p_tok, mtplx_cached)
+        try:
+            mtplx_stream = mock.flavor == "mtplx" and payload.get("stream")
+            if mock.delay and not mtplx_stream:
+                time.sleep(mock.delay)
+            ans = _completion(payload, req_idx, mock.loop_reasoning, mock.vary_on, mock.breaks)
+            if not payload.get("stream"):
+                self._json(200, _plain_response(mock.flavor, mock.no_usage, ans))
+                return
+            chunks, stall_at, mtplx_cached = _stream_chunks(mock, payload, ans, req_idx, mtplx_stream)
+            self._send_stream(chunks, stall_at, mtplx_stream, ans.p_tok, mtplx_cached)
+        finally:
+            with mock.lock:
+                mock.state["active"] -= 1
 
 
 def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0, cached_ratio=CACHED_RATIO, chunk=CHUNK,
@@ -555,7 +564,7 @@ def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0,
         breaks=frozenset(breaks or ()),  # BREAK_NAMES: the toolcall answers that are deliberately wrong
         routes=_routes(flavor),
         in_flight={},  # flavor mtplx: response id -> prefill_state (or None), what /v1/mtplx/snapshot lists
-        lock=threading.Lock(), state={"req_count": 0})
+        lock=threading.Lock(), state={"req_count": 0, "active": 0, "max_in_flight": 0})
     handler = type("H", (MockHandler,), {
         "mock": mock,
         "server_version": {"mlx-dspark": "mlx-dspark", "mlx_lm": "BaseHTTP/0.6"}.get(flavor, "mock-server/1.0"),

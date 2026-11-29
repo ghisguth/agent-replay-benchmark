@@ -15,6 +15,7 @@ import collections
 import difflib
 import json
 import re
+import threading
 
 from ..utils import message_text
 from . import vocabulary
@@ -724,16 +725,16 @@ class ContextIndex:
 
 
 class _FixtureContextCache:
-    """Lazy per-fixture cache: pre-parses pool messages once and tracks incremental (stream, epoch) cursors."""
+    """Lazy per-fixture cache: pre-parses pool messages once and tracks incremental (view, stream, epoch) cursors."""
 
     def __init__(self, fixture):
         self.fixture = fixture
         self.pool = fixture.get("messages") or []
         self.turns = fixture.get("turns") or []
+        self._lock = threading.RLock()
         self.msg_facts = {}          # pool index -> (message parsed from, facts): see `_facts`
-        self.cursors = {}            # (stream, epoch) -> (ContextIndex, watermark)
+        self.cursors = {}            # (view_id, stream, epoch) -> (overlay, ContextIndex, watermark)
         self.last_entry_by_se = {}   # (stream, epoch) -> last non-compaction entry
-        self.view = None             # the overlay `cursors` were built on: a new one resets them
         self.vocab = vocabulary.Vocabulary.from_checks(fixture.get("checks") or {})
         for e in self.turns:
             if e.get("kind") != "compaction":
@@ -761,61 +762,65 @@ class _FixtureContextCache:
             for prev_ep in range(epoch - 1, -1, -1):
                 prev_entry = self.last_entry_by_se.get((stream, prev_ep))
                 if prev_entry is not None:
-                    prev_idx = self.index_for(prev_entry, overlay)
+                    prev_idx = self._index_unlocked(prev_entry, overlay)
                     return prev_idx.clone(has_prior_epoch=True)
             return ContextIndex(has_prior_epoch=False, vocab=self.vocab)
         return ContextIndex(has_prior_epoch=True, vocab=self.vocab)
 
-    def index_for(self, entry, overlay=None):
-        """Return the ContextIndex for `entry`, advancing incrementally or resetting if called out of order.
-
-        `overlay` ({pool index: message as it is sent}) is the --own-compaction overlay the request this entry
-        stands for was built on, and None the fixture's recorded history. An incremental index has already applied
-        the facts of the messages below it, so a different overlay is a different history: the cursors are dropped
-        and built again on the new one."""
-        if self.view is not overlay:
-            self.view = overlay
-            self.cursors.clear()
+    def _index_unlocked(self, entry, overlay=None):
+        """Advance or build the cursor for `(view, stream, epoch)` while holding `self._lock`."""
+        view_id = id(overlay) if overlay is not None else None
         stream = entry.get("stream")
         epoch = entry.get("epoch") or 0
         msg_ids = entry.get("messages") or []
-        key = (stream, epoch)
+        key = (view_id, stream, epoch)
         cur = self.cursors.get(key)
-        if cur is None:
+        if cur is None or cur[0] is not overlay:
             idx = self._initial_index(stream, epoch, overlay)
             wm = 0
         else:
-            idx, wm = cur
+            _, idx, wm = cur
             if len(msg_ids) < wm:
                 idx = self._initial_index(stream, epoch, overlay)
                 wm = 0
         for mid in msg_ids[wm:]:
             idx.apply_facts(mid, self._facts(mid, overlay))
-        self.cursors[key] = (idx, len(msg_ids))
+        self.cursors[key] = (overlay, idx, len(msg_ids))
         return idx
+
+    def index_for(self, entry, overlay=None):
+        """Return a thread-safe ContextIndex snapshot for `entry`, advancing incrementally per `(view, stream, epoch)`.
+
+        `overlay` ({pool index: message as it is sent}) is the --own-compaction overlay the request this entry
+        stands for was built on, and None the fixture's recorded history. Cursors are keyed by view so concurrent
+        threads or alternating views never clear or corrupt each other's state."""
+        with self._lock:
+            idx = self._index_unlocked(entry, overlay)
+            return idx.clone(has_prior_epoch=idx.has_prior_epoch)
 
     def recorded_stats(self):
         """Aggregate context-check counts over all recorded non-compaction answers in the fixture (cached). The
         overlay is never in force here: the recorded answers are checked against what was recorded."""
-        if self._recorded_stats is not None:
-            return dict(self._recorded_stats)
-        totals = {
-            "checked": 0, "edits": 0, "edit_ok": 0, "edit_fuzzy": 0,
-            "edit_no_match": 0, "edit_unseen_file": 0, "edit_noop": 0,
-            "paths": 0, "path_ok": 0, "path_unknown": 0,
-        }
-        for e in self.turns:
-            if e.get("kind") == "compaction":
-                continue
-            calls = (e.get("recorded_answer") or {}).get("tool_calls") or []
-            if not calls:
-                continue
-            idx = self.index_for(e, None)
-            cnts, _ = idx.check_tool_calls(calls)
-            for k, v in cnts.items():
-                totals[k] += v
-        self._recorded_stats = totals
-        return dict(totals)
+        with self._lock:
+            if self._recorded_stats is not None:
+                return dict(self._recorded_stats)
+            totals = {
+                "checked": 0, "edits": 0, "edit_ok": 0, "edit_fuzzy": 0,
+                "edit_no_match": 0, "edit_unseen_file": 0, "edit_noop": 0,
+                "paths": 0, "path_ok": 0, "path_unknown": 0,
+            }
+            for e in self.turns:
+                if e.get("kind") == "compaction":
+                    continue
+                calls = (e.get("recorded_answer") or {}).get("tool_calls") or []
+                if not calls:
+                    continue
+                idx = self._index_unlocked(e, None)
+                cnts, _ = idx.check_tool_calls(calls)
+                for k, v in cnts.items():
+                    totals[k] += v
+            self._recorded_stats = totals
+            return dict(totals)
 
 
 def _overlay_of(case):
@@ -827,12 +832,16 @@ def _overlay_of(case):
     return own.context_view if own is not None and own.affects(case) else None
 
 
+_CACHE_LOCK = threading.Lock()
+
+
 def _cache_for(fixture):
-    cache = fixture.get("_context_cache")
-    if cache is None:
-        cache = _FixtureContextCache(fixture)
-        fixture["_context_cache"] = cache
-    return cache
+    with _CACHE_LOCK:
+        cache = fixture.get("_context_cache")
+        if cache is None:
+            cache = _FixtureContextCache(fixture)
+            fixture["_context_cache"] = cache
+        return cache
 
 
 def index_for(fixture, entry, overlay=None):

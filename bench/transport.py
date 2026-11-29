@@ -78,6 +78,16 @@ def _error(message, kind, status=None):
 _TRANSIENT_KINDS = ("unreachable", "stalled", "timeout")
 
 
+def is_busy_error(error):
+    """True for HTTP 429/503 busy/overload errors under parallel load."""
+    if isinstance(error, TransportError) and error.kind == "http":
+        return error.status in (429, 503)
+    e = str(error)
+    if e.startswith("server: "):   # a busy error that ran out of retries is stored as "server: HTTP 429 ..."
+        e = e[len("server: "):]
+    return e.startswith(("HTTP 429", "HTTP 503"))
+
+
 def is_transient(error):
     """True for the errors of an unreachable or frozen server (not HTTP 4xx/500, not a runaway generation). Uses the
     kind a TransportError carries; a plain string (an error read back from a saved state) is matched by its prefix."""
@@ -154,23 +164,29 @@ def post_with_fallback(target, send):
     return send(target["url"])
 
 
-def query_with_retry(send, chat_url, spinner=None, restart=None, wait_fn=None):
+def query_with_retry(send, chat_url, spinner=None, restart=None, wait_fn=None, load_mode=False):
     """send() -> metrics (query_model's result). A transient server error waits for the server and resends, up to
     MAX_ATTEMPTS attempts; `attempts` and `retry_errors` are recorded when it took more than one, and a final failure
-    reads "server: <error>". Ctrl+C during the wait propagates as usual. restart() re-starts the spinner."""
+    reads "server: <error>". In `load_mode`, HTTP 429/503 retries with a short backoff and counts `busy_retries`
+    rather than waiting 900 s. Ctrl+C during the wait propagates as usual. restart() re-starts the spinner."""
     if wait_fn is None:
         wait_fn = wait_for_server
-    errors, sends = [], 0
+    errors, sends, busy_retries = [], 0, 0
     while True:
         metrics = send()
         sends += 1
         err = metrics.get("error")
-        if not err or not is_transient(err):
+        busy = bool(err and load_mode and is_busy_error(err))
+        if not err or (not busy and not is_transient(err)):
             break
         errors.append(err)
         if sends >= MAX_ATTEMPTS:
             metrics["error"] = "server: " + err
             break
+        if busy:
+            busy_retries += 1
+            time.sleep(min(2.0, 0.25 * (2 ** (sends - 1))))
+            continue
         if spinner:
             spinner.stop()
         print(f"server unreachable ({err}), waiting for it… attempt {sends + 1}/{MAX_ATTEMPTS}",
@@ -185,6 +201,8 @@ def query_with_retry(send, chat_url, spinner=None, restart=None, wait_fn=None):
         metrics["attempts"] = sends
         # the errors of the attempts before the last one (the last is the case's own result when it failed)
         metrics["retry_errors"] = errors[:sends - 1]
+    if busy_retries:
+        metrics["busy_retries"] = busy_retries
     return metrics
 
 

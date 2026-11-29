@@ -754,6 +754,14 @@ def build_payload(case, model_name, reasoning_effort=None, temperature=None, thi
     else:
         live = set(own.slots(case))
         payload["messages"] = [own.messages.get(i, pool[i]) if i in live else pool[i] for i in entry["messages"]]
+    marker = case.get("clone_marker")
+    if marker:
+        msgs = list(payload["messages"])
+        if msgs and msgs[0].get("role") == "system" and isinstance(msgs[0].get("content"), str):
+            msgs[0] = dict(msgs[0], content=marker + "\n" + msgs[0]["content"])
+        else:
+            msgs.insert(0, {"role": "system", "content": marker})
+        payload["messages"] = msgs
     if entry.get("tools") is not None:
         payload["tools"] = entry["tools"]
     if reasoning_effort is not None:

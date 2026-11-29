@@ -22,10 +22,10 @@ these notes (layout, flags, grading, redaction, servers) is `docs/design.md`.
 
 Flags are documented in `README.md` and `--help`; the ones that shape a run: `--suite`, `--preset`, `--fixture`,
 `--endpoint`, `--model`, `--first-model`, `--api-key`, `--turns`, `--max-context`, `--no-subagents`, `--depth-warm`,
-`--thinking`, `--temperature`, `--seed`, `--repeat`, `--own-compaction`, `--save-reasoning`, `--state`,
-`--state-file`, `--no-save-state`, `--resume`, `--compare-state`, `--reference`, `--noise-floor`, `--gate`,
-`--leaderboard` (with `--sort`, `--latest`, `--common`, `--by-band`, `--metric`), `--report-format`,
-`--export-cases`, `--all-anomalies`, `--list-fixtures`, `--discover`.
+`--thinking`, `--temperature`, `--seed`, `--repeat`, `--parallel`, `--parallel-streams`, `--own-compaction`,
+`--save-reasoning`, `--state`, `--state-file`, `--no-save-state`, `--resume`, `--compare-state`, `--reference`,
+`--noise-floor`, `--gate`, `--leaderboard` (with `--sort`, `--latest`, `--common`, `--by-band`, `--metric`),
+`--report-format`, `--export-cases`, `--all-anomalies`, `--list-fixtures`, `--discover`.
 
 ## Rules
 - Small commits with plain messages (`replay: ...`, `fixture: ...`, `docs: ...`, `tools: ...`, `tests: ...`). Never
@@ -36,8 +36,9 @@ Flags are documented in `README.md` and `--help`; the ones that shape a run: `--
 - **No raw transcripts, no secrets, no personal data in commits.** Raw sessions stay outside the repo or in `sources/`.
   Only redacted fixtures are committed; the build rescans them and fails on any hit. Real names reach the scanner
   only through a gitignored `--names` file.
-- **Ask before running against a server someone else is using** (one run at a time keeps timings honest); never
-  restart servers you do not own. Offline work (parsing, tests, the mock server) needs no permission.
+- **Ask before running against a server someone else is using** (one run at a time keeps timings honest, and
+  `--parallel N` load runs saturate a shared server); never restart servers you do not own. Offline work (parsing,
+  tests, the mock server) needs no permission.
 - Python 3.9+, standard library only; match the style of `bench/`. Tests run without a server.
 - Never guess a server's field names: base telemetry and detection on a recorded response (`tests/data/`,
   `docs/servers/`).

@@ -48,12 +48,22 @@ def parse_server_version(value):
     return v
 
 
-def parse_repeat(value):
-    """--repeat N: positive integer pass count (>= 1)."""
+def _parse_int_min(value, flag, minimum):
+    """Parse an integer >= minimum for `flag`."""
     try:
         n = int(str(value).strip())
     except ValueError:
-        raise argparse.ArgumentTypeError("invalid --repeat %r (expected integer >= 1)" % (value,))
-    if n < 1:
-        raise argparse.ArgumentTypeError("invalid --repeat %r (expected integer >= 1)" % (value,))
+        raise argparse.ArgumentTypeError("invalid %s %r (expected integer >= %d)" % (flag, value, minimum))
+    if n < minimum:
+        raise argparse.ArgumentTypeError("invalid %s %r (expected integer >= %d)" % (flag, value, minimum))
     return n
+
+
+def parse_repeat(value):
+    """--repeat N: positive integer pass count (>= 1)."""
+    return _parse_int_min(value, "--repeat", 1)
+
+
+def parse_parallel(value):
+    """--parallel N: integer stream concurrency >= 2."""
+    return _parse_int_min(value, "--parallel", 2)

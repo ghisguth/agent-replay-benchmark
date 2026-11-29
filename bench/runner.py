@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from . import backend, noise, paths, perf, report
 from . import fmt as F
+from . import parallel as parallel_mod
 from . import reference as reference_mod
 from . import results as R
 from . import state as state_mod
@@ -305,6 +306,7 @@ def _open_state(ctx, tr):
         argv=ctx.cmdline, selection=ctx.selection, preset=ctx.preset, note=ctx.run_note,
         reference=ctx.reference.info() if ctx.reference else None,
         repeat=target.get("repeat"), cache_warm_start=bool(target.get("cache_warm_start")),
+        parallel=ctx.parallel_cfg,
         started_at=ctx.run_started.astimezone(timezone.utc).isoformat(timespec="seconds"))
     target["suite"] = ctx.mode
     target["header"] = hdr
@@ -324,7 +326,7 @@ def _open_state(ctx, tr):
                                       when=ctx.run_started, request=pass_request, dev=target.get("device"),
                                       preset=ctx.preset, note=ctx.run_note, model_info=target.get("model_info"),
                                       repeat_index=tr.pass_index, fixture=ctx.replay["fixture"] if ctx.replay else None,
-                                      own_compaction=bool(ctx.own_compaction))
+                                      own_compaction=bool(ctx.own_compaction), parallel=ctx.parallel_cfg)
     writer = state_mod.StateWriter(path)
     writer.write(hdr)
     return writer, path
@@ -444,6 +446,12 @@ def _case_metrics(ctx, tr, tc, idx, hist, prog, results, own=None):
                          seed=tr.seed)
     metrics["id"] = tc["id"]
     metrics.update(_replay_fields(tc))
+    return _grade_sent(tc, metrics, hist)
+
+
+def _grade_sent(tc, metrics, hist):
+    """Grade a sent request and add what the report needs from the run so far; shared by the sequential and the
+    parallel path."""
     _grade(tc, metrics)
     depth_cases.flag_warm_prefill(tc, metrics)  # a warm prefix is a bad prefill measurement: the reason says so
     prev = None if tc.get("kind") == "compaction" else hist.get("last", {}).get((tc.get("stream"), tc.get("epoch")))
@@ -489,6 +497,61 @@ def _record_case(ctx, tr, tc, metrics, results, hist, prog, ref_run, deferred, o
         out.case_done(target, metrics, tr.has_stats)
 
 
+def _send_case_parallel(ctx, target, tc, seed=None):
+    """Send one case in parallel load mode (no per-request spinner, short-backoff retry on HTTP 429/503)."""
+    return query_with_retry(
+        lambda: send_with_progress_fallback(
+            lambda with_progress: post_with_fallback(target, lambda url: query_model(
+                url, target["name"], tc, reasoning_effort=ctx.reasoning_effort,
+                temperature=ctx.temperature, state={}, prompt_progress=with_progress,
+                thinking=ctx.thinking, seed=seed, save_reasoning=ctx.save_reasoning,
+                max_tokens=ctx.request_settings.get("max_tokens"))),
+            ctx.progress_policy, target),
+        target["url"], load_mode=True)
+
+
+def _run_target_parallel(ctx, tr, results, hist, prog, ref_run, deferred, own):
+    """Run all streams of one target concurrently under --parallel N behind one summary spinner line."""
+    target = tr.target
+    total = len(ctx.test_cases)
+    live_sum = {"in_flight": 0, "done": len(results), "tps": 0.0}
+    stop = threading.Event()  # set by the first Ctrl+C: the line says so while the workers still in flight are awaited
+
+    def fmt_live(_label, s):
+        if stop.is_set():
+            return "Ctrl+C: stopping, waiting up to %.0fs for %d in flight · Ctrl+C again exits now" % (
+                parallel_mod.STOP_JOIN_S, s["in_flight"])
+        return "%d in flight · %d/%d done · %.0f tok/s total" % (s["in_flight"], s["done"], total, s["tps"])
+
+    def on_progress(in_flight, done, tps):
+        live_sum.update(in_flight=in_flight, done=done, tps=tps)
+
+    def run_case(tc, _in_flight):
+        skip = replay_cases.skip_reason(tc, target, ctx.max_context, thinking=ctx.thinking)
+        if skip is None and own is not None:
+            skip = own.skip_reason(tc)
+        if skip:
+            return _skip_metrics(tc, skip)
+        metrics = _send_case_parallel(ctx, target, tc, seed=tr.seed)
+        metrics["id"] = tc["id"]
+        metrics.update(_replay_fields(tc))
+        return _grade_sent(tc, metrics, hist)
+
+    def on_done(tc, metrics):
+        with ctx.spinner.hold():  # the spinner keeps running between rows: clear its line before the row is printed
+            _record_case(ctx, tr, tc, metrics, results, hist, prog, ref_run, deferred, own)
+
+    ctx.spinner.start("parallel", state=live_sum, formatter=fmt_live)
+    try:
+        completed = set(ctx.resume["loaded"].keys()) if ctx.resume else set()
+        parallel_mod.run_streams(
+            ctx.parallel_streams, ctx.parallel_cfg["n"], run_case=run_case, on_done=on_done,
+            completed=completed, stop_event=stop, on_progress=on_progress,
+            offset_ms=parallel_mod.resume_offset_ms(ctx.resume["loaded"]) if ctx.resume else 0)
+    finally:
+        ctx.spinner.stop()
+
+
 def _run_target(ctx, tr, rules=None):
     """Run every case on one model: state file, the live table row by row, then its tables and end record. With
     `rules`, returns its gate block for `print_gate_blocks`, so the run shows it after the final output."""
@@ -506,11 +569,14 @@ def _run_target(ctx, tr, rules=None):
                 results[tc["id"]] = m
                 note_finished(tc, m, hist)
                 out.case_loaded(target, m, tr.has_stats)
-    for idx, tc in enumerate(cases, 1):
-        if ctx.resume and tc["id"] not in ctx.resume["todo"]:
-            continue
-        metrics = _case_metrics(ctx, tr, tc, idx, hist, prog, results, own)
-        _record_case(ctx, tr, tc, metrics, results, hist, prog, ref_run, deferred, own)
+    if ctx.parallel_streams is not None:
+        _run_target_parallel(ctx, tr, results, hist, prog, ref_run, deferred, own)
+    else:
+        for idx, tc in enumerate(cases, 1):
+            if ctx.resume and tc["id"] not in ctx.resume["todo"]:
+                continue
+            metrics = _case_metrics(ctx, tr, tc, idx, hist, prog, results, own)
+            _record_case(ctx, tr, tc, metrics, results, hist, prog, ref_run, deferred, own)
 
     if deferred and not tr.started:  # no case produced a result: plain columns
         out.target_start(target, False, ctx.test_cases, tr.base_run)
@@ -676,7 +742,7 @@ def run_benchmark(mode, target_test_ids=None,
                   state_file=None, save_state=True, states_dir=None, cmdline=None,
                   compare_state_path=None, load_state_path=None,
                   warmup_first_test=False, reasoning_effort=None, temperature=None, thinking=None,
-                  seed=None, repeat=1, save_reasoning=False,
+                  seed=None, repeat=1, parallel=None, parallel_streams=None, save_reasoning=False,
                   mdcat=True, replay=None, report_format="tui", prompt_progress=True, resume=None,
                   preset=None, run_note=None, server_version=None, reference_path=None, match="step",
                   noise_floor_path=None, export_cases_path=None, rules=None, max_context=None, depth_warm=False):
@@ -722,6 +788,11 @@ def run_benchmark(mode, target_test_ids=None,
                                                  vocab=_fixture_vocab(replay, mode))
     floor = _load_floor(noise_floor_path, reference_path, mode, fixture_sha, replay)
     test_cases, selection_summary, fixture = _select_cases(mode, target_test_ids, replay, out, warm=depth_warm)
+    parallel_cfg, streams = None, None
+    if parallel is not None:
+        streams, resolved_streams = parallel_mod.build_streams(test_cases, parallel, parallel_streams)
+        parallel_cfg = {"n": parallel, "streams": resolved_streams}
+        test_cases = parallel_mod.all_stream_cases(streams)
     own_compaction = _own_compaction(replay, fixture, test_cases) if replay and replay.get("own_compaction") else None
 
     spinner = ProgressAnimation()
@@ -750,6 +821,7 @@ def run_benchmark(mode, target_test_ids=None,
         selection=selection, request_settings=request_settings, cmdline=cmdline, run_started=datetime.now(),
         save_state=save_state, state_file=state_file, states_dir=states_dir or paths.default_states_dir(),
         reasoning_effort=reasoning_effort, thinking=thinking, temperature=temperature, seed=seed, repeat=repeat,
+        parallel_cfg=parallel_cfg, parallel_streams=streams,
         save_reasoning=save_reasoning, warmup_first_test=warmup_first_test, mdcat=mdcat, max_context=max_context,
         targets=[], raw_results={}, state_paths=[], base_runs={}, n_targets=len(targets))
 

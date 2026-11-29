@@ -220,16 +220,26 @@ def link_source(src, dest, states_dir):
     return kept
 
 
+def _header_dict(text):
+    """First JSONL line of `text` parsed as a dict, else None."""
+    try:
+        header = json.loads(text.split("\n", 1)[0])
+    except ValueError:
+        return None
+    return header if isinstance(header, dict) else None
+
+
 def own_compaction_run(text):
     """True when a state file's header records an `--own-compaction` run (`bench.state.own_compaction_flag` on the
     first JSONL line alone): the requests after its compaction ran on a summary that run wrote, so they are not
     comparable with the fixture's recorded steps and the run is never a reference. Never raises: a file whose first
     line is not a JSON object is not such a run."""
-    try:
-        header = json.loads(text.split("\n", 1)[0])
-    except ValueError:
-        return False
-    return state.own_compaction_flag(header if isinstance(header, dict) else None)
+    return state.own_compaction_flag(_header_dict(text))
+
+
+def parallel_run(text):
+    """True when a state file's header records a `--parallel` load run."""
+    return bool(state.parallel_info(_header_dict(text)))
 
 
 def has_stored_reasoning(text):
@@ -289,6 +299,11 @@ def plan_run(args, path, aliases):
               "that run wrote, which no other run has, so the requests past it are not comparable with the "
               "fixture's recorded steps and such a run is not a reference" % os.path.basename(path),
               file=sys.stderr)
+        print("not added: %s" % path, file=sys.stderr)
+        return None, 1
+    if parallel_run(text) and not args.sample:
+        print("%s: BLOCKED parallel run: load-mode runs are excluded from references (pass --sample to add to "
+              "fixtures/samples/)" % os.path.basename(path), file=sys.stderr)
         print("not added: %s" % path, file=sys.stderr)
         return None, 1
     text, found = scrub(text, aliases)

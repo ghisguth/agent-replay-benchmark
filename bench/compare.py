@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 
-from . import backend, noise, perf, report
+from . import backend, noise, parallel, perf, report
 from . import depth as depth_block
 from . import fmt as F
 from . import reference as ref
@@ -19,12 +19,12 @@ from . import results as R
 from . import stats as S
 from .cases import grading
 from .report import Cell, Note, Table
-from .state import decoded_model, model_label, own_compaction_flag, with_note
+from .state import decoded_model, model_label, own_compaction_flag, parallel_info, with_note
 
 
 def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=None, path=None, note=None, server=None,
           preset=None, model_info=None, recorded_context=None, noise_floor=None, repeat=None,
-          cache_warm_start=False, accepted_ref_omitted=False, own_compaction=False):
+          cache_warm_start=False, accepted_ref_omitted=False, own_compaction=False, parallel=None):
     """One comparison row from a target's raw results dict ({case id: metrics}) or list of results; `note` is the run note,
     `server` the server's label (`Splash 1.6.0-m1`), `own_compaction` that it continued after the compaction on the
     summary the model wrote (`--own-compaction`). The label is the model and its note; run_labels() makes labels of
@@ -41,7 +41,8 @@ def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=N
             "suite": suite, "fixture_sha256": fixture_sha256, "path": path,
             "recorded_context": recorded_context, "noise_floor": noise_floor,
             "repeat": repeat, "repeat_label": rep_lbl, "cache_warm_start": bool(cache_warm_start),
-            "accepted_ref_omitted": bool(accepted_ref_omitted), "own_compaction": bool(own_compaction)}
+            "accepted_ref_omitted": bool(accepted_ref_omitted), "own_compaction": bool(own_compaction),
+            "parallel": parallel}
 
 
 def run_labels(entries):
@@ -81,7 +82,7 @@ def _entry_of_header(backend_label, name, results, h, **kw):
                  preset=h.get("preset"), server=backend.label(h["server"]) if h.get("server") else None,
                  model_info=h.get("model_info"), repeat=h.get("repeat"),
                  cache_warm_start=bool(h.get("cache_warm_start")),
-                 own_compaction=own_compaction_flag(h), **kw)
+                 own_compaction=own_compaction_flag(h), parallel=parallel_info(h), **kw)
 
 
 def entries_from_run(ordered_targets, raw_results):
@@ -1084,6 +1085,11 @@ def run_blocks(e, comparison=None, cases=None, titles=True, interrupted=None):
     elif bres and own_summary_results(bres):
         out.append(report.Line("this run is teacher-forced; the baseline ran after the compaction on its own summary "
                                "(--own-compaction), so the two runs differ from that request on."))
+    if e.get("parallel"):
+        out += ["### Load"] + parallel.load_blocks(all_res, e["parallel"])
+    if comparison and bool(e.get("parallel")) != bool(comparison.base.get("parallel")):
+        out.append(Note("Parallel vs sequential comparison: per-request speeds reflect concurrent load rather than "
+                        "single-stream latency."))
     bd = R.breakdown_table(all_res, base_results=bres)
     if bd is not None:
         out += ["### By context", bd, report.wider_terminals_note(bd)]
