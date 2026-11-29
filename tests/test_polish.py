@@ -23,25 +23,14 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolation  # noqa: E402,F401
+from helpers import run_code  # noqa: E402 sys.path is set up above
 from test_replay import synthetic_fixture, write_fixture  # noqa: E402
 from test_report import ANSI, TTY, assert_valid_markdown, run_main, write_state  # noqa: E402
 from test_state import SplashLike, behaviour  # noqa: E402
 
-import replay_bench  # noqa: E402
 from bench import chat, fmt, glyphs, report, results, runner, state  # noqa: E402
 
 PUA = re.compile("[-]")
-
-
-def run_code(*argv, stdout=None, stderr=None):
-    """(stdout, stderr, exit code) of main(argv); SystemExit is caught."""
-    out, err, code = stdout or io.StringIO(), stderr or io.StringIO(), 0
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        try:
-            replay_bench.main(list(argv))
-        except SystemExit as e:
-            code = e.code or 0
-    return out.getvalue(), err.getvalue(), code
 
 
 class Base(unittest.TestCase):
