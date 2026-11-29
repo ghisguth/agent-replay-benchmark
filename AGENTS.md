@@ -378,6 +378,8 @@ Skills in `.claude/skills/` (Antigravity reads them through the `.agents/skills`
 `/arb-brief` (one-page brief to `/tmp/agent-replay-benchmark/briefs/`), `/arb-implement` (one task: red test,
 code, `make check`, CODE-GO falsifier pass, `make check-task`, RESULT falsifier pass, report), `/arb-falsify` (the
 reviewer, spawned by arb-implement), `/arb-orchestrate` (spec files or "fix issues 1..N", one item at a time).
+Each item has a tier: T0 docs only (no brief, no falsifier), T1 small fix (no brief, CODE pass only), T2 the full
+process (every spec item); every tier runs `make check-task`, and T0/T1 rerun their Done-when commands themselves.
 Subagent definitions: `.claude/agents/`, `.agents/agents/`, `.omp/agents/`; `.omp/config.yml` caps OMP at 3
 concurrent subagents. Run files live in `/tmp/agent-replay-benchmark/runs/`, stamps in the per-checkout folder
 `$(git rev-parse --git-path arb)`.
