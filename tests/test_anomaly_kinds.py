@@ -288,7 +288,7 @@ class SummaryLine(unittest.TestCase):
 
 class Readme(unittest.TestCase):
     def test_readme_lists_every_code_with_its_label(self):
-        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "docs", "results.md"), encoding="utf-8") as f:
             readme = f.read()
         section = readme.split("### Anomaly kinds\n", 1)[1].split("\n### ", 1)[0]
         shown = dict(re.findall(r"^\| `(\w+)` \| (.+) \|$", section, re.M))

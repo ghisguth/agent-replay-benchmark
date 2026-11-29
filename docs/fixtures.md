@@ -1,0 +1,177 @@
+# Fixtures, references and samples
+
+- `fixtures/conv-3.json.gz`: the `coding` fixture, a 470-request coding-agent session (298 main-agent requests
+  including the compaction, and two subagents with 72 and 100 requests). `fixtures/judge.json.gz` is the `judge` case.
+- `fixtures/conv-3.checks.json`: expectations per turn (required compaction headings, subagent report patterns,
+  accepted action categories). Built by `tools/build_checks.py` from the references.
+- `fixtures/refs/` (10 runs, see [`fixtures/refs/README.txt`](../fixtures/refs/README.txt)): the expected answers,
+  runs of high-fidelity models (Qwen3.8-27B at
+  UD-Q8_K_XL, Q8_0 and mlx 4bit, Qwen3.8-Flash-Next at GSQ-RCO and UD-IQ1_S, on llama.cpp and Splash; the UD-Q8_K_XL and
+  Q8_0 `large` runs at temperature 0, with thinking and with `--thinking off`, are the yardstick for `--reference`).
+  Steps are counted per distinct model, not per
+  run.
+- `fixtures/samples/` (34 runs): shipped runs to compare with, never used for grading. They include the quickstart run
+  of every supported engine on an M2 Max 64GB with Qwen3.8-27B, larger runs of several models and quants, the
+  temperature-0 `large` runs of the 4-bit Qwen3.8-27B quants (UD-Q4_K_M, Q4_0, mlx 4bit, GPTQ; with thinking and with
+  `--thinking off`) to judge with `--reference`, and a second UD-Q8_K_XL run of each, identical to the reference.
+- `docs/capture-traces.md`: how to capture a session and build a fixture (needs raw session sources).
+
+A fixture is a file, but you rarely type its path. `--fixture` takes a name or a path: `--fixture judge` replays
+`fixtures/judge.json.gz`, `--fixture conv-3` replays the coding fixture, and `--fixture /tmp/builds/scratch-1.json.gz`
+replays a fixture you built. A name is a file in `fixtures/` without its suffix; a name that is not shipped and does not
+look like a path is refused with the names that are shipped. `python3 replay_bench.py --list-fixtures` prints the
+fixtures `fixtures/` holds — name, what it is, request count, biggest prompt, stream count, and the model the session
+was recorded on — which is where a second fixture shows up the moment it is installed there.
+
+A reference or a sample says which fixture it ran on with that fixture's sha256, so the same folders serve all
+fixtures: `tools/build_checks.py` takes only the runs whose recorded sha256 matches the fixture it is rebuilding,
+and needs two of them. A second fixture gets its own `fixtures/<name>.checks.json` once it has two reference runs
+of its own; nothing about `conv-3` moves because of it.
+
+A fixture's sidecar is matched by its content, not only by its name: the file named after the fixture is used when it
+has no `fixture_sha256` or that digest is the fixture's; otherwise the first `fixtures/*.checks.json` whose
+`fixture_sha256` equals the fixture's is used, so `cp fixtures/conv-3.json.gz /tmp/conv-3-copy.json.gz` grades with
+the same expectations as the shipped fixture. When no sidecar fits, the run says so once on stderr —
+`warning: <fixture>: no sidecar matches its sha256 (…); grading without expectations` — and stdout keeps only the
+report. `judge` keeps its expectations in the fixture itself and the case suites have none, so neither ever says this.
+
+```bash
+# your run against the quickstart run of Splash with the GGUF model, no server needed for the sample
+python3 replay_bench.py --state states/my_run.jsonl --compare-state coding-quickstart_t0.6_gguf
+```
+
+A name given to `--state`, `--compare-state` or `--reference` is a path, a file name or a unique substring of one,
+searched in the states folder, `./states` (when it differs), `fixtures/refs/` and `fixtures/samples/`. An ambiguous
+name lists the matches, an unknown one suggests the closest names.
+
+A state records the fixture it ran on by name and sha256, never by path (paths are personal data). Shown again
+with `--state`, that fixture is looked for in `fixtures/`, then in the state file's folder, then in the current
+directory, and the run is regraded with the current grading and the transcript shown when one of them has that
+sha256. A fixture you built is usually in none of them: give it on the command line,
+`--state run.jsonl --fixture my/fixture.json.gz` (it applies to the `--compare-state` and `--reference` files too,
+with `--state` or in a live run). Without it the run keeps its stored verdicts and one line says the fixture was
+not found; a file of that name with another sha256 says it changed since the run, and a `--fixture` whose sha256 is
+not the run's is refused, naming both digests.
+
+### Tools
+
+These need a git checkout (see "Before you start").
+
+- `make triage` (`tools/triage_states.py`): what is new in `states/` since the last triage.
+- `make add-ref FILE=states/run.jsonl` (`tools/add_ref.py`): scrubs host names, scans for personal data, copies the run
+  into `fixtures/refs/` and rebuilds `conv-3.checks.json`.
+- `make add-sample FILE=states/run.jsonl`: the same into `fixtures/samples/`, checks untouched.
+- `tools/replay_divergence.py`: tool-choice divergence matrix across saved runs.
+- `tools/noise_floor.py`: self-agreement noise floor across repeated runs of one configuration (`--write` feeds
+  `--noise-floor`).
+- `tools/mock_server.py`: mock servers (llama.cpp, MTPLX, Ollama, LM Studio, mlx-dspark, mlx_lm, generic) on 127.0.0.1
+  for tests.
+- `tools/proxy.py`, `tools/capture_fixture.py`, `tools/omp_*.py`, `tools/redaction.py`, `tools/pii_patterns.py`: capture
+  proxy and fixture build pipeline — a recorded omp session, or a proxy capture of any OpenAI-compatible agent
+  (`tools/capture_fixture.py build --capture captures/dumps/TOPIC -o fixtures/NAME.json.gz`), see
+  `docs/capture-traces.md`.
+
+
+---
+
+## Sanity suite
+
+`--suite sanity` (or `--preset sanity`) runs ten generic cases graded by validators only, with no judge model: a
+conventional-commit line, routed JSON, one tool call, a tool conversation, a counting stop condition, two tool calls in
+one turn, tool choice among three, a word problem, a code hidden in about 8k tokens of notes, and a Unicode echo.
+`smoke` is the first four. `tools/mock_server.py` answers all ten correctly. A saved sanity or smoke state is regraded
+with the current validators when shown again.
+
+---
+
+## Tool-call suite
+
+`--suite toolcall` (or `--preset toolcall`) runs sixteen generic cases on the tool-call path only: the chat template,
+the server's call parser, JSON escaping of code inside arguments, restraint, parallel and dependent calls, and tool
+results. Validators grade them, with no judge model, and a failure names the argument and the character that was
+wrong (`content differs at char 173: expected '\\' got newline`). `tools/mock_server.py` answers all sixteen correctly;
+`--break escape`, `--break markup` or `--break extra-key` makes exactly one of them answer in a named wrong way, so the
+failing verdicts are covered offline too.
+
+| Case | Passes when |
+|---|---|
+| `TL01_WRITE_EXACT` | `write_file.content` equals the prompt's 40-line file (quotes, `\n` escapes, f-string, regex) |
+| `TL02_WRITE_WIN_JSON` | the same, at a Windows path, with a JSON snippet whose quotes and backslashes stay escaped |
+| `TL03_UNICODE_ARGS` | accents, CJK, emoji, a zero-width joiner and a skin-tone modifier come back identical |
+| `TL04_LONG_ARGUMENT` | a 300-line file arrives complete in one argument, not cut |
+| `TL05_NESTED_SCHEMA` | an array of objects with an enum, an integer and an optional null, with the asked values |
+| `TL06_ENUM_BY_DESCRIPTION` | the enum member whose description fits the ask, not free text in its place |
+| `TL07_INTEGER_FIELD` | "port 8080" arrives as a JSON number, not the string |
+| `TL08_NO_INVENTED_KEYS` | a boolean and omitted optionals, with no invented keys (any extra key is a WARN) |
+| `TL09_TOOL_CHOICE_24` | one of 24 similarly named tools, with the right status |
+| `TL10_NO_TOOL_NEEDED` | no tool call, and the answer right |
+| `TL11_THREE_PARALLEL` | exactly three calls in one turn, with the three asked arguments |
+| `TL12_SEQUENTIAL_DEPENDENCY` | one call only: the second call needs the first result, so a guessed argument fails |
+| `TL13_TOOL_RESULT_VALUE` | the value from the tool result is in the answer and the call is not repeated |
+| `TL14_TOOL_ERROR_CORRECTION` | "file not found: did you mean b.py?" gives the corrected call, not a repeat |
+| `TL15_LARGE_RESULT_ANSWER` | one line out of about 6k tokens of tool result is quoted, with no new call for it |
+| `TL16_NO_MARKUP_LEAK` | the call comes through natively, with no `<tool_call>` markup in the content |
+
+Temperature defaults to 0 as for `smoke`, and a saved toolcall state is regraded with the current validators when shown
+again. The suite has only ever been run against the mock server: it wants one real run per engine to shake out
+validator strictness, and `TL10_NO_TOOL_NEEDED` and `TL12_SEQUENTIAL_DEPENDENCY` are the likely over-strict ones.
+
+---
+
+## Depth suite
+
+`--suite depth` (or `--preset depth`) answers two questions a replay can only answer indirectly — the replay
+prefills are about 97% cache hits — with generated prompts and no fixture: **does the model still find things at
+depth**, and **how fast is cold prefill**.
+
+The 18 cases are one generated operations log at each of six nominal sizes (8k, 16k, 32k, 64k, 128k, 192k tokens),
+with a handover code planted in a single line at 10%, 50% or 90% of the text, and a question that asks for that code
+and nothing else. `--test DP_064K_P50` runs one case, as a depth run: a selection of only depth ids is this suite
+without `--suite depth`. Temperature defaults to 0 as for the other case suites, `max_tokens` is capped at 64 and
+`enable_thinking` is sent false, so time to first token measures the prefill. `--thinking on` sends `max_tokens`
+4096 instead (a 64-token cap would cut every thinking model off) and its time to first token includes the thinking
+phase; the header's `request.max_tokens` records the value sent.
+
+**The sizes are nominal.** There is no tokenizer in the standard library, so a prompt is sized by characters at
+3.2 characters per token, 10% under the nominal size, and the table reports the prompt tokens the server
+actually sent back. The ratio is below the usual 3.5 because some tokenizers (Qwen) count one token per digit, so
+the haystack's lines are mostly words and digits stay under 6% of the text. The size label in the report is nominal;
+the token column is the truth. Depth runs made before this sizing, at 3.5 characters per token, sent longer prompts
+and are not comparable size for size.
+
+**Each case is a cold prefill on purpose.** Consecutive prompts share no prefix: every case opens with a different
+sentence and is generated from a different seed, so the server's prefix cache cannot hide the prefill. If the server
+does report a warm prefix — more than 10% of the prompt cached — the case is a WARN with a `warm_prefill` note,
+`cache hit, not a cold prefill (cached N of M prompt tokens)` (a missed code stays a FAIL and carries the note too),
+and the depth table marks that size's prefill with `!`: the number measures nothing. `--max-context` and the
+server's own context window skip the sizes that do not fit, with a prompt + reserve rule: the reserve is 512 tokens
+with thinking off (the 64-token answer plus tokenizer overshoot, since the prompt size is an estimate) and the
+replay turn's 4096 with `--thinking on`. So `--max-context 32k` runs the 8k, 16k and 32k sizes with thinking off;
+the 32k size fits only by the character estimate, and a tokenizer that counts more tokens than that makes a 32k
+server reject it.
+
+The time the suite needs at each size is not a number to write down: it is prompt tokens ÷ your prefill speed —
+measure it on the machine you run it on, then compare the two answers against the recall columns.
+
+| Size     | Found 10% | Found 50% | Found 90% | Prompt | TTFT p50 | Cold prefill tok/s | Cached TTFT p50 |
+|----------|-----------|-----------|-----------|-------:|---------:|-------------------:|----------------:|
+| **8k**   | ✓         | ✓         | ✓         |  7,362 |   0.61s |             12060 |         0.04s |
+| **16k**  | ✓         | ✓         | ✓         | 14,729 |   1.18s |             12480 |         0.05s |
+| **32k**  | ✓         | ✓         | ✗         | 29,461 |   2.46s |             11980 |         0.06s |
+| **64k**  | ✓         | ✓         | ✗         | 58,926 |   5.05s |             11660 |         0.08s |
+| **128k** | –         | –         | –         |      – |        – |                  – |               – |
+| **192k** | –         | –         | –         |      – |        – |                  – |               – |
+
+*sizes are nominal (the prompt is generated by character count, cases/depth.py); Prompt is what the server reported,*
+*and a prefill marked ~ is the client clock, not the server's number.*
+
+`✓` / `✗` say whether the code came back at each of the three needle positions (a cache-hit WARN still shows `✓`),
+`–` is a SKIP. `Cached TTFT p50` appears only with
+`--depth-warm`, which sends a second question about the same prompt right after each case (the `DW_` family): that
+request is a full cache hit, so its time to first token is the floor the cold number above it is measured against.
+Warm probes are never counted in the recall or prefill columns. With `--compare-state` the table gains the
+baseline's prefill and the change per size.
+
+Like the tool-call suite, `depth` has only ever been run against the mock server; the haystack style wants one real
+run per engine to check that the needle is neither found trivially nor missed for formatting reasons.
+

@@ -224,7 +224,8 @@ def build_epilog():
         "  Saved runs: states: " + paths.tilde(paths.user_states_dir()) + "\n"
         "  Exit codes: 0 done, 2 usage or input error, 1 unexpected error, or --list found no model.\n"
         "  Exit codes: 3 when a --gate rule fails.\n"
-        "  Docs: README.md, docs/capture-traces.md and docs/servers/."
+        "  Docs: README.md, docs/methodology.md, docs/results.md, docs/comparing.md,\n"
+        "        docs/states.md, docs/fixtures.md, docs/capture-traces.md and docs/servers/."
     )
     return "\n\n".join([presets_section, notes_section, EXAMPLES])
 
@@ -300,7 +301,7 @@ def build_parser():
                         "the one non-teacher-forced mode; needs a selection that holds a compaction request and\n"
                         "requests after it (--preset compaction, main or full, or --turns covering both)\n"
                         "a compaction that FAILs SKIPs the requests whose prompt would carry its summary\n"
-                        + case_suites_not_with + "\n(see README, Testing a model's own compaction)")
+                        + case_suites_not_with + "\n(see docs/comparing.md, Testing a model's own compaction)")
     g.add_argument("--test", action="append", metavar="ID",
                    help="Run a specific %s case by id (repeatable)\nnot with: replay suites" % CASE_SUITES_TEXT)
     g.add_argument("--warmup-first-test", action="store_true",
@@ -345,7 +346,9 @@ def build_parser():
 
     g = parser.add_argument_group("State files & resume")
     g.add_argument("--state-file", metavar="FILE", dest="state_file",
-                   help="Save results to FILE instead of the automatic path in the states folder (REPLAY_BENCH_STATES_DIR)\nnot with: --state, --no-save-state, --resume\n(see README, State files)")
+                   help="Save results to FILE instead of the automatic path in the states folder "
+                        "(REPLAY_BENCH_STATES_DIR)\nnot with: --state, --no-save-state, --resume\n"
+                        "(see docs/states.md)")
     g.add_argument("--no-save-state", action="store_true", dest="no_save_state",
                    help="Do not save a state file (a live run saves in the states folder otherwise)\nnot with: --state-file, --resume")
     g.add_argument("--save-reasoning", action="store_true", dest="save_reasoning",
@@ -355,9 +358,11 @@ def build_parser():
                    help="Show one saved run again without sending anything (schema 1 JSONL); FILE is a path or a name "
                         "(substring) in the states folder, ./states (when it differs), fixtures/refs/ or "
                         "fixtures/samples/\nnot with: --state-file, --no-save-state, --resume\n"
-                        "(see README, Comparing runs)")
+                        "(see docs/comparing.md)")
     g.add_argument("--resume", metavar="FILE",
-                   help="Continue an interrupted run from its state file\nnot with: --state, --state-file, --no-save-state, --compare-state, --reference, --dry-run, --list\n(see README, State files)")
+                   help="Continue an interrupted run from its state file\n"
+                        "not with: --state, --state-file, --no-save-state, --compare-state, --reference, "
+                        "--dry-run, --list\n(see docs/states.md)")
     g.add_argument("--export-state", metavar="NAME", dest="export_state", default=None,
                    help="Write a scrubbed copy of a saved state file for sharing (NAME resolves like --state); "
                         "replaces host names, shortens argv paths, strips home/user paths and scans for PII\n"
@@ -375,7 +380,7 @@ def build_parser():
                    help="Compare this run with a saved baseline run FILE (a path or a name in the states folder, "
                         "./states (when it differs), fixtures/refs/ or fixtures/samples/)\n"
                         "not with: --resume, --report-format chat, chat-compact (tabular)\n"
-                        "(see README, Comparing runs)")
+                        "(see docs/comparing.md)")
 
     g.add_argument("--reference", metavar="FILE", dest="reference",
                    help="Judge every answer against this saved run FILE (a path or a name in the states folder, "
@@ -385,7 +390,7 @@ def build_parser():
                         "`vs reference` line and the agreement rows to Metrics. With --state it judges the saved "
                         "run, and the --compare-state baseline too\n"
                         "same suite and fixture as the run; replay suites only\nnot with: --resume\n"
-                        "(see README, Comparing quants against one reference)")
+                        "(see docs/comparing.md, Comparing quants against one reference)")
     g.add_argument("--match", choices=reference.MATCHES, default=None, metavar="RULE",
                    help="What counts as the same answer as the reference's\n  step   the same kind of first step (look, change, ...) (default)\n  targets  the same tools in the same order on the same targets: read/write/edit the file (line range ignored), bash the set of programs, grep/find/glob/ls the path\n  calls  the same tool calls in the same order with the same arguments (the intent argument i ignored), the same text after whitespace normalisation\n  exact  as calls, with i and the exact text; reasoning text is never compared, and is stored only when --save-reasoning is passed\nwith: --reference (sampling noise dominates unless both runs use --temperature 0)")  # noqa: E501 exact help text
     g.add_argument("--noise-floor", metavar="FILE", dest="noise_floor", default=None,
@@ -395,7 +400,7 @@ def build_parser():
     g.add_argument("--gate", action="append", type=gate.parse_rule, metavar="RULE", dest="gate",
                    help="Evaluate gate rules (repeatable, comma-separated) against this run or its --compare-state "
                         "baseline; a relative rule needs --compare-state, an agreement rule needs --reference\n"
-                        "exit 3 when a rule fails, 0 when none does (see README, Regression gate)")
+                        "exit 3 when a rule fails, 0 when none does (see docs/comparing.md, Using it in CI)")
 
     g = parser.add_argument_group("Leaderboard")
     g.add_argument("--leaderboard", nargs="*", default=None, metavar="NAME",

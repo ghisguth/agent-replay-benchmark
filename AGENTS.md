@@ -18,7 +18,8 @@ these notes (layout, flags, grading, redaction, servers) is `docs/design.md`.
 - `fixtures/`: redacted replay fixtures (`*.json.gz`) with one `<fixture>.checks.json` sidecar each; `refs/` the
   expected answers; `samples/` other runs, for comparison only. `sources/` is gitignored scratch for raw inputs.
 - `tests/`: offline unit tests, `tests/integration/` against the mock server, `tests/data/` recorded responses.
-- `docs/`: `design.md`, `capture-traces.md`, `report-json.md`, `servers/` (one page per supported server).
+- `docs/`: `methodology.md`, `results.md`, `comparing.md`, `states.md`, `fixtures.md`, `design.md`,
+  `capture-traces.md`, `report-json.md`, `servers/` (one page per supported server).
 
 Flags are documented in `README.md` and `--help`; the ones that shape a run: `--suite`, `--preset`, `--fixture`,
 `--endpoint`, `--model`, `--first-model`, `--api-key`, `--turns`, `--max-context`, `--no-subagents`, `--depth-warm`,
