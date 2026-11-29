@@ -25,7 +25,7 @@ Flags are documented in `README.md` and `--help`; the ones that shape a run: `--
 `--thinking`, `--temperature`, `--seed`, `--repeat`, `--parallel`, `--parallel-streams`, `--own-compaction`,
 `--save-reasoning`, `--state`, `--state-file`, `--no-save-state`, `--resume`, `--compare-state`, `--reference`,
 `--noise-floor`, `--gate`, `--leaderboard` (with `--sort`, `--latest`, `--common`, `--by-band`, `--metric`),
-`--report-format`, `--export-cases`, `--all-anomalies`, `--list-fixtures`, `--discover`.
+`--report-format`, `--html`, `--export-cases`, `--all-anomalies`, `--list-fixtures`, `--discover`.
 
 ## Rules
 - Small commits with plain messages (`replay: ...`, `fixture: ...`, `docs: ...`, `tools: ...`, `tests: ...`). Never

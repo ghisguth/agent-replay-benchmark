@@ -3,7 +3,7 @@
 import os
 import shlex
 
-from . import compare, export, noise, perf, report
+from . import compare, export, html_report, noise, perf, report
 from . import gate as gate_mod
 from . import reference as reference_mod
 from . import results as R
@@ -73,7 +73,7 @@ def resume_hint(state_paths, argv0, total=None):
 
 
 def print_final(out, ordered_targets, raw_results, base_runs, mdcat, state_paths, interrupted,
-                export_cases_path=None):
+                export_cases_path=None, html_path=None):
     """End of a run: the comparison of the models (several), the two perf tables (the --compare-state baselines join them
     as runs, first, so the deltas are against them), repeat summary across passes when `--repeat N >= 2`, then the done
     line. `base_runs`: {target key: BaselineRun}."""
@@ -93,7 +93,7 @@ def print_final(out, ordered_targets, raw_results, base_runs, mdcat, state_paths
         if t.get("repeat"):
             repeat_groups.setdefault((t["backend"], t["name"]), []).append(t)
     single_model_repeat = bool(repeat_groups) and len({(t["backend"], t["name"]) for t in ordered_targets}) == 1
-    if not report.is_json():
+    if not (report.is_json() or report.is_html()):
         if not single_model_repeat:
             compare.print_summary(entries, mdcat)
         compare.print_perf(saved + entries, mdcat)
@@ -106,6 +106,19 @@ def print_final(out, ordered_targets, raw_results, base_runs, mdcat, state_paths
             compare.emit(noise.repeat_summary_blocks(pass_runs, model_label=lbl), mdcat)
     if export_cases_path:
         export.export_cases_csv(export_cases_path, ordered_targets, raw_results)
+    if html_path:
+        runs = []
+        for i, (t, entry) in enumerate(zip(ordered_targets, entries)):
+            br = base_runs.get(t["key"])
+            if br is not None:
+                base_e = compare.baseline_entry(br)
+            elif i and entries[0]["results"] and not t.get("repeat"):
+                base_e = entries[0]
+            else:
+                base_e = None
+            cmp_obj = Comparison(entry, base_e) if base_e else None
+            runs.append(export.run_data(t, entry, comparison=cmp_obj, base_run=br, interrupted=bool(interrupted)))
+        html_report.write_html(html_path, export.report_document(runs))
     out.done(state_paths, mdcat, interrupted,
              shows_delta=bool(saved) or (len(entries) > 1 and not single_model_repeat),
              spec=perf.has_spec(saved + entries), est=perf.has_new_estimate(saved + entries))
@@ -171,7 +184,7 @@ def _judge_baseline(base_run, reference, floor, match, warned_floor):
 
 
 def display_state(load_state_path, target_test_ids=None, compare_state_path=None, mdcat=True, reference_path=None,
-                  match="step", noise_floor_path=None, export_cases_path=None, rules=None):
+                  match="step", noise_floor_path=None, export_cases_path=None, rules=None, html_path=None):
     """Show a saved run again (no server): each model block of the file as a finished run, compared case by case with
     the --compare-state file when given. `target_test_ids` narrows a case-suite state (smoke, sanity, toolcall) to those
     cases. With `reference_path` (--reference) the run and its baseline are both judged against that run by `match`."""
@@ -210,6 +223,7 @@ def display_state(load_state_path, target_test_ids=None, compare_state_path=None
                               interrupted=(end.get("reason") or "interrupted") if end.get("interrupted") else None)
         if block:
             gate_blocks.append(block)
-    print_final(out, targets, raw_results, base_runs, mdcat, [], None, export_cases_path=export_cases_path)
+    print_final(out, targets, raw_results, base_runs, mdcat, [], None, export_cases_path=export_cases_path,
+                html_path=html_path)
     interrupted = any((t.get("end") or {}).get("interrupted") for t in targets)
     return print_gate_blocks([] if interrupted else gate_blocks)

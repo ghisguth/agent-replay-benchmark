@@ -421,7 +421,7 @@ def _ci_to_pct(ci):
     return [(ci[0] - 1.0) * 100.0, (ci[1] - 1.0) * 100.0] if ci is not None else None
 
 
-def _fmt_ci_pct(lo_ratio, hi_ratio):
+def fmt_ci_pct(lo_ratio, hi_ratio):
     """Format a ratio bootstrap interval as signed percentage change (` (+16..+21)` or ` (+1.9..+2.1)`)."""
     lo, hi = _ci_to_pct((lo_ratio, hi_ratio))
     if abs(lo) < 10.0 and abs(hi) < 10.0:
@@ -436,7 +436,7 @@ def _speed_delta_cell(old_delta, comp):
     if comp is None or str(old_delta) == F.DASH:
         return Cell(F.DASH, "dim")
     base_text = str(old_delta)
-    tail = _fmt_ci_pct(*comp["ci"]) if comp["ci"] is not None else ""
+    tail = fmt_ci_pct(*comp["ci"]) if comp["ci"] is not None else ""
     if comp["significant"] and old_delta.style in ("good", "bad"):
         return Cell(base_text + "*", old_delta.style, tail=tail)
     return Cell(base_text, "dim", tail=tail)

@@ -29,8 +29,8 @@ from .fmt import (
 
 _cw = cw
 CHAT_FORMATS = ("chat", "chat-compact")  # a transcript of the replay, then the tables
-FORMATS = ("tui", "markdown", "json") + CHAT_FORMATS
-STDERR_CHATTER = ("markdown", "json") + CHAT_FORMATS  # formats whose stdout is a document: chatter to stderr
+FORMATS = ("tui", "markdown", "json", "html") + CHAT_FORMATS
+STDERR_CHATTER = ("markdown", "json", "html") + CHAT_FORMATS  # formats whose stdout is a document: chatter to stderr
 _format = "tui"
 
 
@@ -70,7 +70,7 @@ def configure(fmt="tui", stream=None):
         raise ValueError("unknown report format %r (choose from %s)" % (fmt, ", ".join(FORMATS)))
     _format = fmt
     stream = stream if stream is not None else sys.stdout
-    colors.configure(fmt not in ("markdown", "json") and color_ok(stream))
+    colors.configure(fmt not in ("markdown", "json", "html") and color_ok(stream))
     glyphs.configure(fmt in CHAT_FORMATS and _icons_wanted() and color_ok(stream))
     colors.configure_live(color_ok(sys.stderr))
     glyphs.configure_live(_icons_wanted() and color_ok(sys.stderr))
@@ -106,6 +106,11 @@ def is_markdown():
 def is_json():
     """Return True when the configured report format is ``json``."""
     return _format == "json"
+
+
+def is_html():
+    """Return True when the configured report format is ``html``."""
+    return _format == "html"
 
 
 def is_chat():

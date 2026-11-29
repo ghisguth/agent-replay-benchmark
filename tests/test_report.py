@@ -152,7 +152,7 @@ class Formats(Setup):
 
     def test_bad_format_rejected(self):
         with self.assertRaises(SystemExit):
-            run_main("--state", self.a, "--report-format", "html", stderr=io.StringIO())
+            run_main("--state", self.a, "--report-format", "xml", stderr=io.StringIO())
 
 
 class DryRun(Setup):

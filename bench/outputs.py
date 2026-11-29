@@ -6,7 +6,7 @@ import sys
 import textwrap
 import time
 
-from . import chat, colors, compare, export, perf, report, state, utils
+from . import chat, colors, compare, export, html_report, perf, report, state, utils
 from . import fmt as F
 from . import results as R
 from .cases import replay as replay_cases
@@ -311,10 +311,18 @@ class ChatCompactOutput(ChatOutput):
     transcript = chat.CompactTranscript
 
 
+class HtmlOutput(JsonOutput):
+    """All output as one self-contained HTML document printed on stdout at the end; live progress shows on stderr."""
+
+    def done(self, _state_paths, _mdcat, _interrupted=None, **_flags):
+        print(html_report.render(export.report_document(self._runs)), end="")
+
+
 OUTPUTS = {
     "tui": TuiOutput,
     "markdown": MarkdownOutput,
     "json": JsonOutput,
+    "html": HtmlOutput,
     "chat": ChatOutput,
     "chat-compact": ChatCompactOutput,
 }

@@ -745,7 +745,8 @@ def run_benchmark(mode, target_test_ids=None,
                   seed=None, repeat=1, parallel=None, parallel_streams=None, save_reasoning=False,
                   mdcat=True, replay=None, report_format="tui", prompt_progress=True, resume=None,
                   preset=None, run_note=None, server_version=None, reference_path=None, match="step",
-                  noise_floor_path=None, export_cases_path=None, rules=None, max_context=None, depth_warm=False):
+                  noise_floor_path=None, export_cases_path=None, rules=None, max_context=None, depth_warm=False,
+                  html_path=None):
     """Run a suite. ``replay`` ({"fixture": path, "max_context", "no_subagents", "turns"}) selects the
     replay suite named by ``mode`` (e.g. "coding") instead of the smoke cases.
 
@@ -773,7 +774,8 @@ def run_benchmark(mode, target_test_ids=None,
     if load_state_path:  # no discovery, no requests: show the saved run again
         return display_state(load_state_path, target_test_ids=target_test_ids, compare_state_path=compare_state_path,
                              mdcat=mdcat, reference_path=reference_path, match=match,
-                             noise_floor_path=noise_floor_path, export_cases_path=export_cases_path, rules=rules)
+                             noise_floor_path=noise_floor_path, export_cases_path=export_cases_path, rules=rules,
+                             html_path=html_path)
 
     out = output()
     fixture_sha = state_mod.file_sha256(replay["fixture"]) if replay and os.path.exists(replay["fixture"]) else None
@@ -843,7 +845,7 @@ def run_benchmark(mode, target_test_ids=None,
 
         state_mod.flush_all()
         print_final(out, ctx.targets, ctx.raw_results, ctx.base_runs, mdcat, ctx.state_paths, interrupted,
-                    export_cases_path=export_cases_path)
+                    export_cases_path=export_cases_path, html_path=html_path)
         tr = progress.tr
         if interrupted and tr and tr.path:  # only the model that was interrupted can be continued
             hint = resume_hint([tr.path], sys.argv[0], len(test_cases))

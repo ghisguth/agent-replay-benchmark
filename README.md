@@ -735,6 +735,15 @@ and `--dry-run`, using the same helpers that feed the tables without including a
 `--export-cases FILE.csv` writes per-request metrics as a UTF-8 CSV (with `model` and `state_file` columns so multiple
 files concatenate), overwriting any existing file. It works with both `--state` and live runs.
 
+### `html`
+`--report-format html` emits one self-contained HTML5 report on stdout (`> report.html`), with inline CSS, inline SVG
+charts (verdict strip, decode/prefill/TTFT vs context, agreement by context band, cache hit share), and light/dark
+theme support — no external libraries, fonts, or network requests. `--html FILE` writes the same HTML report to `FILE`
+alongside any other `--report-format` (works for live runs, `--state`, `--compare-state`, `--reference`, and multiple
+models). An HTML report carries the same header fields as the state file and omits answer text and tool-call arguments.
+
+![Self-contained HTML report](docs/images/html-report.png)
+
 ### `chat`
 Full conversational transcript formatted like a live agent UI, showing tool calls, inputs, diffs, and timing stats:
 ```text

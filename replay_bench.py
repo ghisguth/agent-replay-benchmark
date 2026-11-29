@@ -406,8 +406,11 @@ def build_parser():
                    help="tui (default)  tables with colors\n"
                         "markdown       everything as markdown (> out.md gives a clean file)\n"
                         "json           one JSON document on stdout (> out.json)\n"
+                        "html           one self-contained HTML report with charts (> out.html)\n"
                         "chat           the replay as an agent transcript, then the tables\n"
                         "chat-compact   compact transcript with one live line")
+    g.add_argument("--html", metavar="FILE", dest="html_path", default=None,
+                   help="Write an HTML report with charts to FILE (overwrites; works with any --report-format)")
     g.add_argument("--export-cases", metavar="FILE", dest="export_cases", default=None,
                    help="Write per-case rows as CSV (overwrites; works with --state and live runs)")
     g.add_argument("--all-anomalies", action="store_true", dest="all_anomalies",
@@ -451,7 +454,7 @@ _LEADERBOARD_INCOMPATIBLE = (
     ("parallel_streams", "--parallel-streams"), ("load_state", "--state"), ("state_file", "--state-file"),
     ("no_save_state", "--no-save-state"), ("save_reasoning", "--save-reasoning"),
     ("compare_state", "--compare-state"), ("noise_floor", "--noise-floor"),
-    ("export_cases", "--export-cases"), ("dry_run", "--dry-run"), ("list", "--list"),
+    ("export_cases", "--export-cases"), ("html_path", "--html"), ("dry_run", "--dry-run"), ("list", "--list"),
     ("list_fixtures", "--list-fixtures"),
 )
 
@@ -469,7 +472,7 @@ def _check_leaderboard_flags(parser, args):
 
 def _run_leaderboard(parser, args):
     """--leaderboard: rank saved runs, offline."""
-    if args.report_format in report.CHAT_FORMATS:
+    if args.report_format in report.CHAT_FORMATS or args.report_format == "html":
         parser.error("--leaderboard is not supported with --report-format %s (use tui, markdown or json)"
                      % args.report_format)
     bad = [flag for attr, flag in _LEADERBOARD_INCOMPATIBLE if getattr(args, attr)]
@@ -726,6 +729,7 @@ def _main(argv=None):
         preset=preset,
         report_format=args.report_format,
         export_cases_path=args.export_cases,
+        html_path=args.html_path,
         prompt_progress=not args.no_prompt_progress,
         run_note=args.run_note,
         server_version=args.server_version,
