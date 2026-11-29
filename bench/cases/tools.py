@@ -1,7 +1,4 @@
-"""Shared tool-name, argument path and shell tokenization helpers (used by grading, context checks and chat
-transcripts)."""
-
-import re
+"""Shared tool-name and argument path helpers (used by grading, context checks and chat transcripts)."""
 
 
 def call_name(call):
@@ -17,16 +14,3 @@ def arg_path(args):
         if args.get(k):
             return str(args[k])
     return ""
-
-
-# Shell tokenization shared by the grading of bash calls and the context checks.
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^[ \t]*\2[ \t]*$", re.S | re.M)
-QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\\\]|\\\\.)*\"")
-SEGMENTS = re.compile(r"&&|\|\||[;|(\n]")
-REDIRECT = re.compile(r"(?<![\d&>])>>?(?!&)\s*(\S+)")
-
-
-def unquote(m):
-    """A quoted string without spaces or shell syntax loses its quotes (a path); any other becomes `Q`."""
-    inner = m.group(0)[1:-1]
-    return "Q" if re.search(r"[\s;&|<>()]", inner) else inner

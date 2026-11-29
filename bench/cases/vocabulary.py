@@ -63,13 +63,13 @@ further from here).
 """
 
 import json
-import os
 import re
 import shlex
 import sys
 
+from .. import shell
 from ..utils import normalize_path
-from .tools import HEREDOC, QUOTED, REDIRECT, SEGMENTS, arg_path, unquote
+from .tools import arg_path
 
 # The closed set of first-step categories; "shell" is decided by the command, any other string an entry stores is
 # returned verbatim, and an unmapped tool falls back to its own name.
@@ -78,153 +78,22 @@ CATEGORIES = ("look", "wait", "change", "delegate", "plan", "shell")
 
 # -- shell tokenization (the "decide by the command" and the programs-target machinery) ----------------------
 
-_PATH_TOOLS = {"mkdir", "touch", "rm", "mv", "cp", "tee"}
-_GIT_MUTATING = {"add", "commit", "rm", "mv", "checkout", "reset", "apply", "stash", "restore", "switch",
-                 "cherry-pick", "revert"}
-
-
-# Scratch *names* (a bare /tmp counts as scratch too); the prefixes are per-vocabulary data.
-_SCRATCH_EXACT = frozenset(("/tmp", "$TMPDIR", "${TMPDIR}"))
-
-
 def _scratch_with(path, prefixes, in_tmp=False):
     """True for a path under a scratch prefix (or a scratch name); a relative path counts when the last `cd`
     went there."""
-    if path.startswith(tuple(prefixes)) or path in _SCRATCH_EXACT:
+    if path.startswith(tuple(prefixes)) or path in shell.SCRATCH_EXACT:
         return True
     return in_tmp and not path.startswith(("/", "~", "$"))
 
 
 def bash_changes_files(command, vocab=None):
-    """True when a bash command line modifies the workspace (conservative: scripts that write files stay False).
-    Counts: `dotnet new|add|sln add`, `git add|commit|...`, `sed|perl -i`, mkdir/touch/rm/mv/cp/tee unless every path
-    argument is under /tmp, and `cat|printf|echo ... > FILE` (hand-made content) to a non-/tmp file. Output captured
-    from other commands (`dotnet run > out.tsv`) is inspection, so it stays False."""
-    scratch = (vocab or _DEFAULT).scratch
-    cmd = HEREDOC.sub(r"\3", command)
-    cmd = QUOTED.sub(unquote, cmd)
-    in_tmp = False   # the last `cd` went under /tmp
-    for seg in SEGMENTS.split(cmd):
-        words = seg.split()
-        if not words:
-            continue
-        w, rest = words[0], words[1:]
-        if w == "cd":
-            target = rest[0] if rest else "~"
-            if target.startswith(("/", "~", "$")) or not rest:
-                in_tmp = scratch(target, in_tmp)
-            continue
-        if w == "dotnet" and rest[:1] in (["new"], ["add"]):
-            return True
-        if w == "dotnet" and rest[:1] == ["sln"] and "add" in rest:
-            return True
-        if w == "git" and rest[:1] and rest[0] in _GIT_MUTATING:
-            return True
-        if w in ("sed", "perl") and any(re.fullmatch(r"-\w*i\w*", x) for x in rest):
-            return True
-        if w in _PATH_TOOLS:
-            paths = [x for x in rest if not x.startswith("-")]
-            if not (paths and all(scratch(x, in_tmp) for x in paths)):
-                return True
-        if w in ("cat", "printf", "echo") and any(not scratch(t, in_tmp) for t in REDIRECT.findall(seg)):
-            return True
-    return False
-
-
-_SH_HEREDOC = re.compile(r"<<-?\s*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
-_SH_QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
-_SH_WRAPPERS = ("sudo", "time", "env", "nohup", "command", "exec")
-_SH_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-
-
-def _strip_heredocs(command):
-    """The command without heredoc bodies (the lines after `<<WORD` up to the closing WORD line; all the rest when
-    the terminator is missing)."""
-    lines = command.split("\n")
-    out = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        out.append(line)
-        i += 1
-        tags = [m.group(1) or m.group(2) or m.group(3) for m in _SH_HEREDOC.finditer(line)]
-        for tag in tags:
-            while i < len(lines) and lines[i].strip() != tag:
-                i += 1
-            i += 1  # the closing line (or past the end)
-    return "\n".join(out)
-
-
-def _newlines_to_semicolons(command):
-    """Unquoted newlines become `;` (shlex would treat them as plain whitespace); a trailing backslash joins lines."""
-    out, quote, i = [], None, 0
-    while i < len(command):
-        c = command[i]
-        if quote:
-            if c == "\\" and quote == '"' and i + 1 < len(command):
-                out.append(c)
-                i += 1
-                c = command[i]
-            elif c == quote:
-                quote = None
-        elif c in "'\"":
-            quote = c
-        elif c == "\\" and i + 1 < len(command):
-            if command[i + 1] == "\n":
-                i += 2
-                continue
-            out.append(c)
-            i += 1
-            c = command[i]
-        elif c == "\n":
-            c = ";"
-        out.append(c)
-        i += 1
-    return "".join(out)
-
-
-def _first_words(segments):
-    words = set()
-    for parts in segments:
-        i = 0
-        while i < len(parts):
-            w = parts[i]
-            if _SH_ASSIGN.match(w) or w in _SH_WRAPPERS or w in ("(", "{", ")", "}", "!"):
-                i += 1
-                continue
-            break
-        if i < len(parts):
-            w = parts[i].lstrip("({")
-            base = os.path.basename(w.rstrip("/")) if w else ""
-            if base and base not in (")", "}"):
-                words.add(base)
-    return words
+    """True when a bash command line modifies the workspace (conservative: scripts that write files stay False)."""
+    return shell.changes_files(command, (vocab or _DEFAULT).scratch)
 
 
 def programs(command):
-    """The sorted set of programs a shell command runs: the first word of each command, split on unquoted ; && || |
-    & and newlines, heredoc bodies dropped, leading VAR=value and sudo/time/env/... skipped, basename only."""
-    if not isinstance(command, str):
-        return ()
-    command = _strip_heredocs(command)
-    try:
-        command = _newlines_to_semicolons(command)
-        lex = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lex.whitespace_split = True
-        lex.commenters = ""
-        tokens = list(lex)
-        segments, cur = [], []
-        for tok in tokens:
-            if tok and set(tok) <= set(";&|"):
-                segments.append(cur)
-                cur = []
-            else:
-                cur.append(tok)
-        segments.append(cur)
-    except ValueError:
-        plain = _SH_QUOTED.sub(" ", command)
-        segments = [seg.split() for seg in re.split(r"\n|;|&&|\|\||\||&", plain)]
-    return tuple(sorted(_first_words(segments)))
+    """The sorted set of programs a shell command runs (delegates to `bench.shell.programs`)."""
+    return shell.programs(command)
 
 
 # -- patch targets -------------------------------------------------------------------------------------------

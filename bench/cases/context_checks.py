@@ -17,9 +17,9 @@ import json
 import re
 import threading
 
+from .. import shell
 from ..utils import message_text
 from . import vocabulary
-from .tools import HEREDOC, QUOTED, REDIRECT, SEGMENTS, unquote
 
 FUZZY_THRESHOLD = 0.95  # mirrors omp's 95% edit match threshold (turns 67 & 160 succeed; 53, 74, 159, 161, 200 fail)
 
@@ -190,16 +190,11 @@ def _strip_bash_output(text):
 
 
 def _bash_created_paths(command, cwd=""):
-    """Paths created by mkdir/touch/tee/cp/mv or shell redirects (reuses grading's shell tokenization)."""
-    cmd = HEREDOC.sub(r"\3", command)
-    cmd = QUOTED.sub(unquote, cmd)
+    """Paths created by mkdir/touch/tee/cp/mv or shell redirects (via `bench.shell.parse`)."""
     created = []
     cur_dir = ""
-    for seg in SEGMENTS.split(cmd):
-        words = seg.split()
-        if not words:
-            continue
-        w, rest = words[0], words[1:]
+    for seg in shell.parse(command):
+        w, rest = seg.program, seg.words[1:]
         if w == "cd":
             target = rest[0] if rest else ""
             if target.startswith(("/", "~", "$")):
@@ -207,7 +202,7 @@ def _bash_created_paths(command, cwd=""):
             elif target and target != "-":
                 cur_dir = clean_path(f"{cur_dir}/{target}" if cur_dir else target, cwd)
             continue
-        for t in REDIRECT.findall(seg):
+        for t in seg.redirects:
             p = clean_path(t, cwd)
             if p and not _URI_RE.match(p):
                 created.append(f"{cur_dir}/{p}" if (cur_dir and not t.startswith("/")) else p)
