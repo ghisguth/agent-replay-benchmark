@@ -5,6 +5,7 @@ recursive-include tools *
 recursive-include docs *.md *.png
 recursive-include tests *
 recursive-include fixtures *.json.gz *.checks.json *.jsonl.gz *.txt
+recursive-include bench/cases/vision_assets *.png *.jpg
 # run outputs and raw inputs never ship, whatever the gitignore says
 prune states
 prune sources

@@ -11,6 +11,7 @@ import zlib
 
 GLYPH_W, GLYPH_H = 5, 7
 ZLIB_LEVEL = 9
+PNG_MIME = "image/png"
 
 WHITE = (255, 255, 255)
 BLACK = (20, 20, 20)
@@ -157,6 +158,6 @@ def _chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
 
 
-def data_uri(png_bytes):
-    """`png_bytes` as a `data:image/png;base64,...` URL, the form an OpenAI `image_url` part carries."""
-    return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+def data_uri(data, mime=PNG_MIME):
+    """Image bytes `data` as a `data:<mime>;base64,...` URL, the form an OpenAI `image_url` part carries."""
+    return "data:%s;base64,%s" % (mime, base64.b64encode(data).decode("ascii"))

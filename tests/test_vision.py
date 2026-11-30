@@ -1,5 +1,5 @@
-"""The vision suite: synthetic PNGs, validators, the refusal of a server without image input, and no image data in
-anything the run stores or shows."""
+"""The vision suite: synthetic PNGs, real photos and screenshots, validators, the refusal of a server without image
+input, and no image data in anything the run stores or shows."""
 
 import io
 import json
@@ -17,13 +17,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolation  # noqa: E402,F401 imported for its side effect (test isolation)
 
 from bench import runner, state, transport  # noqa: E402 sys.path is set up above
-from bench.cases import SUITE_CASES, case_count, select_cases, vision  # noqa: E402 sys.path is set up above
+from bench.cases import SUITE_CASES, case_count, select_cases, vision, vision_assets  # noqa: E402 sys.path set above
 from bench.cases import replay as replay_cases  # noqa: E402 sys.path is set up above
 from bench.cases.vision_img import Canvas, data_uri  # noqa: E402 sys.path is set up above
 from bench.utils import CASE_SUITES  # noqa: E402 sys.path is set up above
-from tools import mock_server  # noqa: E402 sys.path is set up above
+from tools import build_vision_assets, mock_server  # noqa: E402 sys.path is set up above
 
-IDS = ["VS01_OCR_CODE", "VS02_COLOR_COUNT", "VS03_BAR_CHART", "VS04_GRID_LETTERS", "VS05_MULTI_IMAGE_DIFF"]
+DRAWN = ["VS01_OCR_CODE", "VS02_COLOR_COUNT", "VS03_BAR_CHART", "VS04_GRID_LETTERS", "VS05_MULTI_IMAGE_DIFF"]
+REAL = ["VS06_TERMINAL_OCR", "VS07_PHOTO_COUNT", "VS08_EXIF_ORIENTATION", "VS09_SCENE_TEXT", "VS10_UI_STATE",
+        "VS11_SIGN_AND_BIRD"]
+IDS = DRAWN + REAL
 LLAMA_REFUSAL = ('{"error":{"code":500,"message":"image input is not supported - hint: if this is unexpected, you may '
                  'need to provide the mmproj","type":"server_error"}}')
 
@@ -57,8 +60,8 @@ def pixels(png):
 
 
 class Images(unittest.TestCase):
-    def test_every_image_is_a_valid_png_of_its_size(self):
-        for tid in IDS:
+    def test_every_drawn_image_is_a_valid_png_of_its_size(self):
+        for tid in DRAWN:
             pngs = vision.images(tid)
             self.assertEqual(len(pngs), len(vision.IMAGE_SIZES[tid]), tid)
             for png, size in zip(pngs, vision.IMAGE_SIZES[tid]):
@@ -69,14 +72,17 @@ class Images(unittest.TestCase):
     def test_sizes_are_the_specified_ones(self):
         self.assertEqual(vision.IMAGE_SIZES, {
             "VS01_OCR_CODE": ((560, 280),), "VS02_COLOR_COUNT": ((448, 448),), "VS03_BAR_CHART": ((560, 364),),
-            "VS04_GRID_LETTERS": ((448, 448),), "VS05_MULTI_IMAGE_DIFF": ((336, 224), (336, 224))})
+            "VS04_GRID_LETTERS": ((448, 448),), "VS05_MULTI_IMAGE_DIFF": ((336, 224), (336, 224)),
+            "VS06_TERMINAL_OCR": ((2558, 1488),), "VS07_PHOTO_COUNT": ((3000, 4000),),
+            "VS08_EXIF_ORIENTATION": ((4000, 3000),), "VS09_SCENE_TEXT": ((1024, 1024),),
+            "VS10_UI_STATE": ((1540, 1030),), "VS11_SIGN_AND_BIRD": ((1024, 1024),)})
 
     def test_two_builds_are_byte_identical(self):
         for tid in IDS:
             self.assertEqual(vision.images(tid), vision.images(tid), tid)
 
     def test_no_image_is_blank_and_the_colour_case_has_its_colours(self):
-        for tid in IDS:
+        for tid in DRAWN:
             for png in vision.images(tid):
                 self.assertGreater(len(pixels(png)[2]), 1, tid)
         colors = pixels(vision.images("VS02_COLOR_COUNT")[0])[2]
@@ -95,21 +101,42 @@ class Images(unittest.TestCase):
         self.assertTrue(data_uri(c.png()).startswith("data:image/png;base64,iVBORw0KGgo"))
 
     def test_importing_the_cases_draws_nothing(self):
-        code = ("import bench.cases.vision_img as vi\n"
+        code = ("import builtins\n"
+                "opened, real_open = [], builtins.open\n"
+                "def spy(path, *a, **k):\n"
+                "    opened.append(str(path)) if 'vision_assets' in str(path) else None\n"
+                "    return real_open(path, *a, **k)\n"
+                "builtins.open = spy\n"
+                "import bench.cases.vision_img as vi\n"
+                "import bench.cases.vision_assets as va\n"
                 "calls = []\n"
                 "vi.Canvas.png = lambda self: calls.append(1)\n"
                 "vi.Canvas.__init__ = lambda self, *a, **k: calls.append(1)\n"
+                "va.read = lambda name: calls.append(name)\n"
                 "import bench.cases, bench.runner, bench.state, bench.presets\n"
                 "from bench.cases import vision\n"
-                "print(len(calls), len(bench.cases.SUITE_CASES['vision']), len(vision.built()))\n")
+                "print(len(calls), len(opened), len(bench.cases.SUITE_CASES['vision']), len(vision.built()))\n")
         out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
-        self.assertEqual(out.stdout.split(), ["0", "5", "0"], out.stderr)
+        self.assertEqual(out.stdout.split(), ["0", "0", "11", "0"], out.stderr)
+
+    def test_a_real_case_sends_its_pinned_file_with_its_media_type(self):
+        for tid in REAL:
+            (name,) = vision.ASSETS[tid]
+            with open(os.path.join(vision_assets.ASSETS_DIR, name), "rb") as f:
+                data = f.read()
+            self.assertEqual(vision.images(tid), [data], tid)
+            url = vision.build_case(tid)["messages"][1]["content"][1]["image_url"]["url"]
+            self.assertEqual(url, data_uri(data, vision_assets.PINS[name][1]), tid)
+        self.assertTrue(vision.build_case("VS07_PHOTO_COUNT")["messages"][1]["content"][1]["image_url"]["url"]
+                        .startswith("data:image/jpeg;base64,/9j/"))
+        self.assertTrue(vision.build_case("VS10_UI_STATE")["messages"][1]["content"][1]["image_url"]["url"]
+                        .startswith("data:image/png;base64,iVBORw0KGgo"))
 
 
 class Cases(unittest.TestCase):
     def test_registry(self):
         self.assertEqual(CASE_SUITES[-1], "vision")
-        self.assertEqual(case_count("vision"), 5)
+        self.assertEqual(case_count("vision"), 11)
         self.assertEqual([c["id"] for c in SUITE_CASES["vision"]], IDS)
         self.assertEqual([c["id"] for c in select_cases(["VS04_GRID_LETTERS"])], ["VS04_GRID_LETTERS"])
         self.assertIsNone(vision.build_case("VS99_NOPE"))
@@ -122,7 +149,9 @@ class Cases(unittest.TestCase):
             self.assertEqual(parts[0], {"type": "text", "text": vision.PROMPTS[tid]})
             urls = [p["image_url"]["url"] for p in parts[1:]]
             self.assertEqual([p["type"] for p in parts[1:]], ["image_url"] * len(vision.IMAGE_SIZES[tid]))
-            self.assertTrue(all(u.startswith("data:image/png;base64,iVBORw0KGgo") for u in urls), tid)
+            prefixes = {"image/png": "data:image/png;base64,iVBORw0KGgo", "image/jpeg": "data:image/jpeg;base64,/9j/"}
+            self.assertEqual([u[:len(prefixes[m])] for u, m in zip(urls, vision.MIMES[tid])],
+                             [prefixes[m] for m in vision.MIMES[tid]], tid)
             self.assertIn("Answer briefly, with no preamble.", vision.PROMPTS[tid])
         parts = vision.build_case("VS05_MULTI_IMAGE_DIFF")["messages"][1]["content"]
         self.assertEqual(sum(p["type"] == "image_url" for p in parts), 2)
@@ -134,6 +163,18 @@ class Cases(unittest.TestCase):
                          ("CACHE", "AUTH", "QUEUE", 60))
         self.assertEqual((vision.TOP_RIGHT, vision.LEFT_OF_ANCHOR), ("T", "H"))
         self.assertEqual((vision.CHANGED_SERVICE, vision.CHANGED_STATUS), ("BILLING", "FAIL"))
+        self.assertEqual((vision.DEPTH_HASH, vision.TAGGED_HASH), ("d04f206", "c5f7ea9"))
+        self.assertEqual((vision.MUGS, vision.SPOONS, vision.SPOONS_WHERE), (3, 2, "below"))
+        self.assertEqual((vision.BRAND, vision.BRAND_WORDS), ("M21", "LUXURY TEA"))
+        self.assertEqual((vision.UI_SIDEBAR, vision.UI_TAB, vision.UI_APPEARANCE),
+                         ("Application", "Behavior", "System"))
+        self.assertEqual((vision.SIGN_TEXT, vision.BIRDS), ("DANGER KEEP BACK OF FENCE", ("crow", "raven")))
+
+    def test_no_prompt_gives_its_answer_away(self):
+        for value in ("d04f206", "c5f7ea9", "M21", "LUXURY", "Application", "Behavior", "System", "DANGER",
+                      "FENCE", "crow", "raven"):
+            for tid in REAL:
+                self.assertNotIn(value.lower(), vision.PROMPTS[tid].lower(), (tid, value))
 
     def test_the_cap_is_2048_whatever_thinking_says(self):
         self.assertEqual(vision.ANSWER_CAP, 2048)
@@ -175,6 +216,14 @@ class Validators(unittest.TestCase):
         self.assertEqual(grade("VS03_BAR_CHART", "highest: cache\nlowest: Auth\nqueue = 60"), ok)
         self.assertEqual(grade("VS04_GRID_LETTERS", "Top-right: t\nLeft of R: h"), ok)
         self.assertEqual(grade("VS05_MULTI_IMAGE_DIFF", "Service: Billing\nStatus: fail"), ok)
+        self.assertEqual(grade("VS06_TERMINAL_OCR", "**Depth commit:** `D04F206`\n**Tagged commit:** c5f7ea9"), ok)
+        self.assertEqual(grade("VS07_PHOTO_COUNT", "Cups: three\nSpoons: 2"), ok)
+        self.assertEqual(grade("VS08_EXIF_ORIENTATION", "**Spoons:** Below the mugs."), ok)
+        self.assertEqual(grade("VS09_SCENE_TEXT", "Brand: **m21**\nWords: Luxury\u00a0Tea."), ok)
+        self.assertEqual(grade("VS09_SCENE_TEXT", "BRAND: M21\nWORDS: LuxuryTea"), ok)  # spacing is format, not fact
+        self.assertEqual(grade("VS10_UI_STATE", "Sidebar: *application*\nTab: Behavior.\nAppearance: `System`"), ok)
+        self.assertEqual(grade("VS11_SIGN_AND_BIRD", "SIGN: DANGER\nKEEP BACK\nOF FENCE\nBIRD: an American crow"), ok)
+        self.assertEqual(grade("VS11_SIGN_AND_BIRD", "**Sign:** Danger - keep back of fence!\n**Bird:** Raven"), ok)
 
     def test_wrong_facts_fail_with_what_was_expected(self):
         cases = (
@@ -194,6 +243,33 @@ class Validators(unittest.TestCase):
             ("VS04_GRID_LETTERS", "TOP RIGHT: T\nLEFT OF R: W", "expected left of R H, got W"),
             ("VS05_MULTI_IMAGE_DIFF", "SERVICE: AUTH\nSTATUS: FAIL", "expected service BILLING, got AUTH"),
             ("VS05_MULTI_IMAGE_DIFF", "SERVICE: BILLING\nSTATUS: OK", "expected status FAIL, got OK"),
+            ("VS06_TERMINAL_OCR", "DEPTH COMMIT: d04f2O6\nTAGGED COMMIT: c5f7ea9",
+             "expected depth commit d04f206, got d04f2O6"),
+            ("VS06_TERMINAL_OCR", "DEPTH COMMIT: d04f206\nTAGGED COMMIT: 510575b",
+             "expected tagged commit c5f7ea9, got 510575b"),
+            ("VS07_PHOTO_COUNT", "MUGS: 4\nSPOONS: 2", "expected mugs 3, got 4"),
+            ("VS07_PHOTO_COUNT", "4 cups and 2 spoons", "expected mugs 3, got 4"),
+            ("VS07_PHOTO_COUNT", "I see mugs and spoons.",
+             "expected mugs 3, got nothing; expected spoons 2, got nothing"),
+            ("VS08_EXIF_ORIENTATION", "SPOONS: right", "expected below (EXIF orientation applied), got right"),
+            ("VS08_EXIF_ORIENTATION", "SPOONS: to the left of the mugs",
+             "expected below (EXIF orientation applied), got left"),
+            ("VS08_EXIF_ORIENTATION", "The spoons are in front.",
+             "expected below (EXIF orientation applied), got are in front"),
+            ("VS08_EXIF_ORIENTATION", "I cannot see the image.",
+             "expected below (EXIF orientation applied), got nothing"),
+            ("VS09_SCENE_TEXT", "BRAND: M2l\nWORDS: LUXURY TEA", "expected brand M21, got M2l"),
+            ("VS09_SCENE_TEXT", "BRAND: MZ1\nWORDS: LUXURY TEA", "expected brand M21, got MZ1"),
+            ("VS09_SCENE_TEXT", "BRAND: M2I\nWORDS: LUXURY TEAS", "expected brand M21, got M2I; "
+                                                                  "expected words LUXURY TEA, got LUXURY TEAS"),
+            ("VS10_UI_STATE", "SIDEBAR: Application\nTAB: Environment\nAPPEARANCE: System",
+             "expected tab Behavior, got Environment"),
+            ("VS10_UI_STATE", "SIDEBAR: Virtual Machine\nTAB: Behavior\nAPPEARANCE: Light",
+             "expected sidebar Application, got Virtual Machine; expected appearance System, got Light"),
+            ("VS11_SIGN_AND_BIRD", "SIGN: DANGER KEEP OFF FENCE\nBIRD: crow",
+             "expected sign DANGER KEEP BACK OF FENCE, got DANGER KEEP OFF FENCE"),
+            ("VS11_SIGN_AND_BIRD", "SIGN: DANGER KEEP BACK OF FENCE\nBIRD: seagull",
+             "expected bird crow or raven, got seagull"),
         )
         for tid, text, reason in cases:
             self.assertEqual(grade(tid, text), ("FAIL", reason), text)
@@ -263,6 +339,16 @@ class Refusal(unittest.TestCase):
             self.assertNotIn("iVBORw0KGgo", text)
             self.assertIn("[image data]", text)
 
+    def test_echoed_jpeg_data_is_scrubbed(self):
+        uri = vision.build_case("VS09_SCENE_TEXT")["messages"][1]["content"][1]["image_url"]["url"]
+        bare = uri[len("data:image/jpeg;base64,"):]
+        for text in (transport.vision_refusal(400, '{"error": "image input is not supported", "b64": "%s' % bare[:300]),
+                     transport._error("HTTP 400: " + uri[:200], "http", 400)["error"],
+                     transport.scrub_image_data('{"images": ["%s"]}' % bare[:5000])):
+            self.assertNotIn("/9j/", text)
+            self.assertNotIn("data:image", text)
+            self.assertIn("[image data]", text)
+
     def send_refused(self, payload, body=LLAMA_REFUSAL):
         err = transport.urllib.error.HTTPError("http://x", 500, "Internal Server Error", {},
                                                io.BytesIO(body.encode()))
@@ -298,7 +384,7 @@ class MockServer(unittest.TestCase):
             messages = [messages[0], dict(messages[1], content=messages[1]["content"][:-1])]
         return {"messages": messages}
 
-    def test_the_mock_answers_right_only_with_every_png(self):
+    def test_the_mock_answers_right_only_with_every_image_of_its_type(self):
         for tid in IDS:
             self.assertEqual(mock_server._sanity_answer(self.payload(tid), []), (vision.ANSWERS[tid], []), tid)
         wrong = mock_server._sanity_answer(self.payload("VS05_MULTI_IMAGE_DIFF", drop_image=True), [])[0]
@@ -306,11 +392,32 @@ class MockServer(unittest.TestCase):
         bad = self.payload("VS01_OCR_CODE")
         bad["messages"][1]["content"][1] = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
         self.assertEqual(grade("VS01_OCR_CODE", mock_server._sanity_answer(bad, [])[0])[0], "FAIL")
+        jpeg = self.payload("VS07_PHOTO_COUNT")
+        url = jpeg["messages"][1]["content"][1]["image_url"]["url"]
+        for wrong in (url.replace("image/jpeg", "image/png", 1),  # a JPEG said to be a PNG
+                      data_uri(vision.images("VS01_OCR_CODE")[0], "image/jpeg")):  # a PNG said to be a JPEG
+            jpeg["messages"][1]["content"][1] = {"type": "image_url", "image_url": {"url": wrong}}
+            self.assertEqual(mock_server._sanity_answer(jpeg, []), ("I cannot see the image.", []))
+
+    def test_the_mock_shows_the_stored_pixels_when_the_exif_turn_is_gone(self):
+        turned = self.payload("VS08_EXIF_ORIENTATION")
+        data = vision.images("VS08_EXIF_ORIENTATION")[0]
+        for jpeg in (build_vision_assets.strip_jpeg(data),  # what a server that drops EXIF decodes
+                     build_vision_assets.add_exif_orientation(build_vision_assets.strip_jpeg(data), 3)):
+            turned["messages"][1]["content"][1] = {"type": "image_url",
+                                                   "image_url": {"url": data_uri(jpeg, "image/jpeg")}}
+            text = mock_server._sanity_answer(turned, [])[0]
+            self.assertEqual(grade("VS08_EXIF_ORIENTATION", text),
+                             ("FAIL", "expected below (EXIF orientation applied), got right"))
 
     def test_break_vision_spoils_the_colour_count(self):
         self.assertIn("vision", mock_server.BREAK_NAMES)
         text = mock_server._sanity_answer(self.payload("VS02_COLOR_COUNT"), [], frozenset({"vision"}))[0]
         self.assertEqual(grade("VS02_COLOR_COUNT", text), ("FAIL", "expected blue 3, got 4"))
+        for tid in IDS:
+            if tid != "VS02_COLOR_COUNT":
+                answer = mock_server._sanity_answer(self.payload(tid), [], frozenset({"vision"}))[0]
+                self.assertEqual(grade(tid, answer), ("PASS", ""), tid)
 
 
 if __name__ == "__main__":

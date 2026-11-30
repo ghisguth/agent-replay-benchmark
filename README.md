@@ -113,7 +113,7 @@ gives; on another fixture a preset replays however many requests match its rule 
 | `math` | 20 GSM8K-Platinum arithmetic cases | 20 | – | quant-degradation canary |
 | `reasoning` | 20 BIG-Bench-Hard logic cases | 20 | – | quant-degradation canary |
 | `canary` | 40 cases, math plus reasoning | 40 | – | quant-degradation canary in a minute or two |
-| `vision` | 5 synthetic-image cases (OCR, colour, chart, grid, two images) | 5 | – | does the server take images |
+| `vision` | 5 synthetic-image cases and 6 real photos and screenshots (PNG, JPEG, EXIF) | 11 | – | does the server take images |
 
 `math`, `reasoning` and `canary` are saturated checks for a quant or kernel that broke arithmetic or logic: a healthy
 model scores near 100%, a damaged one visibly less, and the grade is an exact `FINAL: <answer>` line with no judge. See
@@ -121,14 +121,21 @@ model scores near 100%, a damaged one visibly less, and the grade is an exact `F
 
 ### Vision suite
 
-`--suite vision` sends five cases whose user message carries PNG images drawn in pure Python: text to read (OCR),
-shapes to count by colour, a bar chart, a 3x3 letter grid and two status panels to compare (the only case with two
-images). The images are flat and synthetic, so the suite checks that the server takes images and that the vision path
-reads them right (a missing projector, swapped colour channels, a dropped second image), not photographic perception.
-Answers are graded on facts (`expected red 4, got 3`), not on format. `max_tokens` is 2048 whatever `--thinking`
-says. When the server refuses the first case's images as unsupported (llama.cpp without `--mmproj`, a text-only
-model), that case is a FAIL saying `vision not supported by server/model: ...` and the other four are not sent: they
-are SKIPs, `not sent: the server refused the images of ...`, so a text-only server costs one request. No state file,
+`--suite vision` sends eleven cases whose user message carries images. Five are PNGs drawn in pure Python: text to
+read (OCR), shapes to count by colour, a bar chart, a 3x3 letter grid and two status panels to compare (the only case
+with two images). Six are real screenshots and photos, PNG and JPEG: hashes on a Retina terminal screenshot, mugs and
+spoons to count in a 3000x4000 phone photo, the same photo stored turned with an EXIF orientation tag, the text on a
+tea can, the selected items of a settings window and a sign with a bird on it. The suite checks that the server takes
+images and that its vision path reads them right (a missing projector, swapped colour channels, a dropped second
+image, JPEG decoding, resizing of a large photo, anti-aliased text); it makes no claim about general photographic
+perception. `VS08_EXIF_ORIENTATION` is a server check: its pixels are stored turned 90 degrees and EXIF Orientation 6
+turns them upright, so a FAIL saying `expected below (EXIF orientation applied), got right` means the server's image
+preprocessing ignored the tag, not that the model cannot see. The real images are the maintainer's own, with every
+metadata block taken out (no GPS, camera, time or text chunks; the pixels are not re-encoded). Answers are graded on
+facts (`expected red 4, got 3`), not on format. `max_tokens` is 2048 whatever `--thinking` says. When the server
+refuses the first case's images as unsupported (llama.cpp without `--mmproj`, a text-only model), that case is a FAIL
+saying `vision not supported by server/model: ...` and the other ten are not sent: they are SKIPs,
+`not sent: the server refused the images of ...`, so a text-only server costs one request. No state file,
 report or export carries the image data; an image counts as about 1024 prompt tokens (`~`) in the context check.
 See [docs/fixtures.md](docs/fixtures.md#vision-suite).
 

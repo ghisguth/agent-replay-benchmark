@@ -213,9 +213,10 @@ off) to confirm.
 
 ## Vision suite
 
-`--suite vision` runs five cases whose user message is a text part plus PNG `image_url` parts (data URLs), drawn by
-`bench/cases/vision_img.py` in pure Python (an 8-bit RGB encoder over `zlib` and a hand-written 5x7 glyph table), the
-same bytes on every build and only when a case is first built, never at import:
+`--suite vision` runs eleven cases whose user message is a text part plus `image_url` parts (data URLs,
+`data:image/png;base64,...` or `data:image/jpeg;base64,...`), built only when a case is first built, never at import.
+`VS01`-`VS05` are drawn by `bench/cases/vision_img.py` in pure Python (an 8-bit RGB encoder over `zlib` and a
+hand-written 5x7 glyph table), the same bytes on every build:
 
 | Case | Image | Asks for |
 |---|---|---|
@@ -225,19 +226,44 @@ same bytes on every build and only when a case is first built, never at import:
 | `VS04_GRID_LETTERS` | 448x448 3x3 letter grid | the top-right letter and the letter left of `R` (`T`, `H`) |
 | `VS05_MULTI_IMAGE_DIFF` | two 336x224 status panels | the service that changed and its new status (`BILLING`, `FAIL`) |
 
+`VS06`-`VS11` send real images, files in `bench/cases/vision_assets/` shipped in the wheel and read when the case is
+first built:
+
+| Case | Image | Asks for |
+|---|---|---|
+| `VS06_TERMINAL_OCR` | 2558x1488 PNG, Retina terminal, `git log` | two short hashes (`d04f206`, `c5f7ea9`) |
+| `VS07_PHOTO_COUNT` | 3000x4000 JPEG, mugs and spoons | how many mugs and spoons (3, 2) |
+| `VS08_EXIF_ORIENTATION` | that photo stored turned, EXIF Orientation 6 | where the spoons are (`below` the mugs) |
+| `VS09_SCENE_TEXT` | 1024x1024 JPEG, the lid of a tea can | brand mark and words (`M21`, `LUXURY TEA`) |
+| `VS10_UI_STATE` | 1540x1030 PNG, settings window | selections (`Application`, `Behavior`, `System`) |
+| `VS11_SIGN_AND_BIRD` | 1024x1024 JPEG, a bird above a sign | sign, bird (`DANGER KEEP BACK OF FENCE`, crow/raven) |
+
+The real images are the maintainer's own photos and screenshots. `tools/build_vision_assets.py` makes them from the raw
+files in the gitignored `sources/vision/` by dropping segments and chunks, never re-encoding: a JPEG keeps its JFIF
+APP0, tables, frame and scans and loses every other APPn (EXIF, XMP, ICC) and comment; a PNG keeps IHDR, PLTE, tRNS,
+IDAT, IEND, sRGB, gAMA and iCCP and loses text, time, EXIF and density chunks. For `VS08` it adds one APP1 that carries
+only Orientation 6. Its output is the same bytes on every run, and `bench/cases/vision_assets.py` pins each file's
+sha256 and size: a file that differs is refused with one `error:` line. `VS08` tests the server rather than the model:
+a server that applies EXIF before resizing shows the spoons below the mugs, one that ignores it shows them to the right,
+and the FAIL says `expected below (EXIF orientation applied), got right`. The suite makes no claim about general
+photographic perception.
+
 The expected answers are constants in `bench/cases/vision.py`, read by the drawing, the validators and the mock server.
-Validators ignore case and markdown around the labels and take a JSON answer inside a fence; a wrong value is a FAIL
-that says `expected blue 3, got 4`. The answer is capped at 2048 tokens whatever
-`--thinking` says (the header's `request`); temperature defaults to 0. Like every case suite it takes no `--parallel`.
+Validators ignore case, spacing, punctuation and markdown around the labels and values, take a JSON answer inside a
+fence, a number word for a count and a sign split over lines; a wrong value is a FAIL that says
+`expected blue 3, got 4` (a hash read as `d04f2O6` or a brand read as `M2l` is wrong). The answer is capped at 2048
+tokens whatever `--thinking` says (the header's `request`); temperature defaults to 0. Like every case suite it takes
+no `--parallel`.
 
 A server that cannot take images answers an HTTP error; when its text says so (`transport.vision_refusal`: llama.cpp's
 `image input is not supported`, or a 400/415/422/500 saying the model does not support images or vision) the case is
 a FAIL with `vision not supported by server/model: <the server's message>`, and the cases left are SKIPs
 (`not sent: the server refused the images of VS01_OCR_CODE`), so the run takes one request. Any other error stays the
 usual `HTTP ...` FAIL. Error messages are scrubbed of base64 image data, nothing stores or prints a request body, and
-the context check counts an image as about 1024 tokens, never its base64 text.
+the context check counts an image as about 1024 tokens, never its base64 text (a 3000x4000 photo included).
 
-`tools/mock_server.py` answers a vision case right only when its images arrive as PNG data URLs, as many as the case
-sends; `--no-vision` refuses every request with an image part the way llama.cpp does without a projector, and
-`--break vision` spoils `VS02` (one blue too many). The refusal wordings and the image path have only been run against
-the mock server.
+`tools/mock_server.py` answers a vision case right only when its images arrive as data URLs of the case's media type
+whose bytes start with that type's magic (PNG `89 50 4E 47`, JPEG `FF D8 FF`), as many as the case sends, and answers
+`VS08` as a server that applies EXIF only when the JPEG says Orientation 6 (else `SPOONS: right`); `--no-vision`
+refuses every request with an image part the way llama.cpp does without a projector, and `--break vision` spoils
+`VS02` only (one blue too many). The refusal wordings and the image path have only been run against the mock server.

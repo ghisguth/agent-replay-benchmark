@@ -5,7 +5,7 @@ generated, and the biggest is about 700 KB of text (the family is a few MB), so 
 source (`_LazyCases`): its size is known without building anything, and a case is generated once, on first use, and
 memoised in the module that generates it (`bench/cases/depth.py`). `ALL_TEST_CASES` and `_BY_ID` therefore hold no
 depth prompt either, and a `--test DP_064K_P50` run builds that one case and nothing else. The vision suite is lazy
-the same way: its PNG images are drawn on first use (`bench/cases/vision.py`)."""
+the same way: its images are drawn or read on first use (`bench/cases/vision.py`)."""
 
 from . import canary as canary_cases
 from . import depth as depth_cases

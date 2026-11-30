@@ -11,6 +11,8 @@ these notes (layout, flags, grading, redaction, servers) is `docs/design.md`.
   BIG-Bench-Hard exact-answer cases from `bench/cases/canary_data.py`, made by `tools/build_canary_data.py`; thinking
   is not forced off), `vision` (synthetic PNG cases, `bench/cases/vision.py`; a refused image stops the run),
   `coding` (replays `fixtures/conv-3.json.gz`), `judge`.
+- `bench/cases/vision_assets/`: the vision suite's real PNG/JPEG images (VS06-VS11), sha256-pinned in
+  `bench/cases/vision_assets.py`, built from gitignored `sources/vision/` by `tools/build_vision_assets.py`.
   `--preset NAME` names a set of suite and selection options (`bench/presets.py`).
 - `bench/`: runner, transport, state (JSONL), backend and discovery (server probes), telemetry, compare, reference,
   noise, stats, report, perf, export, leaderboard, gate, depth; `bench/cases/` holds suites and grading

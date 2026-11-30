@@ -11,9 +11,9 @@ Prints `listening on http://127.0.0.1:PORT/v1` and serves until killed. Answers 
 a recognised smoke, sanity, toolcall, math, reasoning, vision or depth prompt (bench/cases/smoke.py,
 bench/cases/sanity.py, bench/cases/toolcall.py, bench/cases/canary.py, bench/cases/vision.py; for depth the needle
 code is read out of the prompt, so the whole generated family is right
-without a case table; a vision case is answered right only when its images arrive as PNG data URLs, as many as the
-case sends), else a tool call (the first tool offered, empty arguments) when the request has tools, else a
-short text. --break NAME
+without a case table; a vision case is answered right only when its images arrive as data URLs of the case's media
+type (PNG or JPEG, checked by magic bytes), as many as the case sends, and VS08's JPEG with EXIF Orientation 6),
+else a tool call (the first tool offered, empty arguments) when the request has tools, else a short text. --break NAME
 (repeatable) makes the answer to one named case wrong in a named way: see BREAK_NAMES. Streaming responses carry
 usage and llama.cpp-style timings; --no-usage sends no usage block, so the client has to estimate the output tokens
 from the streamed characters; flavor llamacpp also answers /props (so the CLI detects llama.cpp) and honours
@@ -49,10 +49,14 @@ from types import SimpleNamespace
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
+sys.path.append(os.path.dirname(os.path.abspath(__file__)))  # build_vision_assets, beside this file
+from build_vision_assets import JPEG_MAGIC, PNG_MAGIC, exif_orientation  # noqa: E402  the JPEG parser of the assets
+
 from bench.cases import canary as canary_cases  # noqa: E402  the gold answers, so a canned reply matches the validator
 from bench.cases import depth as depth_cases  # noqa: E402  its needle-code shape, so an answer matches the validator
 from bench.cases import toolcall  # noqa: E402  the case suite's own constants, so a canned answer is what it expects
 from bench.cases import vision as vision_cases  # noqa: E402  its prompts and answers, so a reply matches the validator
+from bench.cases.vision_assets import TURNED  # noqa: E402  the EXIF orientation VS08 carries
 
 MODEL = "mock-model"
 DSPARK_ID = "10c35caafbb80f7dc6a7a432cdd11af10a6d4818"
@@ -70,15 +74,14 @@ CHUNK = 2048  # flavor mtplx: the prefill chunk size in tokens
 #   markup     TL16 types the call into the content instead of making a native call
 #   extra-key  TL08 adds the declared optional `tag` key the prompt tells the model to leave out
 #   canary     MT01 answers a wrong number, RS01 ends without a FINAL line (the math and reasoning suites)
-#   vision     VS02 counts one blue shape too many
+#   vision     VS02 counts one blue shape too many (one case only: the other ten stay right)
 BREAK_NAMES = ("escape", "markup", "extra-key", "canary", "vision")
 
 # llama.cpp's error for image input without a projector (--mmproj): message text observed from b12881, status 500
 # per its source (unconfirmed)
 NO_VISION_ERROR = {"error": {"code": 500, "type": "server_error", "message": (
     "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj")}}
-PNG_DATA_URL = "data:image/png;base64,"
-PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+IMAGE_MAGIC = {"image/png": PNG_MAGIC, "image/jpeg": JPEG_MAGIC}
 
 
 def _models(flavor):
@@ -193,14 +196,25 @@ def _prompt_tokens(payload):
     return max(1, len(json.dumps(messages)) // 4) + n_images * vision_cases.IMAGE_TOKENS_EST
 
 
-def _is_png_url(part):
+def _image_bytes(part, mime):
+    """The decoded bytes of an image part whose data URL says `mime` and whose bytes start with its magic, else None."""
     url = (part.get("image_url") or {}).get("url") or ""
-    if not url.startswith(PNG_DATA_URL):
-        return False
+    prefix = "data:%s;base64," % mime
+    if not url.startswith(prefix):
+        return None
     try:
-        return base64.b64decode(url[len(PNG_DATA_URL):], validate=True).startswith(PNG_MAGIC)
+        data = base64.b64decode(url[len(prefix):], validate=True)
     except ValueError:
-        return False
+        return None
+    return data if data.startswith(IMAGE_MAGIC[mime]) else None
+
+
+def _exif_turn(data):
+    """The EXIF Orientation of a JPEG the way a server that applies it reads it; None when it has none or no parse."""
+    try:
+        return exif_orientation(data)
+    except ValueError:
+        return None
 
 
 _VISION_BY_PROMPT = {text: tid for tid, text in vision_cases.PROMPTS.items()}
@@ -208,14 +222,20 @@ _VISION_BY_PROMPT = {text: tid for tid, text in vision_cases.PROMPTS.items()}
 
 def _vision_answer(content, breaks):
     """The right reply to a vision case (list-form user content), or None for any other list content: the case is
-    found by its text part, and only PNG data URLs, as many as the case sends, get the right answer."""
+    found by its text part, and only data URLs of the case's media types with matching magic bytes, as many as the
+    case sends, get the right answer. VS08 answers as a server that applies EXIF would only when its JPEG says
+    Orientation 6, else as one that shows the stored pixels."""
     text = "\n".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
     tid = _VISION_BY_PROMPT.get(text)
     if tid is None:
         return None
     imgs = [p for p in content if _is_image(p)]
-    if len(imgs) != len(vision_cases.IMAGE_SIZES[tid]) or not all(_is_png_url(p) for p in imgs):
+    mimes = vision_cases.MIMES[tid]
+    data = [_image_bytes(p, m) for p, m in zip(imgs, mimes)]
+    if len(imgs) != len(mimes) or any(d is None for d in data):
         return "I cannot see the image."
+    if tid == "VS08_EXIF_ORIENTATION" and _exif_turn(data[0]) != TURNED:
+        return "SPOONS: %s" % vision_cases.SPOONS_WHERE_UNROTATED
     if "vision" in breaks and tid == "VS02_COLOR_COUNT":
         return json.dumps(dict(vision_cases.COLOR_COUNTS, blue=vision_cases.COLOR_COUNTS["blue"] + 1))
     return vision_cases.ANSWERS[tid]

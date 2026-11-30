@@ -1,22 +1,26 @@
-"""The vision suite (--suite vision): five cases whose user message carries synthetic PNG images (bench/cases/
-vision_img.py), so a server or a model that takes no images, a missing projector, swapped colour channels or a
-dropped second image shows up as one clear FAIL, or as one "vision not supported" refusal.
+"""The vision suite (--suite vision): eleven cases whose user message carries images, so a server or a model that
+takes no images, a missing projector, swapped colour channels, a dropped second image, a JPEG it cannot decode or an
+EXIF orientation it ignores shows up as one clear FAIL, or as one "vision not supported" refusal.
 
-VS01 reads text (OCR), VS02 counts shapes by colour, VS03 reads a bar chart, VS04 a 3x3 letter grid, VS05 compares
-two images. The images are flat, synthetic and deterministic: they check the image path and basic reading, not
-photographic perception. Every expected answer is data in this module, read by the drawing, the validator and the
-mock server alike. Validators are lenient on format (case, markdown, a fenced JSON) and strict on facts: a wrong
-value is `expected X, got Y`.
+VS01-VS05 send synthetic PNGs drawn by bench/cases/vision_img.py: VS01 reads text (OCR), VS02 counts shapes by colour,
+VS03 reads a bar chart, VS04 a 3x3 letter grid, VS05 compares two images. They are flat and deterministic: they check
+the image path and basic reading. VS06-VS11 send real screenshots and photos (bench/cases/vision_assets.py, PNG and
+JPEG, metadata stripped): VS06 reads hashes off a Retina terminal screenshot, VS07 counts objects in a phone photo,
+VS08 is that photo stored turned and tagged EXIF Orientation 6 (a FAIL there means the server's preprocessing ignored
+the tag, not that the model cannot see), VS09 reads scene text, VS10 reads the state of a UI, VS11 reads a sign and
+names a bird. None of them is a claim about general photographic perception. Every expected answer is data in this
+module, read by the validator and the mock server alike (and by the drawing for VS01-VS05). Validators are lenient on
+format (case, markdown, punctuation, a fenced JSON) and strict on facts: a wrong value is `expected X, got Y`.
 
-The PNGs are drawn when a case is first built (`build_case`, memoised), never at import. After the first request the
-server refuses for lack of image support (`transport.vision_refusal`), `refusal_stop` stops the run from sending the
+Images are drawn or read when a case is first built (`build_case`, memoised), never at import. After the first request
+the server refuses for lack of image support (`transport.vision_refusal`), `refusal_stop` stops the run from sending the
 others: they are SKIPs that say why. `ANSWER_CAP` is the token cap."""
 
 import re
 
 from ..utils import CHARS_PER_TOKEN, VISION_REFUSAL, safe_json, strip_code_fence
-from . import smoke
-from .vision_img import Canvas, data_uri, text_width
+from . import smoke, vision_assets
+from .vision_img import PNG_MIME, Canvas, data_uri, text_width
 
 VISION_SUITE = "vision"
 
@@ -65,6 +69,26 @@ LEFT_OF_ANCHOR = next(row[row.index(GRID_ANCHOR) - 1] for row in GRID if GRID_AN
 SERVICES = (("AUTH", "OK"), ("BILLING", "OK"), ("SEARCH", "OK"))
 CHANGED_SERVICE, CHANGED_STATUS = "BILLING", "FAIL"
 
+# VS06: a terminal screenshot of `git log --oneline`; the short hashes of one named commit and of the tagged one
+DEPTH_SUBJECT, DEPTH_HASH = "replay: depth stops when the model thinks with thinking off", "d04f206"
+TAG, TAGGED_HASH = "v0.2.0", "c5f7ea9"
+
+# VS07 and VS08: a photo of mugs with spoons in front of them; VS08 stores it turned 90 degrees counter-clockwise with
+# EXIF Orientation 6, so the spoons are below the mugs only when the server applies the tag (else to their right)
+MUGS, SPOONS = 3, 2
+SPOONS_WHERE, SPOONS_WHERE_UNROTATED = "below", "right"
+PLACES = ("above", "below", "left", "right")
+
+# VS09: the lid of a tea can: a large gold brand mark and two gold words beside it
+BRAND, BRAND_WORDS = "M21", "LUXURY TEA"
+
+# VS10: a preferences window: the selected sidebar item, tab and Appearance option
+UI_SIDEBAR, UI_TAB, UI_APPEARANCE = "Application", "Behavior", "System"
+
+# VS11: a bird on a post above a three-line sign
+SIGN_TEXT = "DANGER KEEP BACK OF FENCE"
+BIRDS = ("crow", "raven")
+
 PROMPTS = {
     "VS01_OCR_CODE": "The image is a screenshot of an alert. Reply with exactly two lines:\n"
                      "CODE: <the error code shown>\nPORT: <the port number shown>\n" + BRIEF,
@@ -81,10 +105,36 @@ PROMPTS = {
     "VS05_MULTI_IMAGE_DIFF": "The two images show the same status panel at two moments: image 1 first, image 2 "
                              "later. Exactly one service changed. Reply with exactly two lines:\n"
                              "SERVICE: <name of the service that changed>\nSTATUS: <its status in image 2>\n" + BRIEF,
+    "VS06_TERMINAL_OCR": "The image is a terminal screenshot of `git log --oneline`. Reply with exactly two lines:\n"
+                         "DEPTH COMMIT: <the short hash of the commit whose message is \"%s\">\n"
+                         "TAGGED COMMIT: <the short hash of the commit tagged %s>\n" % (DEPTH_SUBJECT, TAG) + BRIEF,
+    "VS07_PHOTO_COUNT": "The image is a photo of a table top. Reply with exactly two lines:\n"
+                        "MUGS: <how many cups or mugs there are>\nSPOONS: <how many spoons there are>\n" + BRIEF,
+    "VS08_EXIF_ORIENTATION": "The image is a photo of mugs and spoons. Where are the spoons relative to the mugs in "
+                             "the image? Reply with exactly one line:\nSPOONS: <above, below, left or right>\n" + BRIEF,
+    "VS09_SCENE_TEXT": "The image is a photo of the lid of a can. Reply with exactly two lines:\n"
+                       "BRAND: <the large gold brand mark>\nWORDS: <the gold words beside the brand mark>\n" + BRIEF,
+    "VS10_UI_STATE": "The image is a screenshot of a preferences window. Reply with exactly three lines:\n"
+                     "SIDEBAR: <the selected item in the left sidebar>\nTAB: <the selected tab>\n"
+                     "APPEARANCE: <the selected Appearance option>\n" + BRIEF,
+    "VS11_SIGN_AND_BIRD": "The image is a photo of a bird on a post above a sign. Reply with exactly two lines:\n"
+                          "SIGN: <all the text on the sign, its lines joined with spaces>\n"
+                          "BIRD: <what kind of bird it is>\n" + BRIEF,
 }
 CASE_IDS = tuple(PROMPTS)
 
-# The image sizes of each case (width, height), in the order they are sent: multiples of 28 and 32 pixels.
+# The real images of a case (bench/cases/vision_assets.py), in the order they are sent; every other case is drawn.
+ASSETS = {
+    "VS06_TERMINAL_OCR": ("vs06_terminal.png",),
+    "VS07_PHOTO_COUNT": ("vs07_mugs.jpg",),
+    "VS08_EXIF_ORIENTATION": ("vs08_mugs_rotated.jpg",),
+    "VS09_SCENE_TEXT": ("vs09_tea_can.jpg",),
+    "VS10_UI_STATE": ("vs10_preferences.png",),
+    "VS11_SIGN_AND_BIRD": ("vs11_sign.jpg",),
+}
+
+# The image sizes of each case (width, height), in the order they are sent. The drawn ones are multiples of 28 and 32
+# pixels; a real image has its stored size, read from the pins (no file is opened).
 IMAGE_SIZES = {
     "VS01_OCR_CODE": ((560, 280),),
     "VS02_COLOR_COUNT": ((448, 448),),
@@ -92,6 +142,11 @@ IMAGE_SIZES = {
     "VS04_GRID_LETTERS": ((448, 448),),
     "VS05_MULTI_IMAGE_DIFF": ((336, 224), (336, 224)),
 }
+IMAGE_SIZES.update({tid: tuple(vision_assets.PINS[n][2:4] for n in names) for tid, names in ASSETS.items()})
+
+# The media type of each image of a case, as its data URL says it: the drawn ones are PNG.
+MIMES = {tid: tuple(vision_assets.PINS[n][1] for n in ASSETS[tid]) if tid in ASSETS else (PNG_MIME,) * len(sizes)
+         for tid, sizes in IMAGE_SIZES.items()}
 
 # The right reply to each case, in the format its prompt asks for (the mock server sends these).
 ANSWERS = {
@@ -100,6 +155,12 @@ ANSWERS = {
     "VS03_BAR_CHART": "HIGHEST: %s\nLOWEST: %s\n%s: %d" % (HIGHEST, LOWEST, ASKED_BAR, ASKED_VALUE),
     "VS04_GRID_LETTERS": "TOP RIGHT: %s\nLEFT OF %s: %s" % (TOP_RIGHT, GRID_ANCHOR, LEFT_OF_ANCHOR),
     "VS05_MULTI_IMAGE_DIFF": "SERVICE: %s\nSTATUS: %s" % (CHANGED_SERVICE, CHANGED_STATUS),
+    "VS06_TERMINAL_OCR": "DEPTH COMMIT: %s\nTAGGED COMMIT: %s" % (DEPTH_HASH, TAGGED_HASH),
+    "VS07_PHOTO_COUNT": "MUGS: %d\nSPOONS: %d" % (MUGS, SPOONS),
+    "VS08_EXIF_ORIENTATION": "SPOONS: %s" % SPOONS_WHERE,
+    "VS09_SCENE_TEXT": "BRAND: %s\nWORDS: %s" % (BRAND, BRAND_WORDS),
+    "VS10_UI_STATE": "SIDEBAR: %s\nTAB: %s\nAPPEARANCE: %s" % (UI_SIDEBAR, UI_TAB, UI_APPEARANCE),
+    "VS11_SIGN_AND_BIRD": "SIGN: %s\nBIRD: %s" % (SIGN_TEXT, BIRDS[0]),
 }
 
 TYPES = {
@@ -108,6 +169,12 @@ TYPES = {
     "VS03_BAR_CHART": "Vision (bar chart)",
     "VS04_GRID_LETTERS": "Vision (3x3 grid)",
     "VS05_MULTI_IMAGE_DIFF": "Vision (two images)",
+    "VS06_TERMINAL_OCR": "Vision (terminal screenshot)",
+    "VS07_PHOTO_COUNT": "Vision (photo count)",
+    "VS08_EXIF_ORIENTATION": "Vision (EXIF orientation)",
+    "VS09_SCENE_TEXT": "Vision (scene text)",
+    "VS10_UI_STATE": "Vision (UI state)",
+    "VS11_SIGN_AND_BIRD": "Vision (sign and bird)",
 }
 
 
@@ -193,7 +260,10 @@ DRAW = {
 
 
 def images(tid):
-    """The PNG bytes of a case's images, in the order they are sent (drawn now, not memoised)."""
+    """The bytes of a case's images, in the order they are sent: its real images read (`vision_assets.read`, sha256
+    checked), else its PNGs drawn now. Not memoised."""
+    if tid in ASSETS:
+        return [vision_assets.read(name) for name in ASSETS[tid]]
     return [canvas.png() for canvas in DRAW[tid]()]
 
 
@@ -273,12 +343,92 @@ def check_diff(text, _metrics=None):
                     _compare("status", CHANGED_STATUS, _labelled(text, "status", word))])
 
 
+_WORDS = re.compile(r"[^A-Za-z0-9]+")
+
+
+def _line(text, label):
+    """The rest of the line after the last `label` in `text`, with markdown and punctuation around it taken off and
+    its spaces collapsed, or None when there is no such label."""
+    found = _labelled(text, label, r"[^\n]*")
+    return None if found is None else _WORDS.sub(" ", found).strip()
+
+
+def _same_words(a, b):
+    """True when `a` and `b` are the same words, ignoring case, spacing, punctuation and markdown."""
+    return a is not None and _WORDS.sub("", a).upper() == _WORDS.sub("", b).upper()
+
+
+def _words_or_fail(name, expected, got):
+    return None if _same_words(got, expected) else _compare(name, expected, got)
+
+
+def check_terminal(text, _metrics=None):
+    sha = r"[0-9A-Za-z]+"  # letters a hash cannot have are captured too, so a misread O or l shows in the reason
+    return _result([_compare("depth commit", DEPTH_HASH, _labelled(text, r"depth[\s_-]*commit", sha)),
+                    _compare("tagged commit", TAGGED_HASH, _labelled(text, r"tagged[\s_-]*commit", sha))])
+
+
+_NUMBER_WORDS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+
+
+def _count(text, noun):
+    """The count of `noun` (a regex): the number after a `noun:` label, else the last number written before the noun
+    ("4 cups"); digits, or a number word up to ten given as digits; None when there is none."""
+    number = r"\d+|%s" % "|".join(_NUMBER_WORDS)
+    got = _labelled(text, noun, r"(?:%s)\b" % number)
+    if got is None:
+        found = re.findall(r"\b(%s)\s+%s" % (number, noun), text, re.IGNORECASE)
+        got = found[-1] if found else None
+    return str(_NUMBER_WORDS.index(got.lower())) if got and got.lower() in _NUMBER_WORDS else got
+
+
+def check_photo_count(text, _metrics=None):
+    return _result([_compare("mugs", MUGS, _count(text, r"(?:mugs?|cups?)\b")),
+                    _compare("spoons", SPOONS, _count(text, r"spoons?\b"))])
+
+
+def check_orientation(text, _metrics=None):
+    line = _line(text, "spoons")
+    place = re.search(r"\b(%s)\b" % "|".join(PLACES), line or "", re.IGNORECASE)
+    got = place.group(1).lower() if place else (line or "nothing")
+    if got == SPOONS_WHERE:
+        return True, ""
+    return False, "expected %s (EXIF orientation applied), got %s" % (SPOONS_WHERE, got)
+
+
+def check_scene_text(text, _metrics=None):
+    return _result([_compare("brand", BRAND, _labelled(text, "brand", r"[0-9A-Za-z]+")),
+                    _words_or_fail("words", BRAND_WORDS, _line(text, "words"))])
+
+
+def check_ui_state(text, _metrics=None):
+    return _result([_words_or_fail("sidebar", UI_SIDEBAR, _line(text, "sidebar")),
+                    _words_or_fail("tab", UI_TAB, _line(text, "tab")),
+                    _words_or_fail("appearance", UI_APPEARANCE, _line(text, "appearance"))])
+
+
+def check_sign_and_bird(text, _metrics=None):
+    # the sign may come on several lines: everything from SIGN up to a BIRD label or the end
+    found = re.findall(r"\bsign\b%s(.*?)(?=\n[\s*_`]*bird\b|\Z)" % _SEP, text, re.IGNORECASE | re.DOTALL)
+    sign = _WORDS.sub(" ", found[-1]).strip() if found else None
+    bird = _line(text, "bird")
+    bird_ok = bird is not None and re.search(r"\b(?:%s)s?\b" % "|".join(BIRDS), bird, re.IGNORECASE)
+    return _result([_words_or_fail("sign", SIGN_TEXT, sign),
+                    None if bird_ok else "expected bird %s, got %s" % (" or ".join(BIRDS), bird or "nothing")])
+
+
 VALIDATORS = {
     "VS01_OCR_CODE": check_ocr,
     "VS02_COLOR_COUNT": check_colors,
     "VS03_BAR_CHART": check_chart,
     "VS04_GRID_LETTERS": check_grid,
     "VS05_MULTI_IMAGE_DIFF": check_diff,
+    "VS06_TERMINAL_OCR": check_terminal,
+    "VS07_PHOTO_COUNT": check_photo_count,
+    "VS08_EXIF_ORIENTATION": check_orientation,
+    "VS09_SCENE_TEXT": check_scene_text,
+    "VS10_UI_STATE": check_ui_state,
+    "VS11_SIGN_AND_BIRD": check_sign_and_bird,
 }
 
 
@@ -310,11 +460,12 @@ def built():
 
 def build_case(tid):
     """The case dict of a vision id with its `messages` (system, then one user message of the text part and the
-    image parts), drawn on first use and memoised; None for an id this suite does not have."""
+    image parts), drawn or read on first use and memoised; None for an id this suite does not have."""
     case = _BUILT.get(tid)
     if case is None and tid in SPECS:
         parts = [{"type": "text", "text": PROMPTS[tid]}]
-        parts += [{"type": "image_url", "image_url": {"url": data_uri(png)}} for png in images(tid)]
+        parts += [{"type": "image_url", "image_url": {"url": data_uri(data, mime)}}
+                  for data, mime in zip(images(tid), MIMES[tid])]
         case = _BUILT[tid] = dict(SPECS[tid], messages=[{"role": "system", "content": VISION_SYSTEM},
                                                        {"role": "user", "content": parts}])
     return case

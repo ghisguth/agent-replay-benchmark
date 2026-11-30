@@ -12,10 +12,15 @@ import os
 import sys
 import zipfile
 
-MAX_BYTES = 3_200_000   # the wheel is about 2.8 MB (it was 3.8 MB before only the quickstart samples shipped)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from bench.cases.vision_assets import PINS
+
+# the wheel is about 4.6 MB: 2.8 MB before the vision suite's real images (1.8 MB of PNG and JPEG that do not
+# compress), and 3.8 MB before only the quickstart samples shipped
+MAX_BYTES = 5_500_000
 
 REQUIRED = ("bench/fixtures/conv-3.json.gz", "bench/fixtures/judge.json.gz", "bench/fixtures/conv-3.checks.json",
-            "replay_bench.py")
+            "replay_bench.py") + tuple("bench/cases/vision_assets/" + name for name in sorted(PINS))
 REQUIRED_DIRS = ("bench/fixtures/refs/", "bench/fixtures/samples/")   # at least one file in each
 FORBIDDEN_TOP = ("tests", "tools", "docs", "states", "sources")
 SAMPLE_MARK = "quickstart"   # the wheel carries the quickstart samples only; large and full ones stay in the repository

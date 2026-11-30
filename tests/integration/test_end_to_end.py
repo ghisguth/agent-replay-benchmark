@@ -218,7 +218,7 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("\u25b8 Canary", r.stdout)
 
     def test_vision_all_pass_on_the_mock_and_no_image_data_leaves_the_requests(self):
-        # the mock answers a vision case right only when its PNGs arrive (tools/mock_server.py _vision_answer)
+        # the mock answers a vision case right only when its PNGs and JPEGs arrive (tools/mock_server.py _vision_answer)
         srv = self.server()
         state, csv_path, html = self.path("vision.jsonl"), self.path("vision.csv"), self.path("vision.html")
         r = self.run_ok(srv, "--suite", "vision", "--state-file", state, "--report-format", "json",
@@ -227,12 +227,15 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((recs[0]["suite"], recs[0]["request"]["max_tokens"], recs[0]["request"]["temperature"]),
                          ("vision", 2048, 0.0))
         results = of_type(recs, "result")
-        self.assertEqual([x["id"] for x in results], ["VS01_OCR_CODE", "VS02_COLOR_COUNT", "VS03_BAR_CHART",
-                                                       "VS04_GRID_LETTERS", "VS05_MULTI_IMAGE_DIFF"])
-        self.assertEqual([x["eval_result"] for x in results], ["PASS"] * 5)
+        self.assertEqual([x["id"] for x in results], [
+            "VS01_OCR_CODE", "VS02_COLOR_COUNT", "VS03_BAR_CHART", "VS04_GRID_LETTERS", "VS05_MULTI_IMAGE_DIFF",
+            "VS06_TERMINAL_OCR", "VS07_PHOTO_COUNT", "VS08_EXIF_ORIENTATION", "VS09_SCENE_TEXT", "VS10_UI_STATE",
+            "VS11_SIGN_AND_BIRD"])
+        self.assertEqual([x["eval_result"] for x in results], ["PASS"] * 11)
         sent = [q for q in srv.all_requests() if isinstance(q["messages"][-1]["content"], list)]
-        self.assertEqual([(q["max_tokens"], q["temperature"]) for q in sent], [(2048, 0.0)] * 5)
+        self.assertEqual([(q["max_tokens"], q["temperature"]) for q in sent], [(2048, 0.0)] * 11)
         self.assertIn("data:image/png;base64,iVBORw0KGgo", json.dumps(sent))  # the requests do carry the images
+        self.assertIn("data:image/jpeg;base64,/9j/", json.dumps(sent))
         shown = self.run_ok(srv, "--state", state, "--report-format", "chat")
         outputs = {"json": r.stdout, "chat": shown.stdout, "stderr": r.stderr + shown.stderr}
         for name, path in (("state", state), ("csv", csv_path), ("html", html)):
@@ -242,6 +245,7 @@ class EndToEnd(unittest.TestCase):
             self.assertTrue(name == "stderr" or "VS0" in text, name)  # what is scanned is the run's output
             self.assertNotIn("data:image", text, name)
             self.assertNotIn("iVBORw0KGgo", text, name)
+            self.assertNotIn("/9j/", text, name)
 
     def test_vision_preset_and_the_cap_with_thinking_off(self):
         srv = self.server()
@@ -249,7 +253,7 @@ class EndToEnd(unittest.TestCase):
         self.run_ok(srv, "--preset", "vision", "--thinking", "off", "--state-file", state)
         recs = read_state(state)
         self.assertEqual((recs[0]["suite"], recs[0]["request"]["max_tokens"]), ("vision", 2048))
-        self.assertEqual([x["eval_result"] for x in of_type(recs, "result")], ["PASS"] * 5)
+        self.assertEqual([x["eval_result"] for x in of_type(recs, "result")], ["PASS"] * 11)
 
     def test_vision_refused_by_the_server_sends_one_request_and_skips_the_rest(self):
         srv = self.server(extra=("--no-vision",))
@@ -259,7 +263,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(len(with_images), 1)
         self.assertEqual(len(srv.all_requests()), 2)  # and the text-only warm-up
         results = of_type(read_state(state), "result")
-        self.assertEqual([x["eval_result"] for x in results], ["FAIL"] + ["SKIP"] * 4)
+        self.assertEqual([x["eval_result"] for x in results], ["FAIL"] + ["SKIP"] * 10)
         self.assertEqual(results[0]["error"], "vision not supported by server/model: image input is not supported - "
                                               "hint: if this is unexpected, you may need to provide the mmproj")
         self.assertEqual({x["fail_reason"] for x in results[1:]},
@@ -285,6 +289,7 @@ class EndToEnd(unittest.TestCase):
         r = cli("--endpoint", srv.url, "--suite", "vision", "--state-file", state, "--gate", "fail<=0")
         self.assertEqual(r.returncode, 3, r.stdout[-800:] + r.stderr[-800:])
         by_id = {x["id"]: x for x in of_type(read_state(state), "result")}
+        self.assertEqual(len(by_id), 11)
         self.assertEqual([k for k, v in by_id.items() if v["eval_result"] != "PASS"], ["VS02_COLOR_COUNT"])
         self.assertEqual(by_id["VS02_COLOR_COUNT"]["fail_reason"], "expected blue 3, got 4")
 

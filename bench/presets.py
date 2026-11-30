@@ -166,7 +166,7 @@ PRESETS = {
         "max_context": "full",
         "no_subagents": False,
         "turns": None,
-        "what": "5 synthetic-image cases (OCR, colour, chart, grid, two images)",
+        "what": "5 synthetic-image cases and 6 real photos and screenshots (PNG, JPEG, EXIF)",
         "use": "does the server take images, and does the vision path read them right",
     },
 }

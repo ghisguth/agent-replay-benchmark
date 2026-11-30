@@ -51,6 +51,8 @@ packages = ["bench", "bench.cases", "bench.fixtures", "bench.fixtures.refs", "be
 "bench.fixtures.samples" = "fixtures/samples"
 
 [tool.setuptools.package-data]
+# the real images of the vision suite (VS06-VS11), pinned by sha256 in bench/cases/vision_assets.py
+"bench.cases" = ["vision_assets/*.png", "vision_assets/*.jpg"]
 "bench.fixtures" = ["*.json.gz", "*.checks.json"]
 "bench.fixtures.refs" = ["*.jsonl.gz"]
 # the wheel carries the quickstart samples only (one per engine, small); the large and full ones stay in the repository

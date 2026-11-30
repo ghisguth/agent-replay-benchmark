@@ -73,8 +73,8 @@ def _error(message, kind, status=None):
     return {"error": err}
 
 
-# Image data a server may echo back in an error body: a data URL (cut or whole), or a bare base64 PNG.
-_IMAGE_DATA_RE = re.compile(r"data:image/[\w.+-]*;base64,[A-Za-z0-9+/=]*|iVBORw0KGgo[A-Za-z0-9+/=]*")
+# Image data a server may echo back in an error body: a data URL (cut or whole), or a bare base64 PNG or JPEG.
+_IMAGE_DATA_RE = re.compile(r"data:image/[\w.+-]*;base64,[A-Za-z0-9+/=]*|(?:iVBORw0KGgo|/9j/)[A-Za-z0-9+/=]*")
 
 
 def scrub_image_data(text):
