@@ -637,6 +637,18 @@ def _send_stop(tc, metrics, thinking):
     return None, None
 
 
+def _warn_thinking_ignored(ctx, target, results):
+    """One line when `--thinking off` was sent and answers carry reasoning anyway (the server or its chat template
+    ignores the switch). Depth has its own stop for this (`depth_cases.thinking_stop`)."""
+    if ctx.thinking not in (False, "off") or ctx.mode == depth_cases.SUITE:
+        return
+    ran = [r for r in results.values() if r.get("eval_result") != "SKIP"]
+    n = R.reasoning_count(ran)
+    if n:
+        report.warn("--thinking off was sent (enable_thinking false), but %d of %d answers carry reasoning: the server "
+                    "or its chat template ignores the switch (%s)" % (n, len(ran), target["name"]))
+
+
 def _run_target(ctx, tr, rules=None):
     """Run every case on one model: state file, the live table row by row, then its tables and end record. With
     `rules`, returns its gate block for `print_gate_blocks`, so the run shows it after the final output."""
@@ -676,6 +688,7 @@ def _run_target(ctx, tr, rules=None):
                                rules=rules)
     if stop:  # after the tables: a line between two live rows would break the case table
         report.warn("%s: %s" % (suite, stop.replace("not sent: ", "the cases left are not sent: ", 1)))
+    _warn_thinking_ignored(ctx, target, results)
     if tr.writer:  # a complete resumed file has no writer: it stays as it is
         tr.writer.write(state_mod.end_record(results))
         tr.writer.close()

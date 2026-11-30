@@ -1052,6 +1052,18 @@ class EndToEnd(unittest.TestCase):
         self.assertIsNotNone(recs[0]["gaps"])
         self.assertGreater(recs[0]["gaps"]["max_ms"], 5000)
 
+    def test_thinking_off_that_the_server_ignored_is_said_once_per_model(self):
+        # --loop-reasoning: every answer carries reasoning, like a template that ignores enable_thinking false
+        srv = self.server(extra=("--loop-reasoning",))
+        off = cli("--endpoint", srv.url, "--suite", "smoke", "--thinking", "off", "--no-save-state")
+        self.assertEqual(off.stderr.count("--thinking off was sent"), 1, off.stderr)
+        self.assertIn("4 of 4 answers carry reasoning", off.stderr)
+        for extra in ((), ("--thinking", "on")):
+            plain = cli("--endpoint", srv.url, "--suite", "smoke", "--no-save-state", *extra)
+            self.assertNotIn("--thinking off", plain.stdout + plain.stderr)
+        quiet = cli("--endpoint", self.server().url, "--suite", "smoke", "--thinking", "off", "--no-save-state")
+        self.assertNotIn("--thinking off", quiet.stdout + quiet.stderr)
+
     def test_loop_reasoning_mock_server_fails_with_repeat_thinking_and_saves_reasoning(self):
         srv = self.server(extra=("--loop-reasoning",))
         state_path = self.path("loop-reasoning.jsonl")

@@ -855,6 +855,11 @@ def median_server_prefill(rs):
     return F.p50(sorted(v for v in map(server_prefill_tps, rs) if v is not None))
 
 
+def reasoning_count(ran):
+    """How many of `ran` carry reasoning: a positive reported `reasoning_tokens` or any `reasoning_chars`."""
+    return sum(1 for r in ran if (r.get("reasoning_tokens") or 0) > 0 or (r.get("reasoning_chars") or 0) > 0)
+
+
 def reasoning_stats(ran):
     """Return ``{"share_pct", "est", "tok_p50", "tok_p90"}`` over non-SKIP results ``ran``.
 
@@ -865,8 +870,7 @@ def reasoning_stats(ran):
     """
     if not ran:
         return {"share_pct": None, "est": False, "tok_p50": None, "tok_p90": None}
-    has_reasoning = any((r.get("reasoning_tokens") or 0) > 0 or (r.get("reasoning_chars") or 0) > 0 for r in ran)
-    if not has_reasoning:
+    if not reasoning_count(ran):
         sum_tok = sum(r.get("tokens") or 0 for r in ran)
         return {"share_pct": 0.0 if sum_tok > 0 else None, "est": False, "tok_p50": 0.0, "tok_p90": 0.0}
     if any((r.get("reasoning_tokens") or 0) > 0 for r in ran):
