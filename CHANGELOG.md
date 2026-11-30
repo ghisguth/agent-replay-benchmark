@@ -3,7 +3,73 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
-## [Unreleased]
+## [0.2.0] - 2026-11-29
+
+- Suites: `toolcall` (a tool-call stress suite, validator-graded) and `depth` (generated needle cases at six sizes from
+  8k to 192k with the code planted at 10%, 50% and 90%, graded by validators alone; `--depth-warm` adds a cached-TTFT
+  probe, `--max-context` skips the sizes that do not fit). The haystack is sized at 3.2 characters per token with at
+  most two short numbers per line, so a one-token-per-digit tokenizer no longer pushes the 32k case past 32768; depth
+  states made before this change are not comparable size for size. Every case has a validator, a cache-hit cold
+  prefill is a depth WARN, and leap-year prose is accepted in `TL10`.
+
+- Reports and grading: `Anomalies by kind`, intervals and paired significance in Metrics, a depth trend test, reasoning
+  share and loop detection (`--save-reasoning` stores the reasoning text), stream chunk gaps and time to first answer,
+  cache efficiency and cache-miss reporting, reference-free context checks (edits against seen text, paths), accepted
+  first-tool and target-level agreement, and compaction fact retention and invented identifiers (WARN below 0.70,
+  FAIL below 0.30).
+
+- Run control: `--seed N` and `--repeat N` (separate `_r1`, `_r2`, ... state files, a repeat summary and a
+  `deterministic: yes/no` line at temperature 0), `--noise-floor FILE` (self-agreement of repeated runs, with
+  `tools/noise_floor.py`), `--gate RULE` (exit code 3 on a failed rule), `--leaderboard` with `--sort`, `--latest`,
+  `--common`, `--by-band` and `--metric`, `--own-compaction` (continue on the model's own compaction summary, never
+  the recorded one), and `--report-format json` with `--export-cases FILE.csv` (`docs/report-json.md`). The JSON
+  document is at parity with the TUI report, additive keys only (`format` stays `1`): per-case baseline columns,
+  `depth_trends`, `anomaly_problems`, shares with Wilson intervals, `reference_shares`, `speculation`,
+  `recorded_context` and the judging warnings.
+
+- Fixtures and vocabulary: fixtures are addressed by name (`--fixture`, `--list-fixtures`), and tool categories,
+  targets, context checks and chat rendering come from a `vocabulary` block of the checks sidecar (built-in `omp`,
+  `claude-code` and `codex`; the last two are unverified until a real recording exists). `tools/build_checks.py` keeps
+  hand-written sidecar keys and warns about recorded tools the vocabulary does not cover; the shipped sidecar of
+  `conv-3` describes it, and `--reference` reports the reference set and warns when it is one model family.
+
+- Load mode: `--parallel N` runs up to N streams concurrently (replay suites only) with `--parallel-streams`, and the
+  report gains a Load section on batching throughput, slot contention and cache behaviour.
+
+- HTML report: `--html` writes a self-contained report with SVG charts.
+
+- `--export-state NAME` (with `-o`, `--no-device`, `--no-answers`) writes a scrubbed copy of a saved state for sharing:
+  host names replaced, argv paths shortened, every header and resume record and every path option scrubbed, Windows
+  home paths included, then a PII scan; it refuses a run manifest and never overwrites its source.
+
+- Run manifest: a live run over several models writes `<stamp>_run.json` (an index only, every state file stays valid
+  alone) and `--resume MANIFEST` re-sends only what is missing or failed in each model's state. A `--repeat` manifest
+  names its pass files; a missing one warns, and an old `--repeat` manifest warns and skips finished passes instead of
+  rerunning them.
+
+- `--api-key` in every spelling is dropped from the argv saved in state headers, resume records, run manifests and
+  `--export-state` output: argparse abbreviations such as `--api-k KEY`, `--api=KEY` and `--a` no longer reach a saved
+  file, and states written by earlier releases lose their key on load. `tools/add_ref.py` refuses a header with any
+  spelling.
+
+- Shell parsing: one tolerant scanner, `bench/shell.py`, serves the vocabulary and the context checks. Redirects such
+  as `2>/dev/null` no longer count as a written path, shell keywords and comment leaders are no longer programs, and
+  commands inside `$(...)`, `xargs`, `find -exec` and `bash -c` are now seen. A golden corpus pins the parsing and the
+  conv-3 tool categories.
+
+- Docs: the README is split into `docs/` (`methodology.md`, `results.md`, `comparing.md`, `states.md`, `fixtures.md`,
+  `design.md`, `capture-traces.md`, `report-json.md`, one page per server in `docs/servers/`), a logprob agreement
+  research doc, and a shorter `AGENTS.md`.
+
+- Mock server flavours: `tools/mock_server.py` answers as splash, kapitsa and omlx as well, so detection and telemetry
+  can be tried offline; `--vary-on N` makes it vary its answers.
+
+- Development: CI tests Linux on Python 3.9 to 3.14, macOS and Windows, once with an ASCII console, and checks the
+  built wheel (contents, size, a clean install); `make coverage` prints a per-module coverage table (coverage.py is a
+  pinned dev extra, never a runtime dependency); tests share `tests/helpers.py` and live in the file of the module they
+  exercise. stdout and stderr now replace characters their encoding cannot carry instead of raising.
+
+- `--noise-floor` labels stem gzipped states (`.jsonl.gz`) like plain ones.
 
 - Smaller install: the shipped reference runs and samples are gzipped (`*.jsonl.gz`), so an installed copy takes about
   3.6 MB instead of 15 MB, and the wheel (3.8 MB before) carries every reference run but only the `quickstart` samples
