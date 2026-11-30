@@ -219,6 +219,23 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn("replicas", warn["fail_reason"])
         self.assertEqual([k for k, v in by_id.items() if v["eval_result"] != "PASS"], ["TL08_NO_INVENTED_KEYS"], by_id)
 
+    def test_depth_stops_when_the_model_thinks_with_thinking_off(self):
+        # --loop-reasoning: every answer is reasoning only, cut at max_tokens, like a model that ignores
+        # enable_thinking false. The first case says it was cut in thinking; the rest are not sent.
+        srv = self.server(extra=("--loop-reasoning",))
+        state = self.path("depth-think.jsonl")
+        r = self.run_ok(srv, "--preset", "depth", "--max-context", "32k", "--state-file", state)
+        results = of_type(read_state(state), "result")
+        self.assertEqual(len(results), 18)
+        first, rest = results[0], results[1:]
+        self.assertEqual((first["id"], first["eval_result"], first["fail_reason"]),
+                         ("DP_008K_P10", "FAIL", "Cut at 64 tokens in thinking, before any answer"))
+        self.assertEqual({x["eval_result"] for x in rest}, {"SKIP"})
+        self.assertTrue(all(x["fail_reason"] == "not sent: DP_008K_P10 reasoned with thinking off (64 of 64 tokens); "
+                                                "run with --thinking on" for x in rest), rest[0])
+        self.assertEqual(len(srv.all_requests()), 2)  # the warm-up and one case, not eighteen
+        self.assertIn("the cases left are not sent", r.stdout + r.stderr)
+
     def test_depth_runs_the_sizes_that_fit_and_skips_the_rest(self):
         # The mock reports one token per four characters. With thinking off the depth reserve is 512 tokens, so with
         # --max-context 32k the 8k, 16k and 32k nominal sizes fit (3+3+3 cases) and 64k and up do not.

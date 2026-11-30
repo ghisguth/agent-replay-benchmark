@@ -559,6 +559,42 @@ class AnswerReserve(unittest.TestCase):
         self.assertIn("+ 512 reserve > ctx 32768", replay_cases.skip_reason(case, {"n_ctx": 32768}, None))
 
 
+class ThinkingWithThinkingOff(unittest.TestCase):
+    """A model that reasons although enable_thinking is false spends the 64-token cap thinking: every depth answer is
+    cut before its code. Seen with a GGUF model on Splash: 62 of 64 tokens reasoning, graded "Empty response" at all
+    18 sizes after an hour of prefill. The answer now says it was cut in thinking, and the run stops after it."""
+
+    CUT = {"text": "", "content": "", "finish_reason": "length", "tokens": 64, "reasoning_tokens": 62}
+
+    def test_an_answer_cut_in_thinking_says_so(self):
+        case = depth.build_case("DP_008K_P10")
+        m = dict(self.CUT)
+        smoke.grade_into(case, m)
+        self.assertEqual((m["eval_result"], m["fail_reason"]),
+                         ("FAIL", "Cut at 64 tokens in thinking, before any answer"))
+        self.assertEqual(m["cut_in"], "thinking")  # counted by "Answers cut by thinking"
+        # an empty answer that was not cut, or carried no reasoning, is still an empty response
+        for other in (dict(self.CUT, finish_reason="stop"), dict(self.CUT, reasoning_tokens=0)):
+            smoke.grade_into(case, other)
+            self.assertEqual(other["fail_reason"], "Empty response (no content and no tool calls)")
+            self.assertNotIn("cut_in", other)
+
+    def test_the_first_cut_stops_a_run_with_thinking_off_only(self):
+        case = depth.build_case("DP_008K_P10")
+        m = dict(self.CUT)
+        smoke.grade_into(case, m)
+        for thinking in ("off", None, False):
+            self.assertEqual(depth.thinking_stop(case, m, thinking),
+                             "not sent: DP_008K_P10 reasoned with thinking off (62 of 64 tokens); "
+                             "run with --thinking on")
+        self.assertIsNone(depth.thinking_stop(case, m, "on"))  # thinking on has its own 4096 budget
+        passed = {"text": case["needle"], "content": case["needle"], "finish_reason": "stop", "tokens": 5}
+        smoke.grade_into(case, passed)
+        self.assertIsNone(depth.thinking_stop(case, passed, "off"))
+        smoke_case = {"id": "TC01", "validator": lambda t, m: True, "is_json": False}
+        self.assertIsNone(depth.thinking_stop(smoke_case, m, "off"))  # only the depth suite stops
+
+
 class MockAnswers(unittest.TestCase):
     """The mock server must answer the depth question with the code it can see, so an integration run grades
     honestly rather than on a per-case table that could disagree with the validator."""

@@ -372,6 +372,18 @@ def warm_prefill_note(metrics):
     return "cache hit, not a cold prefill (cached %d of %d prompt tokens)" % hit
 
 
+def thinking_stop(tc, metrics, thinking):
+    """The reason to send no more depth cases, or None. Thinking off (the suite's default) caps the answer at
+    MAX_OUTPUT_TOKENS for one code; a model that reasons anyway spends the cap thinking, and every later case would end
+    the same way after its whole prefill (an hour by 128k). So the first answer cut in thinking stops the run, and the
+    cases left say what to change instead of being sent."""
+    if "needle" not in tc or thinking in (True, "on") or metrics.get("cut_in") != "thinking":
+        return None
+    used = metrics.get("reasoning_tokens") or metrics.get("tokens")
+    return "not sent: %s reasoned with thinking off (%s of %s tokens); run with --thinking on" % (
+        tc["id"], used if used is not None else "?", metrics.get("tokens") or MAX_OUTPUT_TOKENS)
+
+
 def flag_warm_prefill(tc, metrics):
     """After grading, mark a cold depth case whose server reported a warm prefix: a `warm_prefill` note is added
     (once, so a regrade does not repeat it), the reason is the notes joined, and a PASS becomes a WARN because the

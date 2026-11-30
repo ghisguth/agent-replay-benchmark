@@ -644,11 +644,16 @@ def _run_target(ctx, tr, rules=None):
     if ctx.parallel_streams is not None:
         _run_target_parallel(ctx, tr, results, hist, prog, ref_run, deferred, own)
     else:
+        stop = None  # why nothing more is sent (depth_cases.thinking_stop): the cases left become SKIPs saying so
         for idx, tc in enumerate(cases, 1):
             if ctx.resume and tc["id"] not in ctx.resume["todo"]:
                 continue
-            metrics = _case_metrics(ctx, tr, tc, idx, hist, prog, results, own)
+            metrics = _skip_metrics(tc, stop) if stop else _case_metrics(ctx, tr, tc, idx, hist, prog, results, own)
             _record_case(ctx, tr, tc, metrics, results, hist, prog, ref_run, deferred, own)
+            if stop is None:
+                stop = depth_cases.thinking_stop(tc, metrics, ctx.thinking)
+                if stop:
+                    report.warn("depth: " + stop.replace("not sent: ", "the cases left are not sent: ", 1))
 
     if deferred and not tr.started:  # no case produced a result: plain columns
         out.target_start(target, False, ctx.test_cases, tr.base_run)

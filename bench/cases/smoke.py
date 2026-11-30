@@ -111,6 +111,10 @@ def evaluate_response(tc, text, metrics=None):
             return "FAIL", f"Validator crash: {str(e)}"
 
     if not text or not text.strip():
+        if metrics and metrics.get("finish_reason") == "length" and \
+                ((metrics.get("reasoning_tokens") or 0) > 0 or (metrics.get("reasoning_chars") or 0) > 0):
+            metrics["cut_in"] = "thinking"  # counted by "Answers cut by thinking"
+            return "FAIL", "Cut at %s tokens in thinking, before any answer" % (metrics.get("tokens") or "the cap")
         return "FAIL", "Empty response (no content and no tool calls)"
 
     if tc.get("is_json", False):
@@ -140,6 +144,7 @@ def evaluate_response(tc, text, metrics=None):
 
 def grade_into(tc, metrics, text=None):
     """Run evaluate_response and set eval_result, fail_reason, and structured notes on metrics."""
+    metrics.pop("cut_in", None)  # set again by evaluate_response when it still applies
     status, reason = evaluate_response(tc, (metrics.get("text") or "") if text is None else text, metrics)
     metrics["eval_result"], metrics["fail_reason"] = status, reason
     metrics["notes"] = [grading.make_note("validator", reason)] if status in ("FAIL", "WARN") and reason else []

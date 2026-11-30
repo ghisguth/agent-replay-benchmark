@@ -331,7 +331,9 @@ limit decides which of them run). Passing selection options that contradict an e
 - `--reasoning-effort LEVEL`: `reasoning_effort` value to send (default: not sent).
 - `--thinking on|off`: Sets `chat_template_kwargs.enable_thinking` (default: as recorded; `off` for `depth`, so its
   time to first token measures the prefill and not a thinking phase). `--thinking on` with `depth` sends `max_tokens`
-  4096 and keeps the 4096 reserve, and its time to first token includes the thinking phase.
+  4096 and keeps the 4096 reserve, and its time to first token includes the thinking phase. A model that reasons
+  although thinking is off spends the 64-token answer thinking: the first such answer is graded "Cut at 64 tokens in
+  thinking", and the rest of the depth run is not sent (SKIP, with the reason); run it again with `--thinking on`.
 - `--seed N`: Sampling seed sent as `seed` (servers that ignore it give unseeded sampling). With `--repeat N`, pass
   `i` sends `S + i - 1`.
 - `--repeat N`: Run the whole selection `N` times per model into separate state files (`_r1`, `_r2`, ...). Warms up
