@@ -11,6 +11,7 @@ from .transport import is_busy_error
 
 PARALLEL_STREAMS = ("recorded", "clone")
 STOP_JOIN_S = 2.0  # the most a stop waits in all for the workers still in flight
+SCHEDULER_TICK_S = 0.02  # how often the main thread looks for a finished stream to replace
 
 
 def resolve_streams_mode(cases, streams_mode=None):
@@ -71,9 +72,7 @@ def _next_ready(pending, completed, active):
 
 def _run_stream_worker(stream, shared, run_case, on_done, notify_progress):
     """Execute one stream's cases strictly sequentially inside a worker thread."""
-    cond, stop, done_ids, state, t_run0 = (
-        shared["cond"], shared["stop"], shared["done_ids"], shared["state"], shared["t_run0"],
-    )
+    stop, done_ids, state, t_run0 = shared["stop"], shared["done_ids"], shared["state"], shared["t_run0"]
     lock = shared["lock"]
     try:
         for tc in stream["cases"]:
@@ -93,7 +92,7 @@ def _run_stream_worker(stream, shared, run_case, on_done, notify_progress):
             metrics["started_at_ms"] = started_ms
             metrics["finished_at_ms"] = finished_ms
             metrics["in_flight"] = req_in_flight
-            with cond:
+            with lock:
                 if shared["closed"]:  # the stop gave up waiting: the report and the state are final, drop it from both
                     break
                 on_done(tc, metrics)
@@ -101,18 +100,15 @@ def _run_stream_worker(stream, shared, run_case, on_done, notify_progress):
                 state["done"] += 1
                 state["tokens"] += metrics.get("tokens") or 0
                 notify_progress()
-                cond.notify_all()
     except Exception as e:  # noqa: BLE001 propagate worker failure to main thread
-        with cond:
+        with lock:
             if state["error"] is None:
                 state["error"] = e
             stop.set()
-            cond.notify_all()
     finally:
-        with cond:
+        with lock:
             state["active_streams"] -= 1
             notify_progress()
-            cond.notify_all()
 
 
 def _join_and_close(threads, shared):
@@ -121,7 +117,7 @@ def _join_and_close(threads, shared):
     deadline = time.monotonic() + STOP_JOIN_S
     for t in threads:
         t.join(timeout=max(0.0, deadline - time.monotonic()))
-    with shared["cond"]:
+    with shared["lock"]:
         shared["closed"] = True
 
 
@@ -147,10 +143,9 @@ def run_streams(streams, n, run_case, on_done, completed=None, stop_event=None, 
         return
 
     lock = threading.Lock()
-    cond = threading.Condition(lock)
     t_run0 = time.monotonic()
     state = {"active_streams": 0, "in_flight": 0, "done": len(done_ids), "tokens": 0, "error": None}
-    shared = {"lock": lock, "cond": cond, "stop": stop, "done_ids": done_ids, "state": state, "t_run0": t_run0,
+    shared = {"lock": lock, "stop": stop, "done_ids": done_ids, "state": state, "t_run0": t_run0,
               "closed": False,
               "offset_ms": offset_ms}
     threads = []
@@ -161,8 +156,8 @@ def run_streams(streams, n, run_case, on_done, completed=None, stop_event=None, 
             on_progress(state["in_flight"], state["done"], state["tokens"] / elapsed)
 
     try:
-        with cond:
-            while (pending or state["active_streams"] > 0) and not stop.is_set():
+        while True:
+            with lock:
                 while pending and state["active_streams"] < n and not stop.is_set():
                     idx = _next_ready(pending, done_ids, state["active_streams"])
                     if idx is None:
@@ -173,8 +168,13 @@ def run_streams(streams, n, run_case, on_done, completed=None, stop_event=None, 
                                          args=(stream, shared, run_case, on_done, notify_progress), daemon=True)
                     threads.append(t)
                     t.start()
-                if (pending or state["active_streams"] > 0) and not stop.is_set():
-                    cond.wait(timeout=0.1)
+                busy = (pending or state["active_streams"] > 0) and not stop.is_set()
+            if not busy:
+                break
+            # The main thread, where Ctrl+C lands, never waits on the condition: Condition.wait releases the lock
+            # before its own try block, so an interrupt there left it released and `with cond:` raised "release
+            # unlocked lock" instead of KeyboardInterrupt. A sleep outside the lock has no such window.
+            time.sleep(SCHEDULER_TICK_S)
     except KeyboardInterrupt:
         stop.set()
         _join_and_close(threads, shared)

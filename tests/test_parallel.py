@@ -170,6 +170,36 @@ class TestParallelStop(unittest.TestCase):
         self.assertEqual(recorded, [], "a result after the stop must not reach the report or the state")
 
 
+class TestCtrlCWhileTheSchedulerWaits(unittest.TestCase):
+    """A Ctrl+C must reach the caller as KeyboardInterrupt. The main thread used to wait in Condition.wait, which
+    releases the scheduler lock before its own try block: an interrupt landing there left the lock released, and
+    `with cond:` then raised "release unlocked lock", reported as an error (exit 1) instead of an interrupt (130)."""
+
+    def test_a_ctrl_c_while_the_scheduler_waits_is_a_keyboard_interrupt(self):
+        recorded = threading.Event()
+        release = threading.Event()
+        streams = [{"name": "s0", "after_id": None,
+                    "cases": [{"id": "s0_t0", "stream": "s0"}, {"id": "s0_t1", "stream": "s0"}]}]
+
+        def run_case(tc, _in_flight):
+            if tc["id"] == "s0_t1":  # still in flight when Ctrl+C comes, as in the terminal test
+                release.wait(2)
+            return {"id": tc["id"], "eval_result": "PASS", "tokens": 1}
+
+        real_sleep = time.sleep
+
+        def sleep(seconds):  # the main thread's wait between scheduling steps: Ctrl+C arrives here
+            if recorded.is_set() and threading.current_thread() is threading.main_thread():
+                threading.Timer(0.2, release.set).start()
+                raise KeyboardInterrupt
+            real_sleep(seconds)
+
+        with mock.patch.object(parallel.time, "sleep", sleep):
+            with self.assertRaises(KeyboardInterrupt):
+                parallel.run_streams(streams, n=1, run_case=run_case, on_done=lambda tc, m: recorded.set())
+        release.set()
+
+
 class TestLoadRetryAndReport(unittest.TestCase):
     def test_busy_503_retries_with_short_backoff(self):
         calls = [0]
