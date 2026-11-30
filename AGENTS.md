@@ -144,22 +144,27 @@ Detail and reasons for each are in `docs/design.md`.
 
 ## Agent workflow
 Skills in `.claude/skills/` (Antigravity reads them through `.agents/skills`, OMP natively): `/arb-brief`,
-`/arb-implement`, `/arb-falsify` (the reviewer), `/arb-orchestrate` (one item at a time). Each item has a tier: T0 docs
-only (no brief, no falsifier), T1 small fix (no brief, CODE pass only), T2 the full process (every spec item); every
-tier runs `make check-task`, and T0/T1 rerun their Done-when commands themselves. Subagent definitions:
-`.claude/agents/`, `.agents/agents/`, `.omp/agents/`. Run files live in `/tmp/agent-replay-benchmark/runs/`, stamps in
-`$(git rev-parse --git-path arb)`.
+`/arb-implement`, `/arb-falsify` (the reviewer), `/arb-orchestrate` (one item at a time). Each item has a tier: T0
+prose docs and comments only (no `.py`, nothing under `.agents/`, `.claude/` or `.omp/`, no config files; no brief,
+no falsifier), T1 a small fix or a small, mechanical harness edit (no brief, no falsifier), T2 spec items, workflow
+behaviour changes and invariant changes. There is no RESULT pass: `make check-task` and the Done-when commands verify
+results. A CODE falsifier pass runs only for new spec items or when asked, and `CODE-NO-GO` is for wrong behaviour or
+missing proof; wording nits go under Observations. Up to 4 consecutive fix items form one implementer run whatever
+their `--fixup` target, one commit each: `make check` and the item's tests per item, `make check-task` per group and at
+batch end. Subagent definitions: `.claude/agents/`, `.agents/agents/`, `.omp/agents/` (Antigravity mechanics live only
+in `.agents/agents/*/agent.md`). Run files, briefs and worktrees live in `/tmp/agent-replay-benchmark/<checkout>/`
+(`runs/`, `briefs/`, `worktrees/`; `cache/` is shared), stamps in `$(git rev-parse --git-path arb)`.
 
 Check levels (`tools/check.py`; style, history and content checks look only at lines added since BASE, so old code
 is grandfathered and new code must be clean):
 - `make check` (seconds): ruff, the strict ruff pass of `tools/ruff-strict.toml`, Markdown wrapping, aliases,
   test-only code, duplicate constants and functions, fixture vocabulary in `bench/`, commit subjects, fixups that
-  cannot autosquash, undocumented flags, personal data.
+  cannot autosquash, undocumented flags, personal data, a `bench/` or `replay_bench.py` change without a test change,
+  and AGENTS.md over 24,000 bytes (the 24 KB limit Antigravity applies to rule files).
 - `make check-task` (minutes, before a task is done): `check`, all tests with zero failures (also under the system
   Python 3.9 when present), integration, a clean tree after the tests, new tests failing at BASE, verdict, reason
-  and JSON invariants against BASE (`EXPECT_CHANGES=verdicts,reasons,json` to allow them), and the autosquash.
-- `make check-release` (before shipping): `check-task` from `main`, no fixups left, versions and sizes (AGENTS.md
-  stays under 24 KB, the limit Antigravity applies to rule files).
+  and JSON invariants against BASE (`EXPECT_CHANGES=verdicts,reasons,json,cases` to allow them), and the autosquash.
+- `make check-release` (before shipping): `check-task` from `main`, no fixups left, versions.
 There are no warnings: a finding fails or is an INFO note, and an old problem on a line you touch is yours. A
 `# noqa: CODE` needs a reason after the code; a test that passes at BASE needs `# passes-at-base: <reason>`; a
 deliberate exception to C901 or dup-func (on the def line) or getattr-default (on its line) is
