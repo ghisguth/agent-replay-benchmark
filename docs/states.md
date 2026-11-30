@@ -6,9 +6,13 @@ Runs are automatically persisted to JSONL state files in the states folder. Each
 Where that folder is: the checkout's `states/` when you run from a source checkout; when installed (pipx/pip),
 `$XDG_DATA_HOME/replay-bench/states` (default `~/.local/share/replay-bench/states`, also on macOS) or
 `%LOCALAPPDATA%\replay-bench\states` on Windows. `REPLAY_BENCH_STATES_DIR` overrides both. The folder is created with
-the
-first run; `--help` and `--discover` show the active one, and the end-of-run `state:` line shows the file. Runs saved
-by 0.1.0 under `./states` are still found by `--state NAME` from that directory.
+the first run; `--help` and `--discover` show the active one, and the end-of-run `state:` line shows the file. Runs
+saved by 0.1.0 under `./states` are still found by `--state NAME` from that directory.
+
+A state may also be gzipped (`*.jsonl.gz`, as the shipped reference runs and samples are). Every option that reads a
+state (`--state`, `--compare-state`, `--reference`, `--leaderboard`, `--export-state`, ...) reads it like a plain one,
+and `name`, `name.jsonl` and `name.jsonl.gz` are one name (a plain file beside a gzipped one wins). Writing stays plain
+JSONL: `--resume` and `--state-file` refuse a `.jsonl.gz` before any request is sent; gunzip it first.
 
 ### Naming convention
 
@@ -36,6 +40,8 @@ run of `conv-3` or `judge`, so `--state <name>` finds the shipped runs as before
 - `--run-note TEXT`: Attach a custom note (1–60 chars, e.g. `MTP`, `DFlash2`, or `spec-v2`). Recorded in the state
   header, displayed in tables, and included in the filename.
 - `--server-version VERSION`: Override detected server version string.
+- `--device TEXT`: The server's hardware, e.g. `"MacBook Pro M2 Max 64GB"`, recorded in the header and the file name.
+  By default it is detected when the server runs on this machine.
 
 ### Resuming interrupted runs
 

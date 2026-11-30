@@ -170,15 +170,17 @@ block and client-side timing. Per-server pages, `--discover`, authentication, an
 - [Methodology and limitations](docs/methodology.md): what is measured, verdict and agreement ceilings, limits, and
   fair comparisons.
 - [Reading the results and report formats](docs/results.md): verdicts, anomaly kinds, intervals, depth trends, output
-  tables, and sample outputs.
+  tables, sample outputs, and the `--html` report.
 - [Comparing runs, quants, load mode, and CI](docs/comparing.md): `--compare-state`, `--leaderboard`, `--reference`,
-  `--own-compaction`, `--parallel`, and `--gate`.
-- [State files and resume](docs/states.md): automatic paths, naming convention, `--save-reasoning`, and `--resume`
-  (including manifests).
+  `--noise-floor`, `--own-compaction`, `--parallel`, `--gate`, and `--seed` / `--repeat`.
+- [State files and resume](docs/states.md): automatic paths, naming convention, gzipped states, `--save-reasoning`,
+  `--resume` (including manifests), and `--export-state` for sharing a run.
 - [Fixtures, case suites, references, samples, and tools](docs/fixtures.md): `conv-3`, `judge`, `sanity`, `toolcall`,
   `depth`, and `tools/`.
 - [Supported servers](docs/servers/README.md): per-server pages, `--discover`, authentication, and TLS.
 - [JSON report schema](docs/report-json.md) and [capturing new fixtures](docs/capture-traces.md).
+- Release notes: [0.2.0](docs/release-notes/0.2.0.md), [0.1.1](docs/release-notes/0.1.1.md),
+  [0.1.0](docs/release-notes/0.1.0.md); every change is in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 

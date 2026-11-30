@@ -300,6 +300,9 @@ charts (verdict strip, decode/prefill/TTFT vs context, agreement by context band
 theme support — no external libraries, fonts, or network requests. `--html FILE` writes the same HTML report to `FILE`
 alongside any other `--report-format` (works for live runs, `--state`, `--compare-state`, `--reference`, and multiple
 models). An HTML report carries the same header fields as the state file and omits answer text and tool-call arguments.
+With a baseline, each tile shows the change, its 95% interval and the baseline's value; the change is coloured and
+starred only when it is significant, by the same rule as the Markdown and terminal Metrics table, and stays neutral
+otherwise (the screenshot: a Q8_0 run against UD-Q8_K_XL, where only the TTFT change is significant).
 
 ![Self-contained HTML report](images/html-report.png)
 
@@ -395,34 +398,45 @@ compared with: Splash 1.6.0-m1 · unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M (splash-1.6
 │ Δ                  │         │   +30.6% │   +82.0% │   -55.5% │   -21.9% │         │          │           │         │             │              │
 └────────────────────┴─────────┴──────────┴──────────┴──────────┴──────────┴─────────┴──────────┴───────────┴─────────┴─────────────┴──────────────┘
 
-56 PASS · 2 WARN · 0 FAIL · 0 SKIP · same tools as recorded 50% · in line with reference models 56/58 (97%)
+56 PASS · 2 WARN · 0 FAIL · 0 SKIP · same tools as recorded 50% · in line with reference models 56/58 (97%) · on target 56/56 (100%)
+
+… (the By context table and the depth-trend lines)
 
 ▸ Metrics
 
-┌─────────────────────────────────────┬──────────────────────────────────┬────────────────────┬──────────────────────┐
-│ Metric                              │ Splash 1.6.0-m1 · unsloth/Qwen3… │           This run │                    Δ │
-├─────────────────────────────────────┼──────────────────────────────────┼────────────────────┼──────────────────────┤
-│ Requests                            │                               58 │                 58 │                      │
-│ P/W/F                               │                           55/3/0 │             56/2/0 │                      │
-│ PASS %                              │                      95% (86-98) │        97% (88-99) │              +1.7 pt │
-│ Not FAIL %                          │                    100% (94-100) │      100% (94-100) │              +0.0 pt │
-│ Same tools as recorded %            │                      43% (31-56) │        50% (38-62) │              +6.9 pt │
-│ In line %                           │                      97% (88-99) │        97% (88-99) │              +0.0 pt │
-│ Wall time (sum of requests)         │                           52m16s │              1h35m │  +82.0%* (+43..+134) │
-│ TTFT p50 / p90                      │                    10.8s / 35.1s │      14.4s / 46.2s │   +33.1%* (+15..+35) │
-│ Request time p50 / p90              │                    30.8s / 2m01s │      1m04s / 4m01s │ +106.3%* (+39..+157) │
-│ Prompt tokens                       │                        4,323,252 │          4,325,456 │                +0.1% │
-│ Cache hit (cached ÷ prompt)         │                            97.0% │              97.1% │              +0.0 pt │
-│ Output tokens                       │                           67,855 │             64,897 │                -4.4% │
-│ Output per request                  │                            1,170 │              1,119 │                -4.4% │
-│ Decode tok/s (client)               │                             31.5 │               14.7 │   -53.4%* (-56..-50) │
-│ End-to-end tok/s                    │                             21.6 │               11.4 │   -47.5%* (-52..-42) │
-│ Native decode tok/s p25 / p50 / p75 │               28.8 / 34.5 / 40.4 │ 14.0 / 15.4 / 18.1 │   -55.5%* (-59..-50) │
-│ Native prefill tok/s p50            │                              120 │                 94 │   -21.9%* (-26..-16) │
-│ Draft acceptance                    │                            44.2% │                  – │                    – │
-└─────────────────────────────────────┴──────────────────────────────────┴────────────────────┴──────────────────────┘
+┌────────────────────────────────────────┬──────────────────────────────────┬───────────────────────┬──────────────────────┐
+│ Metric                                 │ Splash 1.6.0-m1 · unsloth/Qwen3… │              This run │                    Δ │
+├────────────────────────────────────────┼──────────────────────────────────┼───────────────────────┼──────────────────────┤
+│ Requests                               │                               58 │                    58 │                      │
+│ P/W/F                                  │                           55/3/0 │                56/2/0 │                      │
+│ PASS %                                 │                     95%  (86-98) │          97%  (88-99) │              +1.7 pt │
+│ Not FAIL %                             │                    100% (94-100) │         100% (94-100) │              +0.0 pt │
+│ Same tools as recorded %               │                     43%  (31-56) │          50%  (38-62) │              +6.9 pt │
+│ In line %                              │                     97%  (88-99) │          97%  (88-99) │              +0.0 pt │
+│ Accepted tool %                        │                    100% (94-100) │         100% (94-100) │              +0.0 pt │
+│ On target %                            │                     89%  (79-95) │         100% (94-100) │            +10.7 pt* │
+│ Edits that match seen text %           │            100% (82-100) · 17/17 │ 100% (72-100) · 10/10 │              +0.0 pt │
+│ Paths known %                          │            100% (90-100) · 36/36 │ 100% (90-100) · 35/35 │              +0.0 pt │
+│ Wall time (sum of requests)            │                           52m16s │                 1h35m │  +82.0%* (+43..+134) │
+│ TTFT p50 / p90                         │                    10.8s / 35.1s │         14.4s / 46.2s │   +33.1%* (+15..+35) │
+│ Request time p50 / p90                 │                    30.8s / 2m01s │         1m04s / 4m01s │ +106.3%* (+39..+157) │
+│ Prompt tokens                          │                        4,323,252 │             4,325,456 │                +0.1% │
+│ Cache hit (cached ÷ prompt)            │                            97.0% │                 97.1% │              +0.0 pt │
+│ Cache efficiency (cached ÷ cacheable)  │                           100.0% │                100.0% │              +0.0 pt │
+│ Output tokens                          │                           67,855 │                64,897 │                -4.4% │
+│ Output per request                     │                            1,170 │                 1,119 │                -4.4% │
+│ Output vs recorded                     │                            ×1.15 │                 ×1.10 │                -4.4% │
+│ Reasoning share of output              │                            47.4% │                ~70.3% │            ~+22.9 pt │
+│ Reasoning tokens per request p50 / p90 │                      128 / 1,521 │         ~180 / ~2,284 │              ~+40.8% │
+│ Answers cut by thinking                │                                0 │                     0 │                    – │
+│ Decode tok/s (client)                  │                             31.5 │                  14.7 │   -53.4%* (-56..-50) │
+│ End-to-end tok/s                       │                             21.6 │                  11.4 │   -47.5%* (-52..-42) │
+│ Native decode tok/s p25 / p50 / p75    │               28.8 / 34.5 / 40.4 │    14.0 / 15.4 / 18.1 │   -55.5%* (-59..-50) │
+│ Native prefill tok/s p50               │                              120 │                    94 │   -21.9%* (-26..-16) │
+│ Draft acceptance                       │                            44.2% │                     – │                    – │
+└────────────────────────────────────────┴──────────────────────────────────┴───────────────────────┴──────────────────────┘
 Baseline: Splash 1.6.0-m1 · unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M.
-Δ in color (*): significant at 95% (paired by request, 58 common requests); dim: within noise
+Δ in color (*): significant at 95% (paired by request, 58 common requests); dim: within noise; context rows count calls, not requests: no paired test
 
-… (the By context, Verdict changes, Anomalies and Prefill by append size tables follow)
+… (Verdict changes, Anomalies, Prefill by append size and Cache efficiency follow)
 ```

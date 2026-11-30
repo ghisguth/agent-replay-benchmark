@@ -238,9 +238,18 @@ replay_bench.py --endpoint http://localhost:8080/v1 --suite judge --parallel 3 -
 
 A parallel run adds a `### Load` section to the report with wall time vs sequential sum (speedup), aggregate output and
 new-prompt throughput, a contention curve (decode tok/s p50, TTFT p50, and cache hit rate by in-flight count), and
-HTTP 429/503 load errors and retries. Comparing a parallel state against a sequential one with `--compare-state` is
-allowed with a note that per-request speeds reflect concurrent load. Parallel runs are excluded from `build_checks.py`
-references and `add_ref.py` refuses them without `--sample`.
+HTTP 429/503 load errors and retries (a request that still got 429/503 after its last retry counts as a load error),
+and the count of cache switch misses: requests sent while others were in flight whose cache hit rate fell sharply below
+the previous request of the same stream. `--report-format json` carries the same numbers as `runs[].summary.load`.
+
+`--resume` of a parallel run continues the clock from the last finished request of the loaded results, so the pause
+between the two invocations does not count as wall time. Ctrl+C stops every stream within one shared deadline (about
+2 s); a request that finishes after that is left out of both the report and the state file, and `--resume` sends it
+again.
+
+Comparing a parallel state against a sequential one with `--compare-state` is allowed with a note that per-request
+speeds reflect concurrent load. Parallel runs are excluded from `build_checks.py` references and `add_ref.py` refuses
+them without `--sample`.
 
 ---
 

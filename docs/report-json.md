@@ -46,8 +46,9 @@ types). New keys may be added without incrementing `format`.
 | `repeat` | object | Optional `{"index", "of"}` when `--repeat` is used |
 | `cache_warm_start` | boolean | Optional `true` on repeat passes after the first |
 
-`server.details` holds what the probe found: `owned_by` (the first `/v1/models` entry's owner, omlx and mlx-dspark) and
-`kv_format` (splash), among others.
+`server.details` holds what the probe found, and its keys depend on the server (`bench/backend.py`): `owned_by` (the
+first `/v1/models` entry's owner, omlx and mlx-dspark), and for splash `schema_version` (of its `/v1/identity`
+answer), `model`, `kv_format` (the KV cache format) and `server` (the `Server` response header), among others.
 
 ## `runs[].summary`
 
@@ -63,12 +64,13 @@ types). New keys may be added without incrementing `format`.
 | `reference_shares` | object \| null | The `vs reference` share rows with `--reference` (see below), else `null` |
 | `speculation` | object \| null | Run-level `{"tok_per_cycle", "cycles_per_s", "ms_per_cycle"}` (`results.speculation_stats`), `null` when the server reports no speculation |
 | `anomaly_problems` | array | Every problem behind the anomaly kinds, unclipped (see below) |
-| `context` | object \| null | Summed reference-free context check counts, or `null` if none checked |
+| `context` | object \| null | Summed reference-free context check counts (keys below), or `null` if none checked |
 | `totals` | object | Totals row numbers from `results.run_totals` (table below) |
 | `metrics` | object | Summary statistics from `compare.stats` (table below) |
 | `cache_misses` | object \| null | Cache miss summary (`count`, `checked`, `re_prefilled_tokens`, `ttft_s`, `cases`), or `null` |
 | `reference` | object \| null | Output of `reference.stats` when `--reference` is set, else `null` |
 | `anomaly_kinds` | array | `Anomalies by kind` rows (table below) |
+| `load` | object | Only with `--parallel`: the Load section (`parallel.load_summary`, see below). Absent from a sequential run |
 | `own_compaction` | object \| null | Only with `--own-compaction` (`compare.own_compaction_split`): the requests whose prompt carried the summary this model wrote (`requests`, `verdicts`, `same_tools_pct`, `in_line`, `skipped_after_failure`, `context`). Absent from a teacher-forced run, so the document is otherwise unchanged |
 
 With `--own-compaction`, `runs[].cases[].own_summary` is `true` on every request whose prompt would have carried the
@@ -94,8 +96,37 @@ when `n == 0`), the numbers behind the `(lo-hi)` cells of the Metrics table. `sh
 `[first tool of the reference, same, turns]` over the judged turns, most turns first (`<text>` for text answers), the
 rows behind `Same calls by first tool` and `Same targets by first tool`.
 
-`runs[].summary.context` and `recorded_context` count `edit_fuzzy`: the edits in `edit_ok` whose old text matched the
-seen text only by fuzzy match, not verbatim.
+`runs[].summary.context` and `recorded_context` (`context_checks`) count:
+
+| Key | Meaning |
+|---|---|
+| `checked` | Tool calls with a path or an edit that could be checked |
+| `edits`, `edit_ok` | Edit calls, and those whose old text matches text the model saw in its history |
+| `edit_fuzzy` | The edits in `edit_ok` that matched only by fuzzy match, not verbatim |
+| `edit_no_match` | Edits whose old text matches nothing the model saw (WARN `edit_no_match`) |
+| `edit_unseen_file` | Edits of a file never read or written in the history (WARN `edit_unseen_file`) |
+| `edit_noop` | Edits whose old and new text are identical (WARN `edit_noop`) |
+| `paths`, `path_ok` | Read, edit and search paths, and those that appear in the history |
+| `path_unknown` | Paths that appear nowhere in the history (WARN `path_unknown`) |
+
+### `runs[].summary.load`
+
+Only in a `--parallel` run (`parallel.load_summary`), the numbers of the report's `### Load` section. Times come from
+each result's `started_at_ms` and `finished_at_ms`; a resumed run's clock continues from the last finish of the loaded
+results, so the pause between invocations does not count as wall time.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `n` | integer | `--parallel N` |
+| `streams` | string | `--parallel-streams` used (`recorded` or `clone`) |
+| `wall_s` | float | First start to last finish, in seconds |
+| `seq_s` | float | Sum of the request times, in seconds |
+| `speedup` | float | `seq_s / wall_s` |
+| `agg_output_tps`, `agg_prompt_tps` | float | Output tokens and new prompt tokens per wall second |
+| `by_in_flight` | object | Keyed by the number of requests in flight when the request started: `count`, `decode_tps_p50`, `ttft_p50_ms`, `cache_pct` (cached ÷ prompt, `null` when unreported) |
+| `cache_switch_misses` | integer | Requests sent while others were in flight whose cache hit rate fell more than 25 points below the previous request of the same stream (from at least 50%) |
+| `load_errors` | integer | Requests that failed with HTTP 429 or 503, retries exhausted included |
+| `busy_retries` | integer | Retries after HTTP 429 or 503 |
 
 ### `runs[].summary.anomaly_problems`
 
@@ -253,21 +284,30 @@ when none. `this` is the fit over this run's main requests (`results.depth_trend
 | `baseline` | object \| null | The same trend of the baseline over the common requests |
 | `differs` | object \| null | `results.depth_trend_diff`: the test that the two trends differ (keys below) |
 
-Keys of `this` and `baseline` (`stats.logistic_trend`, logit of the outcome on prompt tokens in 32k units):
+Keys of `this` and `baseline` (`stats.logistic_trend`, logit of the outcome on prompt tokens in 32k units, plus the
+keys `results.depth_trend` adds):
 
 | Key | Type | Meaning |
 |---|---|---|
 | `n`, `k` | integer | Requests fitted and those with the outcome |
 | `b0`, `b1` | float \| null | Intercept and slope of the logit (`null` when the sample is separated or constant) |
+| `se_b1` | float \| null | Standard error of `b1` |
 | `se_slope` | float \| null | Standard error of `slope`, the average marginal effect in points per 32k |
 | `slope`, `ci`, `p` | float, `[low, high]`, float | Slope, its 95% interval and the Wald p-value of `b1` |
 | `x_min`, `x_max` | float | Smallest and largest depth fitted, in 32k units |
 | `p_min`, `p_max` | float \| null | Fitted rate in percent at `x_min` and `x_max` |
 | `single_x` | boolean | `true` when every request sits at one depth, so there is no trend to fit |
 | `direction` | integer | `1` rising, `-1` falling, `0` flat |
+| `significant` | boolean | `p < 0.05` |
+| `constant` | boolean | Every request had the same outcome, so the slope is `0.0` and `p` is `1.0` |
+| `separated` | boolean | The outcome splits cleanly by depth: no slope or interval, and `p` is a likelihood-ratio test |
+| `ll` | float | Log-likelihood of the fit |
+| `few_events` | boolean | Fewer than the minimum events on one side to fit a trend; the item then carries only `n`, `k`, the flags and the token range |
+| `min_tokens`, `max_tokens` | integer | Smallest and largest prompt fitted, in tokens |
+| `main_only` | boolean | `true` when only the main stream's requests were fitted |
 
 `differs` carries `n_this` and `n_base` (requests of each run), `lrt` (likelihood-ratio statistic), `p`, `differs`
-(`p < 0.05`) and the paired `n`.
+(`p < 0.05`), the paired `n` and `main_only`.
 
 ## `runs[].recorded_context`
 
@@ -310,9 +350,16 @@ One object per request in run order.
 | `in_line` | boolean \| null | Whether first step matched accepted reference actions |
 | `accepted_tool` | boolean \| null | Whether first tool name matched `accepted_targets` |
 | `on_target` | boolean \| null | Whether first call matched an accepted target in `accepted_targets` |
-| `ref` | object \| null | Per-turn `--reference` comparison dict, else `null` |
+| `ref` | object \| null | Per-turn `--reference` comparison dict (keys below), else `null` |
 | `compaction` | object \| null | Compaction fact retention `{"required", "found", "missing", "invented"}`, else `null` |
 | `base` | object \| null | Only with `--compare-state`: the baseline's result of the same id (table below), `null` when it has none |
+
+`ref` (`reference.judge`) has `ok` (`false` when the reference has no usable answer for this request, and then only
+`label` and `match` follow), `label` (the reference run's model), `match` (the `--match` rule), `step`, `tools`,
+`targets` and `calls` (booleans: the same first step, tool names, targets and calls as the reference), `first` (the
+reference's first tool, `<text>` for a text answer), `text` (`true` when both answered in text and the text is the
+same, `null` when the reference called tools), `tokens` (the reference's output tokens) and `sim` (argument similarity
+0–1 when the tool names match, else `null`).
 
 ### `runs[].cases[].base`
 
