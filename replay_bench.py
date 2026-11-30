@@ -251,7 +251,8 @@ def build_parser():
     g.add_argument("--first-model", action="store_true", dest="first_model",
                    help="Only the first model each endpoint lists (after --model)")
     g.add_argument("--ca-file", metavar="FILE", dest="ca_file",
-                   help="Extra CA bundle to trust for https:// endpoints\ndefault: system trust store only")
+                   help="Extra CA bundle (PEM) to trust for https:// endpoints; ~ is expanded\n"
+                        "default: system trust store only")
     g.add_argument("--insecure", action="store_true",
                    help="Do not verify the certificate of https:// endpoints")
     g.add_argument("--device", metavar="TEXT",

@@ -47,6 +47,6 @@ code 0 when at least one model matched, 1 when none did, so it works in scripts.
 ## Authentication and TLS
 
 - `--api-key KEY`: bearer token (or `$OPENAI_API_KEY`).
-- `--ca-file FILE`: extra CA bundle for `https://` endpoints.
+- `--ca-file FILE`: extra CA bundle for `https://` endpoints (`~` is expanded; a missing or non-PEM file is a usage error).
 - `--insecure`: skip certificate verification.
 

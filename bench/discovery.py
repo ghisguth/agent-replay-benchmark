@@ -11,7 +11,7 @@ import urllib.request
 from . import backend, device
 from .auth import auth_header
 from .colors import Clr
-from .tls import ssl_context
+from .tls import ssl_context, tls_reason
 
 
 def _model_n_ctx(m):
@@ -52,7 +52,13 @@ def _model_n_ctx(m):
 
 
 def discover_models(base_url):
-    """Return the models served by an endpoint (base_url ends in /v1) as ``[{"id", "n_ctx"}]`` (None if down).
+    """The models of `probe_models`, or None when the endpoint is down."""
+    return probe_models(base_url)[0]
+
+
+def probe_models(base_url):
+    """Return (models, reason): the models served by an endpoint (base_url ends in /v1) as ``[{"id", "n_ctx"}]``,
+    or (None, reason) if down, with a short reason only for a TLS or certificate failure.
 
     One GET <base>/models and nothing else (wait_for_server polls this): the context window a server does not put
     there is filled in by fill_n_ctx once the kind of server is known.
@@ -72,10 +78,10 @@ def discover_models(base_url):
             entries = [{"id": m['name'], "n_ctx": _model_n_ctx(m)} for m in data['models']]
         else:
             entries = []
-        return [e for e in entries if e["id"] != "default"]
+        return [e for e in entries if e["id"] != "default"], None
     except Exception as e:
         _close_error(e)
-        return None
+        return None, tls_reason(e)
 
 
 def _get_json(url):
@@ -150,6 +156,52 @@ def select_models(models, model_filters=None, first_model=False):
     return selected[:1] if first_model else selected
 
 
+def _down_line(router, reason):
+    why = f" ({reason})" if reason else ""
+    return (f"  {Clr.BRED}●{Clr.RST} {Clr.WHT}{router['backend']:<24}{Clr.RST} {Clr.BRED}down{why}{Clr.RST} "
+            f"{Clr.DIM}({router['base_url']}){Clr.RST}")
+
+
+def _print_models(router, models, selected_ids, info, dev, root, ps, lm_models):
+    """Print each model of one endpoint (probing the selected ones) and return the targets of the selected."""
+    targets = []
+    kind = info.get("kind")
+    for model in models:
+        name = model["id"]
+        model_info = None
+        if name in selected_ids:  # the probes are for the models that run
+            if kind == "ollama":
+                model_info = backend.ollama_model_info(root, name, ps=ps)
+            elif kind == "lmstudio":
+                model_info = backend.lmstudio_model_info(root, name, models=lm_models)
+            if kind in ("mlx-dspark", "mlx_lm"):
+                model_info = backend.model_extras(kind, model.get("entry") or {"id": name}) or None
+            if model_info and model.get("n_ctx") is None and model_info.get("context_length"):
+                model["n_ctx"] = model_info["context_length"]
+        n_ctx = model.get("n_ctx")
+        ctx_str = f" {Clr.DIM}[ctx {n_ctx // 1024}k]{Clr.RST}" if n_ctx else ""
+        if name in selected_ids:
+            print(f"      {Clr.BGRN}✓{Clr.RST} {Clr.BLD}{name}{Clr.RST}{ctx_str}")
+            lmstudio = kind == "lmstudio"
+            chat_url = f"{root}/api/v0/chat/completions" if lmstudio else f"{router['base_url']}/chat/completions"
+            target = {
+                "key": f"{router['backend']}::{name}",
+                "backend": router["backend"],
+                "name": name,
+                "url": chat_url,
+                "n_ctx": n_ctx,
+                "backend_info": info,
+                "device": dev,
+                "model_info": model_info,
+            }
+            if lmstudio:  # transport.post_with_fallback: used if /api/v0 does not take the first request
+                target["fallback_url"] = f"{router['base_url']}/chat/completions"
+            targets.append(target)
+        else:
+            print(f"      {Clr.DIM}· {name}{ctx_str}{Clr.RST}")
+    return targets
+
+
 def discover_and_report(routers, model_filters, spinner=None, first_model=False):
     """Probe every endpoint, print a discovery report, and return execution targets.
 
@@ -163,12 +215,12 @@ def discover_and_report(routers, model_filters, spinner=None, first_model=False)
     for router in routers:
         if spinner:
             spinner.start(f"probing {router['backend']} ...")
-        models = discover_models(router["base_url"])
+        models, reason = probe_models(router["base_url"])
         if spinner:
             spinner.stop()
 
         if models is None:
-            print(f"  {Clr.BRED}●{Clr.RST} {Clr.WHT}{router['backend']:<24}{Clr.RST} {Clr.BRED}down{Clr.RST} {Clr.DIM}({router['base_url']}){Clr.RST}")
+            print(_down_line(router, reason))
             continue
         if not models:
             print(f"  {Clr.BYEL}●{Clr.RST} {Clr.WHT}{router['backend']:<24}{Clr.RST} {Clr.BYEL}up, but serves no models{Clr.RST}")
@@ -197,39 +249,7 @@ def discover_and_report(routers, model_filters, spinner=None, first_model=False)
         elif kind == "lmstudio":
             lm_models = backend.fetch_lmstudio_models(root)
         fill_n_ctx(root, models, kind, ps, lm_models)
-        for model in models:
-            name = model["id"]
-            model_info = None
-            if name in selected_ids:  # the probes are for the models that run
-                if kind == "ollama":
-                    model_info = backend.ollama_model_info(root, name, ps=ps)
-                elif kind == "lmstudio":
-                    model_info = backend.lmstudio_model_info(root, name, models=lm_models)
-                if kind in ("mlx-dspark", "mlx_lm"):
-                    model_info = backend.model_extras(kind, model.get("entry") or {"id": name}) or None
-                if model_info and model.get("n_ctx") is None and model_info.get("context_length"):
-                    model["n_ctx"] = model_info["context_length"]
-            n_ctx = model.get("n_ctx")
-            ctx_str = f" {Clr.DIM}[ctx {n_ctx // 1024}k]{Clr.RST}" if n_ctx else ""
-            if name in selected_ids:
-                print(f"      {Clr.BGRN}✓{Clr.RST} {Clr.BLD}{name}{Clr.RST}{ctx_str}")
-                lmstudio = kind == "lmstudio"
-                chat_url = f"{root}/api/v0/chat/completions" if lmstudio else f"{router['base_url']}/chat/completions"
-                target = {
-                    "key": f"{router['backend']}::{name}",
-                    "backend": router["backend"],
-                    "name": name,
-                    "url": chat_url,
-                    "n_ctx": n_ctx,
-                    "backend_info": info,
-                    "device": dev,
-                    "model_info": model_info,
-                }
-                if lmstudio:  # transport.post_with_fallback: used if /api/v0 does not take the first request
-                    target["fallback_url"] = f"{router['base_url']}/chat/completions"
-                execution_targets.append(target)
-            else:
-                print(f"      {Clr.DIM}· {name}{ctx_str}{Clr.RST}")
+        execution_targets += _print_models(router, models, selected_ids, info, dev, root, ps, lm_models)
 
     print()
     return execution_targets

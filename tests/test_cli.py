@@ -285,7 +285,7 @@ MODELS = [{"id": "org/Alpha-8B", "n_ctx": 1}, {"id": "org/Beta-27B", "n_ctx": 1}
 
 
 def discover(*, filters=None, first=False, models=MODELS):
-    with mock.patch.object(discovery, "discover_models", return_value=models), \
+    with mock.patch.object(discovery, "probe_models", return_value=(models, None)), \
             mock.patch("bench.backend.detect", return_value={"kind": "generic", "version": None, "build": None,
                                                               "details": {}}), \
             contextlib.redirect_stdout(io.StringIO()) as out:
@@ -334,7 +334,8 @@ class NoReportFiles(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             os.chdir(tmp)
             try:
-                with mock.patch("bench.discovery.discover_models", return_value=[{"id": m, "n_ctx": 262144} for m in models]), \
+                found = [{"id": m, "n_ctx": 262144} for m in models]
+                with mock.patch("bench.discovery.probe_models", return_value=(found, None)), \
                         mock.patch("bench.backend.detect", return_value={"kind": "splash", "version": "ab12cd34",
                                                                          "build": None, "details": {}}), \
                         mock.patch.object(replay_bench, "STATES_DIR", os.path.join(tmp, "states")), \
@@ -393,7 +394,8 @@ class NoReportFiles(unittest.TestCase):
             return dict(FAKE_METRICS)
 
         err = io.StringIO()
-        with mock.patch("bench.discovery.discover_models", return_value=[{"id": m, "n_ctx": 1} for m in ("m1", "org/m2")]), \
+        found = [{"id": m, "n_ctx": 1} for m in ("m1", "org/m2")]
+        with mock.patch("bench.discovery.probe_models", return_value=(found, None)), \
                 mock.patch("bench.backend.detect", return_value={"kind": "splash", "version": "v", "build": None, "details": {}}), \
                 mock.patch.object(runner, "query_model", side_effect=fake), \
                 tempfile.TemporaryDirectory() as tmp, \
