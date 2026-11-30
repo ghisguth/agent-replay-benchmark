@@ -3,6 +3,35 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
+## [0.2.1] - 2026-11-30
+
+- Suites: `math` (GSM8K-Platinum), `reasoning` (BIG-Bench Hard) and `canary` (both), each with a preset of the same
+  name. They are exact-answer cases graded by validators, meant as a quick smoke check for quantisation damage (the
+  baseline still needs calibration: most quants of a model score 39 or 40 of 40). The report gains a canary breakdown
+  block, and the model's answer is read from its last `FINAL:` line; for yes/no and True/False tasks a right answer
+  followed by its reason (`FINAL: No, she lies.`) counts, unless the reason holds the opposite word. The data and its
+  licences are in `THIRD_PARTY_NOTICES.md` (GSM8K-Platinum, BBH: MIT).
+
+- Suite `vision` (`--suite vision`, preset `vision`): five cases drawn in pure Python (OCR, colour count, bar chart,
+  grid, two-image diff) and six real photo and screenshot cases `VS06` to `VS11`, one of them stored with an EXIF
+  orientation (`VS08`). It checks a small set of facts, not general perception. A server that refuses images ends the
+  suite with `vision not supported by server/model: ...` and the rest skipped; the llama.cpp wording was observed from
+  b12881. Error messages never carry image data. `tools/mock_server.py` gains `--no-vision`.
+
+- Grading and output: `toolcall` `TC01` accepts the breaking-change `!` of Conventional Commits, and `TL01`, `TL02`
+  and `TL04` no longer fail every model; a run says when `--thinking off` was ignored; `depth` stops with a message
+  when the model thinks despite thinking off, instead of grading an hour of empty answers; the prefill speed is shown
+  only from 17 new tokens and a cache hit shows a dash, in the live run and a reloaded state alike.
+
+- Fixes: Ctrl+C under `--parallel` ends as an interrupt (exit 130), and `--ca-file` expands `~`, a bad CA file is an
+  error instead of a server that looks down.
+
+- References and samples: the Inkling-2-Mini UD-Q8_K_XL `large` run is a reference, the first non-Qwen family, and
+  eleven canary and vision sample runs join `fixtures/samples` (comparison only).
+
+- Maintainer tools and CI: `make start-task` and `make check-docker`, `tools/build_canary_data.py` and
+  `tools/build_vision_assets.py`; Windows runs in CI again.
+
 ## [0.2.0] - 2026-11-29
 
 - Suites: `toolcall` (a tool-call stress suite, validator-graded) and `depth` (generated needle cases at six sizes from
