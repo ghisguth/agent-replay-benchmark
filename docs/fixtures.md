@@ -186,29 +186,37 @@ run per engine to check that the needle is neither found trivially nor missed fo
 
 ## Math, reasoning and canary suites
 
-`--suite math` runs 20 word problems from GSM8K-Platinum (`MT01`-`MT20`: 6 of 2-3 recorded solution steps, 8 of 4-5, 6
-of 6 or more), `--suite reasoning` 20 BIG-Bench-Hard questions (`RS01`-`RS20`: four each of `boolean_expressions`,
-`navigate`, `web_of_lies`, `tracking_shuffled_objects_five_objects` and `logical_deduction_five_objects`), and
-`--suite canary` both, so the 95% Wilson interval at 40/40 is 91-100%. They exist to show an aggressive quant (2-bit,
-3-bit) or a kernel change breaking core arithmetic or logic: a healthy model sits near 100%. No fixture and no judge
-model; they take none of the replay selection options.
+`--suite math` runs 30 word problems from GSM8K-Platinum, `--suite reasoning` 30 BIG-Bench-Hard questions, and
+`--suite canary` both, so the 95% Wilson interval at 60/60 is 94-100%. Each domain has two tiers, which the report shows
+as separate rows. The base tier (cases 01-20, unchanged since 0.2.1) is `MT01`-`MT20` (6 of 2-3 recorded solution steps,
+8 of 4-5, 6 of 6 or more) and `RS01`-`RS20` (four each of `boolean_expressions`, `navigate`, `web_of_lies`,
+`tracking_shuffled_objects_five_objects` and `logical_deduction_five_objects`). The hard tier (cases 21-30) is
+`MT21`-`MT30`, the ten GSM8K-Platinum consensus rows with a whole-number answer and the most solution lines (ties by
+lowest row index; rows 628, 454, 871, 254, 603, 746, 756, 807, 881, 924), and `RS21`-`RS30`: the first four
+`tracking_shuffled_objects_seven_objects`, three `logical_deduction_seven_objects` and three `multistep_arithmetic_two`
+examples. The tier follows from the case number and is not in the data module. They exist to show an aggressive quant
+(2-bit, 3-bit) or a kernel change breaking core arithmetic or logic: a healthy model sits near 100%. No fixture and no
+judge model; they take none of the replay selection options.
 
 Each prompt ends with `End your reply with a single line: FINAL: <answer>`, and the last such line is the answer.
 Numbers ignore `$`, thousands commas and a zero fraction (`$1,250.00` is `1250`); two different numbers on the line
-fail. Options take `Yes`/`No`, `True`/`False` in any case and `(A)`-`(E)` with or without brackets. Without a `FINAL`
-line, a `\boxed{}` (math) or a last line that is only the answer is read, and a correct one is a WARN
-(`no FINAL line, answer read from ...`); a wrong answer is a FAIL that says `expected 42, got 48`, and no answer at
-all `no FINAL answer found`. Thinking is not forced off, because the model needs its scratchpad; the answer is capped
-at 4096 tokens whatever `--thinking` says, since a server may ignore the switch (recorded in the state header's
-`request`). Temperature defaults to 0. `--suite canary` adds a two-row table (math, reasoning) with PASS % and its
-Wilson interval, and with `--compare-state` the baseline and the change.
+fail. Options take `Yes`/`No`, `True`/`False` in any case and `(A)`-`(G)` with or without brackets; a multistep
+arithmetic answer is an integer that may be negative. Without a `FINAL` line, a `\boxed{}` (math) or a last line that is
+only the answer is read, and a correct one is a WARN (`no FINAL line, answer read from ...`); a wrong answer is a FAIL
+that says `expected 42, got 48`, and no answer at all `no FINAL answer found`. Thinking is not forced off, because the
+model needs its scratchpad; the answer is capped at 8192 tokens whatever `--thinking` says, since a server may ignore
+the switch (recorded in the state header's `request`); 0.2.1 states were capped at 4096, so their cut cases are not
+comparable. Temperature defaults to 0. The canary suites add a table with a row for Math base, Math hard, Reasoning base
+and Reasoning hard (`--suite math` and `--suite reasoning` show the two rows of their domain, and a state from before
+the hard tier two rows) with P/W/F, PASS % and its Wilson interval, and with `--compare-state` the baseline and the
+change.
 
 The questions are in `bench/cases/canary_data.py`, written by `tools/build_canary_data.py` from the upstream datasets
 (downloaded once, cached under `sources/canary/`, the same module byte for byte on every run); each case records its
 upstream row. Licences are in `THIRD_PARTY_NOTICES.md`. `tools/mock_server.py` answers all of them correctly and
-`--break canary` spoils `MT01` (a wrong number) and `RS01` (no `FINAL` line). The pass floor and the token budgets
-have only been checked against the mock server: they need a real run per engine (Q8 against Q2/Q4, thinking on and
-off) to confirm.
+`--break canary` spoils `MT01` (a wrong number) and `RS01` (no `FINAL` line). The pass floor, the hard tier and the
+token budgets have only been checked against the mock server: they need a real run per engine (Q8 against Q2/Q4,
+thinking on and off) to confirm; the hard tier is not calibrated yet.
 
 
 ## Vision suite

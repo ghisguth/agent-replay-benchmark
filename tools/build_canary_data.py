@@ -8,9 +8,10 @@ Sources (both MIT licensed, see THIRD_PARTY_NOTICES.md):
                             `cleaning_status` is "consensus" are used
   suzgunmirac/BIG-Bench-Hard   bbh/<task>.json on GitHub
 
-Selection is a rule, not a sample: the first N matching rows in index order per stratum, so the output is the same on
-every run. Downloads are cached in --source-dir (the network is used only for a file that is not there; copies placed
-there by hand work the same), and the module is written byte for byte the same from the same inputs.
+Selection is a rule, not a sample: the first N matching rows in index order per stratum, then the HARD_MATH longest
+solutions (ties by index) and the first examples of the hard BBH tasks, so the output is the same on every run.
+Downloads are cached in --source-dir (the network is used only for a file that is not there; copies placed there by hand
+work the same), and the module is written byte for byte the same from the same inputs.
 Names of the cache files: gsm8k_platinum_<offset>.json and bbh_<task>.json."""
 
 import argparse
@@ -35,6 +36,11 @@ MATH_STRATA = (("short", 2, 3, 6), ("medium", 4, 5, 8), ("long", 6, 99, 6))
 BBH_TASKS = ("boolean_expressions", "navigate", "web_of_lies", "tracking_shuffled_objects_five_objects",
              "logical_deduction_five_objects")
 BBH_PER_TASK = 4
+# the hard tier: appended after the base cases, so those keep their text and their place (tier = case number > 20)
+HARD_MATH = 10
+BBH_HARD_TASKS = (("tracking_shuffled_objects_seven_objects", 4), ("logical_deduction_seven_objects", 3),
+                  ("multistep_arithmetic_two", 3))
+WHOLE_RE = re.compile(r"^-?\d+$")
 NUMBER_RE = re.compile(r"^-?\d+(\.\d+)?$")
 CHUNK = 96  # characters of a string literal per source line, so the module keeps to 120 columns
 
@@ -87,12 +93,31 @@ def math_cases(rows):
     return picked
 
 
+def hard_math_cases(rows, base):
+    """The HARD_MATH rows with the most solution lines (ties: lowest row index) that have a whole-number answer and
+    are not among the `base` entries."""
+    used = {p["source"] for p in base}
+    found = []
+    for idx, question, answer in rows:
+        solution, sep, gold = answer.rpartition("####")
+        gold = gold.strip()
+        source = "madrylab/gsm8k-platinum:%d" % idx
+        if not sep or not WHOLE_RE.match(gold) or source in used:
+            continue
+        steps = len([ln for ln in solution.splitlines() if ln.strip()])
+        found.append({"source": source, "question": question, "answer": gold, "steps": steps, "idx": idx})
+    found.sort(key=lambda p: (-p["steps"], p["idx"]))
+    if len(found) < HARD_MATH:
+        raise SystemExit("error: only %d of %d hard math rows found" % (len(found), HARD_MATH))
+    return [{k: v for k, v in p.items() if k != "idx"} for p in found[:HARD_MATH]]
+
+
 def reasoning_cases(source_dir):
-    """The reasoning entries: the first BBH_PER_TASK examples of each task."""
+    """The reasoning entries: the first BBH_PER_TASK examples of each task, then those of each hard task."""
     picked = []
-    for task in BBH_TASKS:
+    for task, count in tuple((t, BBH_PER_TASK) for t in BBH_TASKS) + BBH_HARD_TASKS:
         examples = json.loads(_read(os.path.join(source_dir, "bbh_%s.json" % task), BBH_URL % task))["examples"]
-        for idx, ex in enumerate(examples[:BBH_PER_TASK]):
+        for idx, ex in enumerate(examples[:count]):
             picked.append({"source": "BIG-Bench-Hard/%s:%d" % (task, idx), "task": task, "question": ex["input"],
                            "answer": ex["target"].strip()})
     return picked
@@ -146,7 +171,9 @@ def main(argv=None):
                     help="where downloads are cached, and where local copies are read from (default %(default)s)")
     ap.add_argument("-o", "--output", default=DEFAULT_OUT, help="the module to write (default %(default)s)")
     args = ap.parse_args(argv)
-    math = math_cases(gsm_rows(args.source_dir))
+    rows = gsm_rows(args.source_dir)
+    math = math_cases(rows)
+    math += hard_math_cases(rows, math)
     reasoning = reasoning_cases(args.source_dir)
     text = render(math, reasoning, bbh_canary(args.source_dir))
     with open(args.output, "w", encoding="utf-8", newline="\n") as f:

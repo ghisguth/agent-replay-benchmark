@@ -7,9 +7,10 @@ these notes (layout, flags, grading, redaction, servers) is `docs/design.md`.
 
 ## Layout
 - `replay_bench.py`: the CLI (`replay-bench` launcher, same entry point). Suites: `smoke`, `sanity`, `toolcall`,
-  `depth` (generated cases, validator-graded, no replay), `math`, `reasoning`, `canary` (GSM8K-Platinum and
-  BIG-Bench-Hard exact-answer cases from `bench/cases/canary_data.py`, made by `tools/build_canary_data.py`; thinking
-  is not forced off), `vision` (synthetic PNG cases, `bench/cases/vision.py`; a refused image stops the run),
+  `depth` (generated cases, validator-graded, no replay), `math`, `reasoning`, `canary` (30 + 30 GSM8K-Platinum and
+  BIG-Bench-Hard exact-answer cases, base tier 01-20 and hard tier 21-30, 8192-token cap, from
+  `bench/cases/canary_data.py`, made by `tools/build_canary_data.py`; thinking is not forced off), `vision`
+  (synthetic PNG cases, `bench/cases/vision.py`; a refused image stops the run),
   `coding` (replays `fixtures/conv-3.json.gz`), `judge`.
 - `bench/cases/vision_assets/`: the vision suite's real PNG/JPEG images (VS06-VS11), sha256-pinned in
   `bench/cases/vision_assets.py`, built from gitignored `sources/vision/` by `tools/build_vision_assets.py`.

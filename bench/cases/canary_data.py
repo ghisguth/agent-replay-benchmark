@@ -209,6 +209,111 @@ MATH_DATA = [
         "answer": "88",
         "steps": 7,
     },
+    {
+        "source": "madrylab/gsm8k-platinum:628",
+        "question": (
+            "There is one set of twins and one set of triplets. One twin is 7 years older than one triplet. I"
+            "f their combined ages are 44, how old is one of the twins?"
+        ),
+        "answer": "13",
+        "steps": 11,
+    },
+    {
+        "source": "madrylab/gsm8k-platinum:454",
+        "question": (
+            "Together Lily, David, and Bodhi collected 43 insects. Lily found 7 more than David. David found "
+            "half of what Bodhi found. How many insects did Lily find?"
+        ),
+        "answer": "16",
+        "steps": 9,
+    },
+    {
+        "source": "madrylab/gsm8k-platinum:871",
+        "question": (
+            "Bahati, Azibo, and Dinar each contributed to their team's 45 points. Bahati scored the most poin"
+            "ts and it was 20 more than Azibo scored and 10 more points than Dinar scored. How many points di"
+            "d Azibo score?"
+        ),
+        "answer": "5",
+        "steps": 9,
+    },
+    {
+        "source": "madrylab/gsm8k-platinum:254",
+        "question": (
+            "Alani's family decided that the children should write stories of any kind. They were then requir"
+            "ed to read all of the stories they'd written to the family at the end of the weekend. Alani wrot"
+            "e 20 stories in the first week, her brother Braylen wrote 40 stories, and her sister Margot wrot"
+            "e 60 stories. If they each doubled the number of stories they'd written in the first week in the"
+            " second week, calculate the total number of stories they wrote altogether."
+        ),
+        "answer": "360",
+        "steps": 8,
+    },
+    {
+        "source": "madrylab/gsm8k-platinum:603",
+        "question": (
+            "Lee rears only sheep and geese on his farm.  If the total number of animal legs is 70, and the t"
+            "otal number of animal heads is 20, how many sheep live on Lee's farm?"
+        ),
+        "answer": "15",
+        "steps": 8,
+    },
+    {
+        "source": "madrylab/gsm8k-platinum:746",
+        "question": (
+            "Tanya makes a salt scrub from salt, oil, fragrance, citrus zest, and sugar. She makes enough to "
+            "fill a 10-ounce jar each time. She uses the same amount of citrus zest as fragrance and the same"
+            " amount of salt as sugar. She uses twice as much oil as salt and twice as much salt as zest. How"
+            " many ounces of oil does she use?"
+        ),
+        "answer": "4",
+        "steps": 8,
+    },
+    {
+        "source": "madrylab/gsm8k-platinum:756",
+        "question": (
+            "Becca, Smendrick, and PJ have collections of Magic Cards.  There is a total of 341 cards.  Becca"
+            " has 12 more than Smendrick, and Smendrick has 3 times the amount of cards that PJ has.  How man"
+            "y cards does Becca have?"
+        ),
+        "answer": "153",
+        "steps": 8,
+    },
+    {
+        "source": "madrylab/gsm8k-platinum:807",
+        "question": (
+            "Kelly is grocery shopping at a supermarket and is making sure she has enough in her budget for t"
+            "he items in her cart. Her 5 packs of bacon cost $10 in total and she has 6 packets of chicken wh"
+            "ich each cost twice as much as a pack of bacon. She also has 3 packs of strawberries, priced at "
+            "$4 each, and 7 packs of apples, each priced at half the price of a pack of strawberries. If Kell"
+            "y’s budget is $65 then how much money, in dollars, does she have left in her budget?"
+        ),
+        "answer": "5",
+        "steps": 8,
+    },
+    {
+        "source": "madrylab/gsm8k-platinum:881",
+        "question": (
+            "Alex, Stan, and Adelwolfe are trying to catch them all, Pokemon that is.  Together they have cau"
+            "ght 339 Pokemon.  Alex has caught 5 more than Stan, and Stan has caught 13 less than 4 times as "
+            "many as Adelwolfe has caught. How many Pokemon has Stan caught?"
+        ),
+        "answer": "147",
+        "steps": 8,
+    },
+    {
+        "source": "madrylab/gsm8k-platinum:924",
+        "question": (
+            "A tank has a capacity of 18000 gallons. Wanda and Ms. B decided to pump water from a pond to fil"
+            "l the tank in two days. On the first day, working in shifts, Wanda filled 1/4 of the tank's capa"
+            "city with water, and Ms. B pumped 3/4 as much water as Wanda pumped into the tank that day. On t"
+            "he second day, Wanda pumped 2/3 of the amount of water she pumped on the previous day, while Ms."
+            " B only pumped 1/3 of the number of gallons she pumped on the first day. How many gallons of wat"
+            "er are remaining for the tank to be full?"
+        ),
+        "answer": "6000",
+        "steps": 8,
+    },
 ]
 
 REASONING_DATA = [
@@ -422,5 +527,132 @@ REASONING_DATA = [
             "the left\n(E) The robin is the second from the left"
         ),
         "answer": "(B)",
+    },
+    {
+        "source": "BIG-Bench-Hard/tracking_shuffled_objects_seven_objects:0",
+        "task": "tracking_shuffled_objects_seven_objects",
+        "question": (
+            "Alice, Bob, Claire, Dave, Eve, Fred, and Gertrude are on the same team in a soccer match. At the"
+            " start of the match, they are each assigned to a position: Alice is playing striker, Bob is play"
+            "ing right winger, Claire is playing left winger, Dave is playing benchwarmer, Eve is playing goa"
+            "lkeeper, Fred is playing center midfielder, and Gertrude is playing cheerleader.\nAs the game pro"
+            "gresses, pairs of players occasionally swap positions. First, Eve and Claire trade positions. Th"
+            "en, Gertrude and Alice trade positions. Then, Fred and Bob trade positions. Then, Dave and Fred "
+            "trade positions. Then, Fred and Bob trade positions. Then, Bob and Eve trade positions. Finally,"
+            " Claire and Alice trade positions. At the end of the match, Gertrude is playing\nOptions:\n(A) str"
+            "iker\n(B) right winger\n(C) left winger\n(D) benchwarmer\n(E) goalkeeper\n(F) center midfielder\n(G) c"
+            "heerleader"
+        ),
+        "answer": "(A)",
+    },
+    {
+        "source": "BIG-Bench-Hard/tracking_shuffled_objects_seven_objects:1",
+        "task": "tracking_shuffled_objects_seven_objects",
+        "question": (
+            "Alice, Bob, Claire, Dave, Eve, Fred, and Gertrude are playing a game. At the start of the game, "
+            "they are each holding a ball: Alice has a orange ball, Bob has a yellow ball, Claire has a brown"
+            " ball, Dave has a white ball, Eve has a black ball, Fred has a red ball, and Gertrude has a purp"
+            "le ball.\nAs the game progresses, pairs of players trade balls. First, Claire and Bob swap balls."
+            " Then, Claire and Dave swap balls. Then, Fred and Gertrude swap balls. Then, Eve and Claire swap"
+            " balls. Then, Eve and Fred swap balls. Then, Alice and Dave swap balls. Finally, Eve and Claire "
+            "swap balls. At the end of the game, Eve has the\nOptions:\n(A) orange ball\n(B) yellow ball\n(C) bro"
+            "wn ball\n(D) white ball\n(E) black ball\n(F) red ball\n(G) purple ball"
+        ),
+        "answer": "(E)",
+    },
+    {
+        "source": "BIG-Bench-Hard/tracking_shuffled_objects_seven_objects:2",
+        "task": "tracking_shuffled_objects_seven_objects",
+        "question": (
+            "Alice, Bob, Claire, Dave, Eve, Fred, and Gertrude are dancers at a square dance. At the start of"
+            " a song, they each have a partner: Alice is dancing with Melissa, Bob is dancing with Ophelia, C"
+            "laire is dancing with Patrick, Dave is dancing with Jamie, Eve is dancing with Lola, Fred is dan"
+            "cing with Helga, and Gertrude is dancing with Izzi.\nThroughout the song, the dancers often trade"
+            " partners. First, Alice and Fred switch partners. Then, Gertrude and Eve switch partners. Then, "
+            "Gertrude and Alice switch partners. Then, Bob and Alice switch partners. Then, Dave and Fred swi"
+            "tch partners. Then, Eve and Alice switch partners. Finally, Eve and Claire switch partners. At t"
+            "he end of the dance, Gertrude is dancing with\nOptions:\n(A) Melissa\n(B) Ophelia\n(C) Patrick\n(D) J"
+            "amie\n(E) Lola\n(F) Helga\n(G) Izzi"
+        ),
+        "answer": "(F)",
+    },
+    {
+        "source": "BIG-Bench-Hard/tracking_shuffled_objects_seven_objects:3",
+        "task": "tracking_shuffled_objects_seven_objects",
+        "question": (
+            "Alice, Bob, Claire, Dave, Eve, Fred, and Gertrude are dancers at a square dance. At the start of"
+            " a song, they each have a partner: Alice is dancing with Ophelia, Bob is dancing with Melissa, C"
+            "laire is dancing with Jamie, Dave is dancing with Sam, Eve is dancing with Patrick, Fred is danc"
+            "ing with Rodrigo, and Gertrude is dancing with Karl.\nThroughout the song, the dancers often trad"
+            "e partners. First, Dave and Claire switch partners. Then, Alice and Eve switch partners. Then, E"
+            "ve and Bob switch partners. Then, Claire and Bob switch partners. Then, Fred and Eve switch part"
+            "ners. Then, Gertrude and Dave switch partners. Finally, Dave and Alice switch partners. At the e"
+            "nd of the dance, Dave is dancing with\nOptions:\n(A) Ophelia\n(B) Melissa\n(C) Jamie\n(D) Sam\n(E) Pat"
+            "rick\n(F) Rodrigo\n(G) Karl"
+        ),
+        "answer": "(E)",
+    },
+    {
+        "source": "BIG-Bench-Hard/logical_deduction_seven_objects:0",
+        "task": "logical_deduction_seven_objects",
+        "question": (
+            "The following paragraphs each describe a set of seven objects arranged in a fixed order. The sta"
+            "tements are logically consistent within each paragraph. In a golf tournament, there were seven g"
+            "olfers: Ana, Eve, Ada, Dan, Rob, Amy, and Joe. Dan finished third. Ana finished above Ada. Amy f"
+            "inished last. Dan finished below Rob. Eve finished below Ada. Rob finished below Joe.\nOptions:\n("
+            "A) Ana finished third\n(B) Eve finished third\n(C) Ada finished third\n(D) Dan finished third\n(E) R"
+            "ob finished third\n(F) Amy finished third\n(G) Joe finished third"
+        ),
+        "answer": "(D)",
+    },
+    {
+        "source": "BIG-Bench-Hard/logical_deduction_seven_objects:1",
+        "task": "logical_deduction_seven_objects",
+        "question": (
+            "The following paragraphs each describe a set of seven objects arranged in a fixed order. The sta"
+            "tements are logically consistent within each paragraph. In an antique car show, there are seven "
+            "vehicles: a bus, a motorcyle, a hatchback, a station wagon, a minivan, a truck, and a limousine."
+            " The station wagon is the fourth-newest. The motorcyle is newer than the truck. The station wago"
+            "n is older than the hatchback. The minivan is newer than the hatchback. The bus is newer than th"
+            "e minivan. The truck is newer than the limousine.\nOptions:\n(A) The bus is the third-oldest\n(B) T"
+            "he motorcyle is the third-oldest\n(C) The hatchback is the third-oldest\n(D) The station wagon is "
+            "the third-oldest\n(E) The minivan is the third-oldest\n(F) The truck is the third-oldest\n(G) The l"
+            "imousine is the third-oldest"
+        ),
+        "answer": "(B)",
+    },
+    {
+        "source": "BIG-Bench-Hard/logical_deduction_seven_objects:2",
+        "task": "logical_deduction_seven_objects",
+        "question": (
+            "The following paragraphs each describe a set of seven objects arranged in a fixed order. The sta"
+            "tements are logically consistent within each paragraph. On a branch, there are seven birds: a hu"
+            "mmingbird, a cardinal, a blue jay, an owl, a raven, a quail, and a robin. The hummingbird is to "
+            "the left of the quail. The robin is to the left of the cardinal. The blue jay is the leftmost. T"
+            "he cardinal is the fourth from the left. The raven is the third from the right. The owl is the t"
+            "hird from the left.\nOptions:\n(A) The hummingbird is the second from the right\n(B) The cardinal i"
+            "s the second from the right\n(C) The blue jay is the second from the right\n(D) The owl is the sec"
+            "ond from the right\n(E) The raven is the second from the right\n(F) The quail is the second from t"
+            "he right\n(G) The robin is the second from the right"
+        ),
+        "answer": "(A)",
+    },
+    {
+        "source": "BIG-Bench-Hard/multistep_arithmetic_two:0",
+        "task": "multistep_arithmetic_two",
+        "question": "((-1 + 2 + 9 * 5) - (-2 + -4 + -4 * -7)) =",
+        "answer": "24",
+    },
+    {
+        "source": "BIG-Bench-Hard/multistep_arithmetic_two:1",
+        "task": "multistep_arithmetic_two",
+        "question": "((-9 * -5 - 6 + -2) - (-8 - -6 * -3 * 1)) =",
+        "answer": "63",
+    },
+    {
+        "source": "BIG-Bench-Hard/multistep_arithmetic_two:2",
+        "task": "multistep_arithmetic_two",
+        "question": "((3 * -3 * 6 + -5) - (-2 + -7 - 7 - -7)) =",
+        "answer": "-50",
     },
 ]

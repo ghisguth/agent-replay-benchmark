@@ -142,7 +142,7 @@ PRESETS = {
         "max_context": "full",
         "no_subagents": False,
         "turns": None,
-        "what": "20 GSM8K-Platinum arithmetic cases",
+        "what": "30 GSM8K-Platinum arithmetic cases, 20 base and 10 hard",
         "use": "quant-degradation canary: exact answers, near 100% when healthy",
     },
     "reasoning": {
@@ -150,7 +150,7 @@ PRESETS = {
         "max_context": "full",
         "no_subagents": False,
         "turns": None,
-        "what": "20 BIG-Bench-Hard logic cases",
+        "what": "30 BIG-Bench-Hard logic cases, 20 base and 10 hard",
         "use": "quant-degradation canary: exact answers, near 100% when healthy",
     },
     "canary": {
@@ -158,7 +158,7 @@ PRESETS = {
         "max_context": "full",
         "no_subagents": False,
         "turns": None,
-        "what": "40 cases, math plus reasoning",
+        "what": "60 cases, math plus reasoning, base and hard tier",
         "use": "quant-degradation canary in a minute or two",
     },
     "vision": {

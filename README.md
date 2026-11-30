@@ -110,13 +110,16 @@ gives; on another fixture a preset replays however many requests match its rule 
 | `sanity` | 10 generic cases (format, JSON, tools, math, recall) | 10 | – | does the model work at all |
 | `toolcall` | 16 tool-call cases (exact arguments, schema, restraint, results) | 16 | – | does the tool path work |
 | `depth` | 18 generated needle cases, 8k–192k nominal, one cold prefill each | 18 | – | recall at depth, cold prefill speed |
-| `math` | 20 GSM8K-Platinum arithmetic cases | 20 | – | quant-degradation canary |
-| `reasoning` | 20 BIG-Bench-Hard logic cases | 20 | – | quant-degradation canary |
-| `canary` | 40 cases, math plus reasoning | 40 | – | quant-degradation canary in a minute or two |
+| `math` | 30 GSM8K-Platinum arithmetic cases, 20 base and 10 hard | 30 | – | quant-degradation canary |
+| `reasoning` | 30 BIG-Bench-Hard logic cases, 20 base and 10 hard | 30 | – | quant-degradation canary |
+| `canary` | 60 cases, math plus reasoning, base and hard tier | 60 | – | quant-degradation canary in a minute or two |
 | `vision` | 5 synthetic-image cases and 6 real photos and screenshots (PNG, JPEG, EXIF) | 11 | – | does the server take images |
 
 `math`, `reasoning` and `canary` are saturated checks for a quant or kernel that broke arithmetic or logic: a healthy
-model scores near 100%, a damaged one visibly less, and the grade is an exact `FINAL: <answer>` line with no judge. See
+model scores near 100%, a damaged one visibly less, and the grade is an exact `FINAL: <answer>` line with no judge.
+Cases 01-20 of each domain are the base tier and 21-30 the hard tier (the longest GSM8K solutions, seven-object BBH
+puzzles and multistep arithmetic); the report shows a row per domain and tier. Every answer is capped at 8192 tokens
+whatever `--thinking` says: 0.2.1 results at the 4096 cap are not comparable for cases that were cut off. See
 [docs/fixtures.md](docs/fixtures.md#math-reasoning-and-canary-suites).
 
 ### Vision suite

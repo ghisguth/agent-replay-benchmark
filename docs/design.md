@@ -7,7 +7,7 @@ the rules and the invariants; this page keeps the reasons and the details.
 ## Layout
 - `replay_bench.py`: the CLI. `--suite NAME`: `smoke` (the first four sanity cases), `sanity` (ten generic cases
   graded by validators, no replay), `toolcall` (sixteen generic tool-call cases graded by validators, no replay),
-  `math`, `reasoning` and `canary` (twenty GSM8K-Platinum, twenty BIG-Bench-Hard and both: exact `FINAL:` answers,
+  `math`, `reasoning` and `canary` (thirty GSM8K-Platinum, thirty BIG-Bench-Hard and both: exact `FINAL:` answers,
   saturated quant-degradation checks, no replay; `bench/cases/canary.py`, data from `tools/build_canary_data.py`),
   `depth` (eighteen generated needle prompts from 8k to 192k nominal tokens, graded on the planted code, no replay;
   sizes are character-count estimates, 3.2 chars per token with digits under 6% of the haystack, and

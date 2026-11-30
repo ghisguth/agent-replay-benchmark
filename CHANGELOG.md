@@ -3,6 +3,18 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
+## [Unreleased]
+
+- Canary suites: 10 harder cases per domain. `math` is now 30 cases (`MT21`-`MT30`: the longest GSM8K-Platinum
+  solutions with a whole-number answer) and `reasoning` 30 (`RS21`-`RS30`: seven-object tracking and logical deduction,
+  and multistep arithmetic from BIG-Bench Hard); `canary` is 60. `MT01`-`RS20` are unchanged (a test pins their
+  text). Option answers now accept `(A)`-`(G)`, and multistep arithmetic is graded as an integer that may be negative.
+- The canary block has a row per domain and tier (Math base, Math hard, Reasoning base, Reasoning hard) and also shows
+  under `--suite math` and `--suite reasoning`; states from before the hard tier render their two base rows.
+- The answer cap of every canary case is 8192 tokens (was 4096), whatever `--thinking` says, recorded in the header's
+  `request`. 0.2.1 results at the 4096 cap are not comparable for cases that were cut off at it.
+- The hard tier has not been calibrated against real engines yet.
+
 ## [0.2.1] - 2026-11-30
 
 - Suites: `math` (GSM8K-Platinum), `reasoning` (BIG-Bench Hard) and `canary` (both), each with a preset of the same

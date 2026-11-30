@@ -1070,7 +1070,7 @@ def _anomaly_blocks(res, bres):
 
 
 def _suite_blocks(suite, all_res, comparison):
-    """The extra block of a suite that has one: the depth table, or the canary's math and reasoning rows. The suite
+    """The extra block of a suite that has one: the depth table, or the canary rows (domain and tier). The suite
     decides, so a smoke run never grows either."""
     base = comparison.base["results"] if comparison else None
     out = []

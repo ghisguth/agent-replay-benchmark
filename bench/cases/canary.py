@@ -2,16 +2,18 @@
 that breaks arithmetic or logic. A healthy model scores near 100%, a damaged one visibly less, and the grade is an
 exact answer, so no judge model is involved.
 
-`math` is 20 GSM8K-Platinum word problems, `reasoning` 20 BIG-Bench-Hard questions (five algorithmic tasks, four each),
-`canary` is both. The questions and gold answers are in canary_data.py, written by tools/build_canary_data.py from the
-upstream datasets (MIT licensed, THIRD_PARTY_NOTICES.md); this module only wraps them as cases and grades the answers.
+`math` is 30 GSM8K-Platinum word problems, `reasoning` 30 BIG-Bench-Hard questions, `canary` is both. Each domain has a
+base tier (cases 01-20: the longest-standing set, five BBH tasks four each) and a hard tier (21-30: the longest GSM8K
+solutions, and the seven-object and multistep-arithmetic BBH tasks); `tier(case_id)` says which. The questions and gold
+answers are in canary_data.py, written by tools/build_canary_data.py from the upstream datasets (MIT licensed,
+THIRD_PARTY_NOTICES.md); this module only wraps them as cases and grades the answers.
 
 Every prompt asks to end the reply with `FINAL: <answer>`. The last such line is the answer. Without one, a
 `\\boxed{...}` (math) or a last line that is nothing but the answer is read instead and a correct one is a WARN: the
 model knew the answer and ignored the format. An option task answered with the option's text (`FINAL: Jamie` for
 `(A) Jamie`) counts as that letter when exactly one option has that text.
 Anything else is a FAIL, and a wrong answer says `expected X, got Y`.
-The thinking switch is not forced (the model needs its scratchpad); `CANARY_ANSWER_CAP` is the token cap."""
+The thinking switch is not forced (the model needs its scratchpad); `CANARY_ANSWER_CAP` is the token cap (8192)."""
 
 import re
 from decimal import Decimal, InvalidOperation
@@ -24,11 +26,13 @@ MATH_SUITE, REASONING_SUITE, CANARY_SUITE = "math", "reasoning", "canary"
 CANARY_SUITES = (MATH_SUITE, REASONING_SUITE, CANARY_SUITE)
 
 MATH_PREFIX, REASONING_PREFIX = "MT", "RS"
+TIER_BASE, TIER_HARD = "base", "hard"
+BASE_PER_DOMAIN = 20  # cases 01-20 of a domain are the base tier, the rest the hard tier
 
 # max_tokens of every request, whatever --thinking says: a server or chat template may ignore the switch, and a cap
 # that cuts a reasoning model off would then read as damage to it. It goes in the run's `request_settings`, never
 # into a case.
-CANARY_ANSWER_CAP = 4096
+CANARY_ANSWER_CAP = 8192
 
 CASE_SYSTEM = "You are a careful assistant. Work through the problem step by step, then give the final answer."
 INSTRUCTION = "End your reply with a single line: FINAL: <answer>"
@@ -41,14 +45,17 @@ TASK_KINDS = {
     "web_of_lies": KIND_YESNO,
     "tracking_shuffled_objects_five_objects": KIND_OPTION,
     "logical_deduction_five_objects": KIND_OPTION,
+    "tracking_shuffled_objects_seven_objects": KIND_OPTION,
+    "logical_deduction_seven_objects": KIND_OPTION,
+    "multistep_arithmetic_two": KIND_NUMBER,
 }
 WORDS = {KIND_BOOL: ("true", "false"), KIND_YESNO: ("yes", "no")}
 
 FINAL_RE = re.compile(r"^[\s*_`>#-]*final(?:\s+answer)?\s*:\s*(.*)$", re.IGNORECASE)
 BOXED_RE = re.compile(r"\\boxed\{([^{}]*)\}")
 NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
-OPTION_RE = re.compile(r"\(([A-Ea-e])\)")
-OPTION_LINE_RE = re.compile(r"^\(([A-Ea-e])\)[ \t]+(.+?)[ \t]*$", re.MULTILINE)
+OPTION_RE = re.compile(r"\(([A-Ga-g])\)")
+OPTION_LINE_RE = re.compile(r"^\(([A-Ga-g])\)[ \t]+(.+?)[ \t]*$", re.MULTILINE)
 NOISE = "*_`$.\u2019'\" \t"
 
 
@@ -93,7 +100,7 @@ def normalize_choice(raw, kind):
             raise ValueError(", ".join("(%s)" % c for c in sorted(letters)))
         if letters:
             return "(%s)" % letters.pop()
-        return "(%s)" % text.upper() if re.fullmatch(r"[A-Ea-e]", text) else None
+        return "(%s)" % text.upper() if re.fullmatch(r"[A-Ga-g]", text) else None
     words = WORDS[kind]
     if text.lower() in words:
         return text.capitalize()
@@ -170,7 +177,7 @@ def check_answer(text, expected, kind, options=None):
     return True, ""
 
 
-def _case(case_id, type_, kind, entry):
+def _case(case_id, type_, kind, entry, number):
     expected = entry["answer"]
     options = option_texts(entry["question"]) if kind == KIND_OPTION else None
     return {
@@ -180,15 +187,16 @@ def _case(case_id, type_, kind, entry):
         "prompt": "%s\n\n%s" % (entry["question"], INSTRUCTION),
         "is_json": False,
         "source": entry["source"],
+        "tier": TIER_BASE if number <= BASE_PER_DOMAIN else TIER_HARD,
         "expected": expected,
         "validator": lambda text, _metrics=None, e=expected, k=kind, o=options: check_answer(text, e, k, o),
     }
 
 
-MATH_CASES = [_case("%s%02d" % (MATH_PREFIX, i), "Math (GSM8K-Platinum)", KIND_NUMBER, entry)
+MATH_CASES = [_case("%s%02d" % (MATH_PREFIX, i), "Math (GSM8K-Platinum)", KIND_NUMBER, entry, i)
               for i, entry in enumerate(MATH_DATA, 1)]
 REASONING_CASES = [_case("%s%02d" % (REASONING_PREFIX, i), "Reasoning (BBH %s)" % entry["task"],
-                         TASK_KINDS[entry["task"]], entry)
+                         TASK_KINDS[entry["task"]], entry, i)
                    for i, entry in enumerate(REASONING_DATA, 1)]
 CANARY_CASES = MATH_CASES + REASONING_CASES
 
@@ -201,6 +209,12 @@ def category(case_id):
     if tc is None:
         return None
     return MATH_SUITE if case_id.startswith(MATH_PREFIX) else REASONING_SUITE
+
+
+def tier(case_id):
+    """`TIER_BASE` or `TIER_HARD` for the id of one of these cases, else None."""
+    tc = CASES_BY_ID.get(case_id)
+    return tc["tier"] if tc else None
 
 
 def regrade(results):

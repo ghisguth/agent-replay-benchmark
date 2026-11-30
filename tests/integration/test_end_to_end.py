@@ -188,23 +188,26 @@ class EndToEnd(unittest.TestCase):
     def test_math_reasoning_and_canary_all_pass_on_the_mock(self):
         # the mock answers every MT and RS prompt with the case's own gold answer (tools/mock_server.py)
         srv = self.server()
-        for suite, n in (("math", 20), ("reasoning", 20), ("canary", 40)):
+        for suite, n in (("math", 30), ("reasoning", 30), ("canary", 60)):
             state = self.path("%s.jsonl" % suite)
             r = self.run_ok(srv, "--suite", suite, "--state-file", state)
             recs = read_state(state)
             self.assertEqual(recs[0]["suite"], suite)
-            self.assertEqual(recs[0]["request"]["max_tokens"], 4096)
+            self.assertEqual(recs[0]["request"]["max_tokens"], 8192)
             results = of_type(recs, "result")
             self.assertEqual([x["eval_result"] for x in results], ["PASS"] * n, suite)
-            self.assertEqual("\u25b8 Canary" in r.stdout, suite == "canary", suite)
+            self.assertIn("\u25b8 Canary", r.stdout, suite)
+            self.assertIn("Math base" if suite != "reasoning" else "Reasoning hard", r.stdout, suite)
             shown = self.run_ok(srv, "--state", state)  # a saved state regrades with the current validators
             self.assertIn("MT01" if suite != "reasoning" else "RS01", shown.stdout)
 
-    def test_canary_cap_is_4096_with_thinking_off(self):
+    def test_canary_cap_is_8192_with_thinking_off_on_and_unset(self):
         srv = self.server()
-        state = self.path("canary-off.jsonl")
-        self.run_ok(srv, "--suite", "math", "--thinking", "off", "--state-file", state)
-        self.assertEqual(read_state(state)[0]["request"]["max_tokens"], 4096)
+        for thinking in ("off", "on", None):
+            state = self.path("canary-%s.jsonl" % thinking)
+            extra = ("--thinking", thinking) if thinking else ()
+            self.run_ok(srv, "--suite", "math", *extra, "--state-file", state)
+            self.assertEqual(read_state(state)[0]["request"]["max_tokens"], 8192, thinking)
 
     def test_canary_break_fails_one_math_and_one_reasoning_case_and_the_gate_exits_3(self):
         srv = self.server(extra=("--break", "canary"))

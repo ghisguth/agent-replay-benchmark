@@ -736,7 +736,7 @@ def _main(argv=None):
     if mode == "depth" and args.thinking is None:
         args.thinking = "off"
     # The math, reasoning and canary suites leave thinking as given, on purpose: a model needs its scratchpad to reach
-    # the near-100% they expect. Their cap is 4096 tokens either way (cases/canary.py).
+    # the near-100% they expect. Their cap is 8192 tokens either way (cases/canary.py).
 
     gate_failed = run_benchmark(
         mode,
