@@ -192,17 +192,31 @@ def is_cache_miss(r):
     return expected >= CACHE_MISS_MIN_EXPECTED and cached is not None and cached < CACHE_MISS_RATIO * expected
 
 
+def server_prefill_tps(r):
+    """The server's own prefill tok/s of a result, or None. Also None under MIN_NEW_TOKENS new tokens, however exact
+    the server's clock: over a handful of tokens (a cache hit) the figure times the request's fixed cost, not prefill.
+    The state keeps what the server sent; this is the one place that decides whether it is a prefill speed."""
+    tps = r.get("native_prefill_tps")
+    return float(tps) if tps is not None and new_tokens(r) >= MIN_NEW_TOKENS else None
+
+
+def has_prefill_to_time(r):
+    """True when a result prefilled at least MIN_NEW_TOKENS new tokens, so a missing prefill speed is a gap."""
+    return new_tokens(r) >= MIN_NEW_TOKENS
+
+
 def request_prefill_speed(r):
-    """(speed, is_estimate) for a result: native_prefill_tps if present, else client-clock prefill tok/s.
-    Returns (None, False) if neither is available, or when the new tokens are under MIN_NEW_TOKENS.
-    """
+    """(speed, is_estimate) for a result: the server's prefill speed if present, else client-clock prefill tok/s.
+    (None, False) under MIN_NEW_TOKENS new tokens, from either source: a (nearly) fully cached request has no prefill
+    to time."""
+    if not has_prefill_to_time(r):
+        return None, False
     if r.get("native_prefill_tps") is not None:
-        return float(r["native_prefill_tps"]), False
-    prompt = r.get("prompt_tokens")
+        return server_prefill_tps(r), False
     ttft = r.get("ttft_ms")
-    if prompt is not None and ttft is not None and ttft > 0 and new_tokens(r) >= MIN_NEW_TOKENS:
+    if r.get("prompt_tokens") is not None and ttft is not None and ttft > 0:
         return (new_tokens(r) * 1000.0) / ttft, True
-    return None, False  # a (nearly) fully cached request has no prefill to time
+    return None, False
 
 
 class CaseLayout:
@@ -262,9 +276,9 @@ class CaseLayout:
             if pre is not None:
                 pre_text = ("~" if pre_est else "") + F.flt(pre)
                 out.append(Cell(pre_text, F.speed_style(pre, F.PREFILL_TPS)))
-            elif is_ok:
+            elif is_ok and has_prefill_to_time(m):  # a prefill to time, and no speed for it
                 out.append(Cell("⚠", "warn"))
-            else:
+            else:  # failed, or (nearly) fully cached: nothing to time
                 out.append(Cell(F.DASH, "dim"))
 
         if self.base:
@@ -836,6 +850,11 @@ def _median_native_speed(rs, key):
     return F.p50(sorted(r[key] for r in rs if r.get(key) is not None))
 
 
+def median_server_prefill(rs):
+    """Median of the server's prefill speeds over the results that prefilled enough to time (server_prefill_tps)."""
+    return F.p50(sorted(v for v in map(server_prefill_tps, rs) if v is not None))
+
+
 def reasoning_stats(ran):
     """Return ``{"share_pct", "est", "tok_p50", "tok_p90"}`` over non-SKIP results ``ran``.
 
@@ -885,7 +904,7 @@ def breakdown_data(results, base_results=None):
         counts = verdict_counts(part)
         ran = [r for r in part if r.get("eval_result") != "SKIP"]
         p50_dec = _median_native_speed(ran, "native_decode_tps")
-        p50_pre = _median_native_speed(ran, "native_prefill_tps")
+        p50_pre = median_server_prefill(ran)
         rs = reasoning_stats(ran)
         ctx_ok = sum((r["context"].get("edit_ok") or 0) + (r["context"].get("path_ok") or 0)
                      for r in ran if isinstance(r.get("context"), dict) and not r.get("error"))
@@ -921,7 +940,7 @@ def breakdown_data(results, base_results=None):
             base_part = [base_by_id[r["id"]] for r in part if r.get("id") in base_by_id]
             base_ran = [b for b in base_part if b.get("eval_result") != "SKIP"]
             entry["base_decode_tps_p50"] = _median_native_speed(base_ran, "native_decode_tps")
-            entry["base_prefill_tps_p50"] = _median_native_speed(base_ran, "native_prefill_tps")
+            entry["base_prefill_tps_p50"] = median_server_prefill(base_ran)
         rows.append(entry)
     return rows
 

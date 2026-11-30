@@ -183,7 +183,9 @@ summaries.
    - `In` / `Out`: Prompt tokens and generated output tokens.
    - `C%`: Prompt cache hit percentage (`cached_tokens / prompt_tokens`).
    - `Decode`: Generation speed in tokens/second (server reported if available, else client clock).
-   - `Prefill`: Prompt processing speed in tokens/second.
+   - `Prefill`: Prompt processing speed in tokens/second, over the new (uncached) tokens. A dim `–` means fewer
+     than 17 new tokens (a cache hit): too few to time, so the request is left out of every prefill median;
+     `⚠` means a real prefill with no speed from either the server or the client clock.
    - `Verdict`: `PASS`, `WARN`, `FAIL`, or `SKIP`.
    - `Reason / Preview`: Failure/warning details or a preview snippet of the generation.
 2. **Metrics Table**:

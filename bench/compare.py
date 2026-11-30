@@ -169,7 +169,7 @@ def stats(results):
         F.pct([r.get("native_decode_tps") for r in ran], q) for q in (0.25, 0.75)
     )
     s["native_dec_p50"] = F.pct([r.get("native_decode_tps") for r in ran], 0.5)
-    s["native_pre_p50"] = F.pct([r.get("native_prefill_tps") for r in ran], 0.5)
+    s["native_pre_p50"] = F.pct([R.server_prefill_tps(r) for r in ran], 0.5)  # cache hits have no prefill speed
     drafts = [d for d in map(R.draft_counts, ran) if d]
     s["draft_acc"] = 100 * sum(d[1] for d in drafts) / sum(d[0] for d in drafts) if drafts else None
     rs = R.reasoning_stats(ran)

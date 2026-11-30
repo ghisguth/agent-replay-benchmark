@@ -224,13 +224,18 @@ class TestNormalizeMtplx(unittest.TestCase):
 
 
 class TestFinalize(unittest.TestCase):
-    def test_cache_hit_drops_prefill_speed(self):
+    def test_cache_hit_keeps_the_servers_figure_and_the_report_drops_it(self):
+        # The live run used to drop it under 10 new tokens while a reloaded state recomputed it from the timings, so
+        # the two showed different tables. Now the state keeps what the server sent, and one rule decides the speed.
+        from bench import results
         acc = telemetry.init_acc()
         acc["prompt_tokens"] = 1000
-        acc["cached_tokens"] = 995  # only 5 uncached (<10)
+        acc["cached_tokens"] = 995  # only 5 uncached
         acc["native_prefill_tps"] = 50000.0  # absurd KV illusion
         telemetry.finalize(acc, total_duration=1.0, ttft=0.1, token_count=5)
-        self.assertIsNone(acc["native_prefill_tps"])
+        self.assertEqual(acc["native_prefill_tps"], 50000.0)
+        self.assertIsNone(results.server_prefill_tps(
+            {"prompt_tokens": 1000, "cached_tokens": 995, "native_prefill_tps": acc["native_prefill_tps"]}))
 
     def test_cache_miss_keeps_prefill_speed(self):
         acc = telemetry.init_acc()

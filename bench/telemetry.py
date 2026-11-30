@@ -406,18 +406,14 @@ def drop_nonpositive_native(acc):
 
 
 def finalize(acc, total_duration, ttft=None, token_count=0):
-    """Post-stream adjustments: derive ttft fallback, drop cache-hit prefill, estimate kapitsa decode speed.
+    """Post-stream adjustments: derive ttft fallback, estimate kapitsa decode speed. The server's prefill speed is
+    kept as sent, however few tokens were new: results.server_prefill_tps decides whether it is a speed.
 
     Returns the updated ttft (seconds).
     """
     drop_nonpositive_native(acc)
     if ttft is None and acc.get("native_ttft_ms") is not None:
         ttft = acc["native_ttft_ms"] / 1000.0
-
-    prompt_tokens = acc.get("prompt_tokens", 0)
-    cached_tokens = acc.get("cached_tokens") or 0
-    if acc.get("native_prefill_tps") is not None and prompt_tokens > 0 and (prompt_tokens - cached_tokens) < 10:
-        acc["native_prefill_tps"] = None
 
     if acc.get("is_kapitsa") and acc.get("native_decode_tps") is None and ttft is not None:
         decode_duration = total_duration - ttft

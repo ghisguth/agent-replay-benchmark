@@ -362,7 +362,7 @@ class DeltaHelperTests(unittest.TestCase):
         c = R.delta_cell(120, 100, "up", approx=True)
         self.assertEqual((str(c), c.style), ("~+20.0%", "dim"))
         layout = R.CaseLayout(True, base=True)
-        native = {"total_ms": 1000, "native_decode_tps": 20.0, "native_prefill_tps": 100.0}
+        native = {"total_ms": 1000, "native_decode_tps": 20.0, "native_prefill_tps": 100.0, "prompt_tokens": 100}
         est = {"total_ms": 1000, "tokens": 20, "ttft_ms": 500, "prompt_tokens": 100}  # ~40 decode, ~200 prefill
         cells = layout.delta_cells(est, native)
         self.assertEqual([str(x) for x in cells[1:]], ["~+100.0%", "~+100.0%"])

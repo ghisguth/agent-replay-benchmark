@@ -66,15 +66,16 @@ def note_finished(tc, metrics, hist):
         return
     key = (tc.get("stream"), tc.get("epoch"))
     tokens = metrics.get("prompt_tokens") or replay_cases.need_tokens(tc)
-    tps = metrics.get("native_prefill_tps")
-    if not (tps and tps > 0):
+    if metrics.get("native_prefill_tps") is not None:  # the server's figure, a speed only over enough new tokens
+        tps = R.server_prefill_tps(metrics)
+    else:
         # The server reports no prefill speed (LM Studio, Ollama, vLLM): the client clock, over the tokens prefill_estimate
         # would expect to be new (cached as reported, else the previous turn's prompt).
         cached = metrics.get("cached_tokens")
         if cached is None:
             cached = 0 if tc.get("kind") == "compaction" else min(tokens, hist["prev"].get(key, 0))
         ttft = (metrics.get("ttft_ms") or 0) / 1000
-        tps = (tokens - cached) / ttft if ttft > 0 and tokens - cached >= 10 else None
+        tps = (tokens - cached) / ttft if ttft > 0 and tokens - cached >= R.MIN_NEW_TOKENS else None
     if tps and tps > 0:
         hist["tps"].append(tps)
     if tc.get("kind") != "compaction":

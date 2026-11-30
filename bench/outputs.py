@@ -43,6 +43,8 @@ def legend(shows_delta, spec=False, width=None, est=False):
                     "P/W/F = PASS/WARN/FAIL counts", "k = 1024 (context sizes, prompt and append sizes)"]),
         "case table: Decode / Prefill are the server's own tok/s; Total row: TTFT, Time, In and Out are sums "
         "(TTFT = time spent waiting for first tokens), Decode and Prefill are medians, C% is cached ÷ prompt.",
+        "Prefill – = fewer than %d new tokens (a cache hit): no prefill to time; such requests are left out of every "
+        "prefill median." % R.MIN_NEW_TOKENS,
         "~ = measured on the client clock (the server reports no speed of its own).",
         "Metrics, context and comparison tables use the client clock: decode tok/s = output tokens ÷ (request time − TTFT),",
         "end-to-end = output tokens ÷ request time, prefill = new prompt tokens ÷ TTFT (native = the server's own figures).",

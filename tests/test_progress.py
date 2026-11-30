@@ -375,10 +375,21 @@ class Estimate(unittest.TestCase):
         runner.note_finished(TC, {"native_prefill_tps": 250.0, "prompt_tokens": 51000, "eval_result": "PASS"}, h)
         runner.note_finished(TC, {"error": "x"}, h)
         runner.note_finished(TC, {"eval_result": "SKIP", "native_prefill_tps": 9}, h)
-        runner.note_finished(dict(TC, kind="compaction"), {"native_prefill_tps": 100.0, "prompt_tokens": 7}, h)
+        runner.note_finished(dict(TC, kind="compaction"), {"native_prefill_tps": 100.0, "prompt_tokens": 7000}, h)
         self.assertEqual(h["tps"], [250.0, 100.0])
         self.assertEqual(h["prev"], {("main", 0): 51000})
 
+    def test_a_cache_hit_does_not_feed_the_prefill_estimate(self):
+        # 3 new tokens timed by the server: the request's fixed cost, not a prefill speed for the next estimate
+        h = self.hist()
+        runner.note_finished(TC, {"native_prefill_tps": 37.0, "prompt_tokens": 291, "cached_tokens": 288,
+                                  "eval_result": "PASS"}, h)
+        runner.note_finished(TC, {"prompt_tokens": 300, "cached_tokens": 288, "ttft_ms": 100,
+                                  "eval_result": "PASS"}, h)  # 12 new tokens on the client clock
+        self.assertEqual(h["tps"], [])
+        runner.note_finished(TC, {"native_prefill_tps": 400.0, "prompt_tokens": 305, "cached_tokens": 288,
+                                  "eval_result": "PASS"}, h)  # 17 new tokens: a speed
+        self.assertEqual(h["tps"], [400.0])
 
     def test_server_without_prefill_speed_feeds_the_client_clock_speed(self):
         # LM Studio: native decode and TTFT only, no cache figure: new tokens = prompt - the previous turn's prompt
