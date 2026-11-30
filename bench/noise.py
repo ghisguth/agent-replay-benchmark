@@ -9,7 +9,7 @@ from . import results as R
 from .cases import grading
 from .colors import Clr
 from .report import Cell, Line, Note, Table
-from .utils import UserError, is_case_suite, same_suite
+from .utils import UserError, is_case_suite, same_suite, state_stem
 
 # Version of the noise-floor file format (`--noise-floor FILE`), independent of the state file schema.
 FLOOR_SCHEMA = 1
@@ -63,7 +63,7 @@ def _build_run_entry(path, stem, index, header, results):
 def run_from_target(target, results, path=""):
     """Build a run entry for `measure()` from an in-memory target dict and its results."""
     h = target.get("header") or {}
-    stem = os.path.splitext(os.path.basename(path))[0] if path else (target.get("name") or "run")
+    stem = state_stem(os.path.basename(path)) if path else (target.get("name") or "run")
     entry = _build_run_entry(path or "", stem, 0, h, results)
     entry["label"] = R.pass_label(target.get("repeat")) or h.get("model") or target.get("name") or "run"
     return entry
@@ -84,7 +84,7 @@ def read_run_blocks(paths_or_args, user_labels=None, on_error=None):
             if isinstance(e, UserError):
                 raise
             raise UserError(str(e))
-        stem = os.path.splitext(os.path.basename(p))[0]
+        stem = state_stem(os.path.basename(p))
         for idx, b in enumerate(blocks):
             raw_runs.append(_build_run_entry(p, stem, idx, b.get("header"), b.get("results")))
     return raw_runs

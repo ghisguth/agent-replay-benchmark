@@ -89,6 +89,18 @@ class NoiseMeasurement(unittest.TestCase):
             code = noise_floor.main(list(argv))
         return code, out.getvalue(), err.getvalue()
 
+    def test_label_by_stem_of_a_gzipped_state(self):
+        refs = os.path.join(ROOT, "fixtures", "refs")
+        src = os.path.join(refs, sorted(f for f in os.listdir(refs) if f.endswith(".jsonl.gz"))[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = os.path.join(tmp, "mine.jsonl.gz")
+            with open(src, "rb") as f, open(dst, "wb") as g:
+                g.write(f.read())
+            runs = noise.read_run_blocks([dst])
+            self.assertEqual(runs[0]["stem"], "mine")
+            noise.assign_run_labels(runs, {"mine": "NAME"})
+            self.assertEqual(runs[0]["label"], "NAME")
+
     def test_three_identical_runs_give_full_agreement_and_all_stable(self):
         base = [
             _res("R001_main_e0_t000", [_call("read", path="a.py")], prompt_tokens=1000),
