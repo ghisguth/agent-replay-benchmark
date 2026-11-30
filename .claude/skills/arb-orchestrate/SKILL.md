@@ -10,9 +10,11 @@ give each subagent a complete brief, check what it hands back, and report the tr
 
 ## 0. Start
 - `git status --porcelain` must be empty and `.venv/bin/python` must exist; else stop and say why.
-- `C=$(basename "$(git rev-parse --show-toplevel)")`. Batch id `B=<yyyymmdd-hhmm>`; batch dir
-  `BDIR=/tmp/agent-replay-benchmark/$C/runs/batch-$B`; briefs go to `/tmp/agent-replay-benchmark/$C/briefs/`.
-  Record `git rev-parse HEAD` in the batch dir as the batch base.
+- `C=$(basename "$(git rev-parse --show-toplevel)")`. Batch id `B=<yyyymmdd-hhmm>`. Run
+  `make start-task NAME=batch-$B`: it records HEAD as BASE, clears the last task's markers, makes the work folders
+  and prints the batch dir as its `R=` line (`BDIR`); briefs go to `/tmp/agent-replay-benchmark/$C/briefs/`.
+  Record `git rev-parse HEAD` in the batch dir as the batch base: each implementer's own `make start-task`
+  moves the recorded BASE on, so the end of batch passes `BASE=<batch base>` explicitly.
 - Write `plan.md` in the batch dir: one line per item, in the given order, status `todo`. Items are:
   - **Spec items**: each spec file path, in the order given.
   - **Fix items**: each numbered issue. For each, find the commit that introduced the code at fault

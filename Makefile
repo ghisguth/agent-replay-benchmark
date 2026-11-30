@@ -11,7 +11,7 @@ ARGS     ?=
 
 .DEFAULT_GOAL := help
 .PHONY: smoke triage add-ref add-sample help bootstrap test integration lint coverage clean distclean
-.PHONY: check check-task check-release
+.PHONY: start-task check check-task check-release check-docker
 
 help: ## Show this help
 	@awk '\
@@ -76,7 +76,14 @@ coverage: ## Unit + integration tests under coverage.py (dev extra): per-module 
 lint: ## ruff check (skipped when ruff is not installed)
 	@if [ -n "$(RUFF)" ]; then $(RUFF) check .; else echo "ruff not found: run 'make bootstrap' or install ruff"; fi
 
+# `make check-docker` images: the python versions of the container CI job (.github/workflows/ci.yml)
+CI_PYTHONS ?= 3.9 3.13
+
 ##@ ✅ Checks (changes are judged on the lines added since BASE; old code is grandfathered)
+start-task: ## Start a task: clean tree, HEAD recorded as BASE, last task's markers cleared, work folders made
+##  NAME=run-id  (also makes runs/<NAME>/ and prints it as R=)  BASE=sha  (record that commit instead of HEAD)
+	$(PYTHON) tools/check.py start $(if $(BASE),--base $(BASE)) $(if $(NAME),--name '$(NAME)')
+
 check: ## Quick checks on the change since BASE (seconds): ruff, style gate, history, content
 ##  BASE=sha  (default: the sha recorded by `tools/check.py start`, else the merge base with main)
 ##  V=1  every finding, not 10 per check
@@ -89,6 +96,10 @@ check-task: ## Everything a task needs before it is done (minutes): check, tests
 check-release: ## Before shipping: check-task from main, no fixups, version
 ##  EXPECT_CHANGES=verdicts,reasons,json,cases  V=1  all findings
 	$(PYTHON) tools/check.py release $(if $(EXPECT_CHANGES),--expect-changes $(EXPECT_CHANGES)) $(if $(V),-v)
+
+check-docker: ## The Linux CI container job on HEAD, in Docker: lint, unit, integration, ASCII console, install
+##  CI_PYTHONS='3.9 3.13'  (python:<v>-slim images)  a fresh clone of HEAD: commit first, uncommitted work is left out
+	sh tools/ci_docker.sh $(CI_PYTHONS)
 
 ##@ 🚀 Runs (ask before running against a server someone else is using)
 smoke: ## Smoke suite against a server

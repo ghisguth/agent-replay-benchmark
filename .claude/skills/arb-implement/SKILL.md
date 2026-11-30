@@ -35,9 +35,10 @@ You implement ONE task and prove it. Anything else you notice goes under "Found,
   `make check-task BASE=$GROUP_BASE` once after the last commit (step 7), logging to the last brief's
   `$R/check-task.log`, then the Done-when proofs and one report per brief at HEAD (each report names that log).
 - If the brief lists **Decisions for the user**, stop and print them. You make no design calls.
-- `git status --porcelain` must be empty, else stop: someone else's work is in the tree.
-- Run id = the brief's file name without `.md`. Run dir: `R=/tmp/agent-replay-benchmark/$C/runs/<run id>`;
-  `mkdir -p $R`. Record the base: `.venv/bin/python tools/check.py start` (writes HEAD as BASE).
+- Run id = the brief's file name without `.md`. Start the task with `make start-task NAME=<run id>`: it refuses a
+  dirty tree (stop: someone else's work is in the tree), records HEAD as BASE, clears the previous task's
+  `check-task.pass` and `code-go`, makes the work folders and prints the run dir as its `R=` line; use that
+  path as `$R`.
 - `.venv/bin/python` must exist (`make bootstrap` otherwise). Never run bare `python3`: it is the system 3.9.
 
 ## 1. Read
@@ -74,7 +75,7 @@ commit `<area>: <subject>`; a fix is `git commit --fixup=<sha>`. Later correctio
 task commit, each made only after `make check` is green again. Never amend, rebase, reset, squash or push.
 
 ## 5. Base
-BASE is the sha `tools/check.py start` recorded: `cat "$(git rev-parse --git-path arb)/base"`. Diffs below are
+BASE is the sha `make start-task` recorded: `cat "$(git rev-parse --git-path arb)/base"`. Diffs below are
 against it. Do not spawn the falsifier on a red check.
 
 ## 6. CODE pass (new spec items or when asked; otherwise skip to 7)
@@ -99,6 +100,10 @@ redirection: `make check-task >"$R/check-task.log" 2>&1`. It takes about 5 minut
 or in the background and wait for it to finish (Claude Code: `run_in_background`, then the completion notice); never
 poll it. Red: fix (`--fixup`), and if production code (`bench/`, `tools/`, `replay_bench.py`) changed after a CODE
 pass, go back to step 4 and a new CODE pass.
+When the change touches CI (`.github/`, `tools/ci_*.sh`), packaging, or code that depends on the Python version
+or the platform, also run `make check-docker` once after check-task (the Linux CI container job on HEAD, in
+Docker, python 3.9 and 3.13; about 10 minutes, same rules as check-task) and paste its last line under Proof.
+No running Docker: say so in the report instead.
 
 ## 8. Report
 Every tier writes the full report to `$R/report.md`. When a CODE pass ran,

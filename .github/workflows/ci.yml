@@ -20,28 +20,18 @@ jobs:
       - name: Install git
         run: apt-get update && apt-get install -y --no-install-recommends git
       - uses: actions/checkout@v4
-      # Lint once, on the newest container job: the rules do not depend on the interpreter.
-      - name: Install ruff
-        if: matrix.python-version == '3.13'
-        run: pip install ruff==0.17.6
+      # The steps live in tools/ci_container.sh, so `make check-docker` runs the same commands locally. Lint and the
+      # ASCII-console run happen once, on python 3.13 (the script skips them on the other image).
       - name: Lint
-        if: matrix.python-version == '3.13'
-        run: ruff check .
+        run: sh tools/ci_container.sh lint
       - name: Unit tests
-        run: python -m unittest discover -s tests
+        run: sh tools/ci_container.sh unit
       - name: Integration tests (mock server on 127.0.0.1)
-        run: python -m unittest discover -s tests/integration
-      # A console that cannot encode the box-drawing characters must get degraded output, not UnicodeEncodeError.
+        run: sh tools/ci_container.sh integration
       - name: Unit tests with an ASCII console
-        if: matrix.python-version == '3.13'
-        run: python -m unittest discover -s tests
-        env:
-          PYTHONIOENCODING: ascii
+        run: sh tools/ci_container.sh ascii
       - name: Install and dry run
-        run: |
-          pip install .
-          cd /tmp
-          replay-bench --dry-run --preset quickstart
+        run: sh tools/ci_container.sh install
 
   # The other interpreters and operating systems, from the runner images (the containers above cover 3.9 and 3.13).
   host:

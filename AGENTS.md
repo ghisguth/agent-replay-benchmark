@@ -152,8 +152,10 @@ results. A CODE falsifier pass runs only for new spec items or when asked, and `
 missing proof; wording nits go under Observations. Up to 4 consecutive fix items form one implementer run whatever
 their `--fixup` target, one commit each: `make check` and the item's tests per item, `make check-task` per group and at
 batch end. Subagent definitions: `.claude/agents/`, `.agents/agents/`, `.omp/agents/` (Antigravity mechanics live only
-in `.agents/agents/*/agent.md`). Run files, briefs and worktrees live in `/tmp/agent-replay-benchmark/<checkout>/`
-(`runs/`, `briefs/`, `worktrees/`; `cache/` is shared), stamps in `$(git rev-parse --git-path arb)`.
+in `.agents/agents/*/agent.md`). `make start-task NAME=<run id>` starts every task: clean tree, HEAD recorded as
+BASE, the last task's markers cleared, folders made, the run dir printed as `R=`. Run files, briefs and worktrees
+live in `/tmp/agent-replay-benchmark/<checkout>/` (`runs/`, `briefs/`, `worktrees/`; `cache/` is shared), stamps
+in `$(git rev-parse --git-path arb)`.
 
 Check levels (`tools/check.py`; style, history and content checks look only at lines added since BASE, so old code
 is grandfathered and new code must be clean):
@@ -164,6 +166,9 @@ is grandfathered and new code must be clean):
 - `make check-task` (minutes, before a task is done): `check`, all tests with zero failures (also under the system
   Python 3.9 when present), integration, a clean tree after the tests, new tests failing at BASE, verdict, reason
   and JSON invariants against BASE (`EXPECT_CHANGES=verdicts,reasons,json,cases` to allow them), and the autosquash.
+- `make check-docker` (about 10 minutes, needs Docker): the Linux CI container job on a fresh clone of HEAD in the
+  same `python:3.9-slim` and `python:3.13-slim` images; CI and it both run `tools/ci_container.sh`. Run it for
+  changes to CI, packaging or Python-version- or platform-dependent code. macOS and Windows have no local run.
 - `make check-release` (before shipping): `check-task` from `main`, no fixups left, versions.
 There are no warnings: a finding fails or is an INFO note, and an old problem on a line you touch is yours. A
 `# noqa: CODE` needs a reason after the code; a test that passes at BASE needs `# passes-at-base: <reason>`; a

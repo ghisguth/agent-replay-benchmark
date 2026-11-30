@@ -1,7 +1,10 @@
 """Mechanical gate for a change: style, history and content checks on the lines ADDED since a BASE commit.
 
 Usage: check.py COMMAND [--base SHA] [options]       (exit 0 green, 1 a check failed, 2 usage error)
-  start [--base SHA]          write BASE (default HEAD) to <git dir>/arb/base; refuses a dirty tree
+  start [--base SHA] [--name ID]
+                              start a task (`make start-task`): refuse a dirty tree, write BASE (default HEAD) to
+                              <git dir>/arb/base, clear the last task's check-task.pass and code-go, make the work
+                              folders (runs/, briefs/, worktrees/) and, with --name, the run dir runs/ID/ (printed R=)
   quick                       seconds: repo ruff, strict ruff, noqa and markdown hygiene, AST checks, history, content
   task [--expect-changes K]   minutes: quick, then tests (3.15 and 3.9), integration, tree unchanged, build_checks,
                               tests fail at BASE, invariants against BASE, autosquash; writes arb/check-task.pass
@@ -40,7 +43,11 @@ sys.path.insert(0, ROOT)
 from bench.colors import Clr, configure  # noqa: E402 sys.path is set above
 
 CACHE_DIR = "/tmp/agent-replay-benchmark/cache"
-WORK_DIR = os.path.join("/tmp/agent-replay-benchmark", os.path.basename(ROOT), "worktrees")
+WORK_ROOT = "/tmp/agent-replay-benchmark"  # <checkout name>/{runs,briefs,worktrees} below it; cache/ is shared
+WORK_DIR = os.path.join(WORK_ROOT, os.path.basename(ROOT), "worktrees")
+TASK_FOLDERS = ("runs", "briefs", "worktrees")
+TASK_MARKERS = ("check-task.pass", "code-go")  # what the previous task left in the arb folder
+RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 STRICT_CONFIG = os.path.join(ROOT, "tools", "ruff-strict.toml")
 
 SUBJECT = re.compile(r"^(fixup! |squash! )?(replay|grading|compare|tools|docs|tests|fixture|state|transport|backend"
@@ -1712,8 +1719,9 @@ def build_parser():
     """The command line."""
     parser = argparse.ArgumentParser(prog="check.py", description="Mechanical gate for a change since BASE.")
     sub = parser.add_subparsers(dest="command", required=True)
-    start = sub.add_parser("start", help="record BASE (default HEAD)")
+    start = sub.add_parser("start", help="start a task: record BASE (default HEAD), clear old markers, make folders")
     start.add_argument("--base", help="commit to record instead of HEAD")
+    start.add_argument("--name", help="run id (a brief's file name without .md): also make runs/<name>/")
     for name in ("quick", "task", "release"):
         cmd = sub.add_parser(name, help="%s level checks" % name)
         cmd.add_argument("--base", help="BASE commit (else env BASE, the recorded one, merge-base with main; "
@@ -1730,13 +1738,31 @@ def build_parser():
 
 
 def command_start(repo, args):
-    """check.py start: record BASE."""
+    """check.py start (`make start-task`): record BASE, clear the previous task's markers, make the work folders."""
+    name = args.name
+    if name and not RUN_ID.match(name):
+        raise UsageError("run id %r: use letters, digits, '.', '_' and '-' (a brief's file name without .md)" % name)
     if is_dirty(repo):
         sys.stdout.write("check: refusing to start on a dirty tree (commit or stash first)\n")
         return 1
     sha = resolve_base(repo, args.base or "HEAD", {})[0]
     write_arb(repo, "base", sha)
-    sys.stdout.write("check: BASE recorded as %s\n" % sha)
+    branch = git(repo, "branch", "--show-current").stdout.strip() or "detached HEAD"
+    sys.stdout.write("check: BASE recorded as %s (%s)\n" % (sha, branch))
+    cleared = [m for m in TASK_MARKERS if os.path.isfile(arb_file(repo, m))]
+    for marker in cleared:
+        os.remove(arb_file(repo, marker))
+    if cleared:
+        sys.stdout.write("check: cleared the previous task's %s\n" % ", ".join(cleared))
+    work = os.path.join(WORK_ROOT, os.path.basename(repo))
+    for folder in TASK_FOLDERS:
+        os.makedirs(os.path.join(work, folder), exist_ok=True)
+    sys.stdout.write("work: %s (%s)\n" % (work, ", ".join(f + "/" for f in TASK_FOLDERS)))
+    if name:
+        run_dir = os.path.join(work, "runs", name)
+        os.makedirs(run_dir, exist_ok=True)
+        sys.stdout.write("R=%s\n" % run_dir)
+    sys.stdout.write("next: make check before each commit, make check-task before the task is done\n")
     return 0
 
 

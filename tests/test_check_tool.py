@@ -965,16 +965,51 @@ class BaseAndStampTest(RepoCase):
         with self.assertRaises(check.UsageError):
             check.resolve_base(path, "no-such-ref", {})
 
-    def test_start_refuses_a_dirty_tree_and_records_a_clean_one(self):
-        class Args:
-            base = None
+    def start(self, name=None, base=None):
+        """check.py start on the test repository: (exit code, output)."""
+        args = check.build_parser().parse_args(["start"] + (["--name=" + name] if name else [])
+                                               + (["--base", base] if base else []))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = check.command_start(self.repo.path, args)
+        return code, out.getvalue()
 
+    def test_start_refuses_a_dirty_tree_and_records_a_clean_one(self):
+        self.addCleanup(shutil.rmtree, os.path.join(check.WORK_ROOT, os.path.basename(self.repo.path)), True)
         self.repo.write("dirty.txt", "x\n")
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(check.command_start(self.repo.path, Args()), 1)
-            os.remove(os.path.join(self.repo.path, "dirty.txt"))
-            self.assertEqual(check.command_start(self.repo.path, Args()), 0)
+        self.assertEqual(self.start()[0], 1)
+        os.remove(os.path.join(self.repo.path, "dirty.txt"))
+        self.assertEqual(self.start()[0], 0)
         self.assertEqual(check.read_arb(self.repo.path, "base"), self.base)
+
+    def test_start_task_clears_the_last_tasks_markers_and_makes_the_folders(self):
+        work = os.path.join(check.WORK_ROOT, os.path.basename(self.repo.path))
+        self.addCleanup(shutil.rmtree, work, True)
+        check.write_arb(self.repo.path, "base", "0" * 40)  # a stale BASE from an earlier task
+        check.write_arb(self.repo.path, "check-task.pass", self.base)
+        check.write_arb(self.repo.path, "code-go", self.base)
+        code, out = self.start(name="fix-abc123-1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(check.read_arb(self.repo.path, "base"), self.base)
+        self.assertIsNone(check.read_arb(self.repo.path, "check-task.pass"))
+        self.assertIsNone(check.read_arb(self.repo.path, "code-go"))
+        self.assertIn("cleared the previous task's check-task.pass, code-go", out)
+        self.assertIn("(main)", out)  # the branch the task starts on
+        for folder in ("runs", "briefs", "worktrees"):
+            self.assertTrue(os.path.isdir(os.path.join(work, folder)), folder)
+        run_dir = os.path.join(work, "runs", "fix-abc123-1")
+        self.assertTrue(os.path.isdir(run_dir))
+        self.assertIn("R=%s\n" % run_dir, out)
+        # a second start has nothing to clear, and without --name prints no run dir
+        code, out = self.start()
+        self.assertNotIn("cleared", out)
+        self.assertNotIn("R=", out)
+
+    def test_start_task_refuses_a_run_id_that_is_not_a_file_name(self):
+        for bad in ("../x", "a/b", "-x", "a b"):
+            with self.assertRaises(check.UsageError, msg=bad):
+                self.start(name=bad)
+        self.assertIsNone(check.read_arb(self.repo.path, "base"))  # nothing written before the refusal
 
     def verdict(self, text):
         """A verdict file outside the repository."""
