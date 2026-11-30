@@ -278,14 +278,11 @@ class CaseLayout:
         """ΔTime, ΔDecode and (with token counts) ΔPrefill of one request against the baseline's, `-` without it."""
         if not b:
             return [Cell(F.DASH, "dim")] * len(self.delta_cols)
-        m_dec, m_dec_est = request_decode_speed(m)
-        b_dec, b_dec_est = request_decode_speed(b)
-        out = [delta_cell(m.get("total_ms"), b.get("total_ms"), "down"),
-               delta_cell(m_dec, b_dec, "up", approx=m_dec_est != b_dec_est)]
+        d = request_deltas(m, b)
+        out = [delta_cell(*d["time"][:2], "down", approx=d["time"][2]),
+               delta_cell(*d["decode"][:2], "up", approx=d["decode"][2])]
         if self.has_stats:
-            m_pre, m_pre_est = request_prefill_speed(m)
-            b_pre, b_pre_est = request_prefill_speed(b)
-            out.append(delta_cell(m_pre, b_pre, "up", approx=m_pre_est != b_pre_est))
+            out.append(delta_cell(*d["prefill"][:2], "up", approx=d["prefill"][2]))
         return out
 
     def totals(self, label, t, note=""):
@@ -451,17 +448,37 @@ def first_step(m):
     return "text" if (m.get("content") or m.get("text") or "").strip() else None
 
 
+def request_deltas(m, b):
+    """One request against the baseline's: `{"time", "decode", "prefill"}`, each `(value, baseline, approx)` for
+    `delta_cell`; `approx` when exactly one side's speed is an estimate."""
+    m_dec, m_dec_est = request_decode_speed(m)
+    b_dec, b_dec_est = request_decode_speed(b)
+    m_pre, m_pre_est = request_prefill_speed(m)
+    b_pre, b_pre_est = request_prefill_speed(b)
+    return {"time": (m.get("total_ms"), b.get("total_ms"), False),
+            "decode": (m_dec, b_dec, m_dec_est != b_dec_est),
+            "prefill": (m_pre, b_pre, m_pre_est != b_pre_est)}
+
+
+def base_same(m, b):
+    """`(same, other_tools)` of a request against the baseline's result: `same` when it got the same verdict with the
+    same tools, `other_tools` when both name tools and the sorted names differ."""
+    bv, v = b.get("eval_result"), m.get("eval_result")
+    bt, t = b.get("tool_names"), m.get("tool_names")
+    other = bt is not None and t is not None and sorted(bt) != sorted(t)
+    return bv == v and not other, other
+
+
 def base_cell(m, b):
     """The Base column: `=` when the baseline got the same verdict with the same tools; else its verdict glyph, and its
     first step when it took other tools than this run (`\u2705 read` while this run called bash). `-` without a baseline
     result."""
     if not b:
         return Cell(F.DASH, "dim")
-    bv, v = b.get("eval_result"), m.get("eval_result")
-    bt, t = b.get("tool_names"), m.get("tool_names")
-    other = bt is not None and t is not None and sorted(bt) != sorted(t)
-    if bv == v and not other:
+    same, other = base_same(m, b)
+    if same:
         return Cell("=", "dim")
+    bv = b.get("eval_result")
     text = GLYPHS.get(bv, "?")
     step = first_step(b) if other else None
     if step:
@@ -1100,9 +1117,8 @@ def _fmt_trend_body(t):
     return "no trend (%s pt per 32k, %s)" % (_fmt_signed(t["slope"]), _fmt_p(t["p"]))
 
 
-def breakdown_trend_block(results, base_results=None, table=None):
-    """``Line`` summarizing per-request depth trends (and baseline interaction tests) below ``breakdown_table``."""
-    res_list = list(results.values()) if isinstance(results, dict) else (results or ())
+def trend_specs(res_list, base_results=None):
+    """The `(label, table column, predicate)` of the depth trends the breakdown shows for these results."""
     has_ref, show_step, show_edit_nm, _, _ = _breakdown_spec(res_list, base_results)
     specs = []
     if has_ref:
@@ -1116,32 +1132,49 @@ def breakdown_trend_block(results, base_results=None, table=None):
         specs.append(("on target", "On target", pred_on_target))
     if show_edit_nm:
         specs.append(("edit_no_match", "Edit no-match", pred_edit_no_match))
-    if table is not None:
-        present = set(table.header)
-        specs = [s for s in specs if s[1] in present]
+    return specs
 
-    plain_lines, md_lines = [], []
-    for label, _, pred in specs:
+
+def depth_trend_data(results, base_results=None, columns=None):
+    """The depth trends of `trend_specs` that have a fit: `[{label, column, this, baseline, differs}]` with the
+    `depth_trend` dicts of this run and of the baseline and the `depth_trend_diff` dict between them (None without a
+    baseline or a fit). `columns` keeps only the specs whose column the breakdown table has."""
+    res_list = list(results.values()) if isinstance(results, dict) else (results or ())
+    out = []
+    for label, column, pred in trend_specs(res_list, base_results):
+        if columns is not None and column not in columns:
+            continue
         t = depth_trend(pred, res_list, main_only=True)
         if t is None:
             continue
-        line = "%s vs depth: %s, %d main requests" % (label, _fmt_trend_body(t), t["n"])
+        has_base = base_results is not None
+        out.append({
+            "label": label, "column": column, "this": t,
+            "baseline": depth_trend(pred, base_results, main_only=True) if has_base else None,
+            "differs": depth_trend_diff(pred, res_list, base_results, main_only=True) if has_base else None,
+        })
+    return out
+
+
+def breakdown_trend_block(results, base_results=None, table=None):
+    """``Line`` summarizing per-request depth trends (and baseline interaction tests) below ``breakdown_table``."""
+    plain_lines, md_lines = [], []
+    for item in depth_trend_data(results, base_results, columns=set(table.header) if table is not None else None):
+        t, b, diff = item["this"], item["baseline"], item["differs"]
+        line = "%s vs depth: %s, %d main requests" % (item["label"], _fmt_trend_body(t), t["n"])
         plain_lines.append(line)
         md_lines.append("- " + line)
-        if base_results is not None:
-            b = depth_trend(pred, base_results, main_only=True)
-            diff = depth_trend_diff(pred, res_list, base_results, main_only=True)
-            if b is not None:
-                bline = ("baseline: %s" % _fmt_trend_body(b) if b["n"] == t["n"]
-                         else "baseline (%d main): %s" % (b["n"], _fmt_trend_body(b)))
-                plain_lines.append("  " + bline)
-                md_lines.append("  - " + bline)
-            if diff is not None:
-                verdict = "yes" if diff["differs"] else "no"
-                extra = "" if diff["n"] == t["n"] else ", %d common main requests" % diff["n"]
-                dline = "depth trend differs from baseline: %s (%s%s)" % (verdict, _fmt_p(diff["p"]), extra)
-                plain_lines.append("  " + dline)
-                md_lines.append("  - " + dline)
+        if b is not None:
+            bline = ("baseline: %s" % _fmt_trend_body(b) if b["n"] == t["n"]
+                     else "baseline (%d main): %s" % (b["n"], _fmt_trend_body(b)))
+            plain_lines.append("  " + bline)
+            md_lines.append("  - " + bline)
+        if diff is not None:
+            verdict = "yes" if diff["differs"] else "no"
+            extra = "" if diff["n"] == t["n"] else ", %d common main requests" % diff["n"]
+            dline = "depth trend differs from baseline: %s (%s%s)" % (verdict, _fmt_p(diff["p"]), extra)
+            plain_lines.append("  " + dline)
+            md_lines.append("  - " + dline)
     if not plain_lines:
         return None
     return Line("\n".join(plain_lines), md="\n".join(md_lines))
@@ -1266,18 +1299,23 @@ def _share_text(share_pct):
     return "<1%"
 
 
-def anomaly_details(results):
-    """The individual problems behind the kinds: `[(kind label, problem, requests)]` of a schema note's `items` and of
-    the difference kind a ref_diff note carries, each counted over the distinct requests that name it, most frequent
-    first. Returns `(rows, hidden)`: `rows` clipped to ANOMALY_DETAIL_SHOWN, `hidden` how many problem kinds were left
-    out."""
+def anomaly_problems(results):
+    """Every individual problem behind the kinds: `[(note code, kind label, problem, requests)]` of a schema note's
+    `items` and of the difference kind a ref_diff note carries, each counted over the distinct requests that name it,
+    most frequent first."""
     by_problem = {}
     for r in _anomaly_results(results):
         for n in grading.result_notes(r):
             for item in n.get("items") or ():
                 by_problem.setdefault((n["code"], item), set()).add(r.get("id"))
-    problems = sorted(((grading.CODES[code].label, item, len(ids)) for (code, item), ids in by_problem.items()),
-                      key=lambda p: (-p[2], p[0], p[1]))
+    return sorted(((code, grading.CODES[code].label, item, len(ids)) for (code, item), ids in by_problem.items()),
+                  key=lambda p: (-p[3], p[1], p[2]))
+
+
+def anomaly_details(results):
+    """The individual problems behind the kinds: `[(kind label, problem, requests)]` of `anomaly_problems`. Returns
+    `(rows, hidden)`: `rows` clipped to ANOMALY_DETAIL_SHOWN, `hidden` how many problem kinds were left out."""
+    problems = [(label, item, n) for _, label, item, n in anomaly_problems(results)]
     return problems[:ANOMALY_DETAIL_SHOWN], len(problems) - min(ANOMALY_DETAIL_SHOWN, len(problems))
 
 

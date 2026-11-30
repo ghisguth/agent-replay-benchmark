@@ -484,6 +484,20 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(len(warns), 1, warns)
         self.assertIn("this run was sent at temperature 0.6", warns[0])
 
+    def test_json_stores_the_judging_warnings_of_a_live_run_and_its_baseline(self):
+        srv = self.server()
+        ref, base = self.path("ref.jsonl"), self.path("base.jsonl")
+        self.run_ok(srv, *REPLAY, "--temperature", "0", "--state-file", ref)
+        self.run_ok(srv, *REPLAY, "--temperature", "0.6", "--state-file", base)
+        r = self.run_ok(srv, *REPLAY, "--temperature", "0.6", "--reference", ref, "--match", "targets",
+                        "--compare-state", base, "--no-save-state", "--report-format", "json")
+        lines = [ln[len("warning: "):] for ln in r.stderr.splitlines() if ln.startswith("warning:")]
+        self.assertEqual(len(lines), 2, lines)
+        run = json.loads(r.stdout)["runs"][0]
+        self.assertEqual(run["warnings"], [x for x in lines if "this run was sent" in x])
+        self.assertEqual(run["comparison"]["baseline"]["warnings"], [x for x in lines if "the baseline (" in x])
+        self.assertEqual(len(run["warnings"]) + len(run["comparison"]["baseline"]["warnings"]), 2)
+
     def test_state_replays_without_a_server(self):
         srv = self.server()
         state = self.path("s.jsonl")

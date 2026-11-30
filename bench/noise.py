@@ -771,6 +771,9 @@ def load_floor(path, suite=None, sha=None, *, own=None):
     return floor
 
 
+CONFIG_WARNING_PREFIX = "--noise-floor: floor config differs from reference: "
+
+
 def config_warning(floor, ref_run):
     """One-line warning when `floor`'s config differs from `ref_run`'s header; None when matching or unset."""
     if floor is None or ref_run is None:
@@ -778,7 +781,7 @@ def config_warning(floor, ref_run):
     diffs = _config_diffs(floor.config, config_of(ref_run.header))
     if not diffs:
         return None
-    return "--noise-floor: floor config differs from reference: " + "; ".join(diffs)
+    return CONFIG_WARNING_PREFIX + "; ".join(diffs)
 
 
 def floor_share_text(pct, floor_pct, short=False):

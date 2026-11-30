@@ -8,6 +8,9 @@ Neither output includes model answer text, reasoning text (even when `--save-rea
 tool-call arguments, endpoints, host labels, command lines, or full filesystem paths. Those stay in the JSONL state
 files.
 
+`reason` and `problem` are grader messages: they name tools, argument keys and compared targets, and a schema problem
+may quote a rejected enum value; neither carries answer text, reasoning or whole arguments.
+
 ## Versioning
 
 The top-level `format` integer (currently `1`) increments on breaking schema changes (removed or renamed keys, changed
@@ -31,6 +34,7 @@ types). New keys may be added without incrementing `format`.
 | `model` | string \| null | Model ID |
 | `model_info` | object | Model metadata (`quant`, `format`, `parameter_size`, `label`, ...) |
 | `server` | object | Detected server metadata (`kind`, `version`, `build`, `details`) |
+
 | `device` | string \| null | Server device name |
 | `n_ctx` | integer \| null | Server context window in tokens |
 | `request` | object | Sampling and capture parameters (`temperature`, `reasoning_effort`, `thinking`, `seed`, optional `save_reasoning`) |
@@ -42,6 +46,9 @@ types). New keys may be added without incrementing `format`.
 | `repeat` | object | Optional `{"index", "of"}` when `--repeat` is used |
 | `cache_warm_start` | boolean | Optional `true` on repeat passes after the first |
 
+`server.details` holds what the probe found: `owned_by` (the first `/v1/models` entry's owner, omlx and mlx-dspark) and
+`kv_format` (splash), among others.
+
 ## `runs[].summary`
 
 | Field | Type | Description |
@@ -49,9 +56,13 @@ types). New keys may be added without incrementing `format`.
 | `requests` | integer | Total cases in the run (`sum(verdicts.values())`) |
 | `verdicts` | object | Counts for `PASS`, `WARN`, `FAIL`, `SKIP` |
 | `same_tools_pct` | float \| null | Share (0–100) of graded turns matching recorded tool multiset |
-| `in_line` | object \| null | `{"k", "n", "pct"}` for turns in line with reference models |
-| `accepted_tool` | object \| null | `{"k", "n", "pct"}` for turns with accepted first tool name (`null` if none) |
-| `on_target` | object \| null | `{"k", "n", "pct"}` for turns matching an accepted target (`null` if none) |
+| `in_line` | object \| null | `{"k", "n", "pct", "ci"}` for turns in line with reference models |
+| `accepted_tool` | object \| null | `{"k", "n", "pct", "ci"}` for turns with accepted first tool name (`null` if none) |
+| `on_target` | object \| null | `{"k", "n", "pct", "ci"}` for turns matching an accepted target (`null` if none) |
+| `shares` | object | The share rows of the report's Metrics table (see below) |
+| `reference_shares` | object \| null | The `vs reference` share rows with `--reference` (see below), else `null` |
+| `speculation` | object \| null | Run-level `{"tok_per_cycle", "cycles_per_s", "ms_per_cycle"}` (`results.speculation_stats`), `null` when the server reports no speculation |
+| `anomaly_problems` | array | Every problem behind the anomaly kinds, unclipped (see below) |
 | `context` | object \| null | Summed reference-free context check counts, or `null` if none checked |
 | `totals` | object | Totals row numbers from `results.run_totals` (table below) |
 | `metrics` | object | Summary statistics from `compare.stats` (table below) |
@@ -71,6 +82,31 @@ baseline over the requests both runs have (`paired_requests`, `paired.in_line`, 
 stopped the mode and the paired table is not printed at all, so a run whose mode never ran cannot read as a tie with
 its teacher-forced twin; the JSON document still writes `comparison.this.own_compaction.paired` (`this_n: 0`,
 `in_line.this: null`).
+
+### `runs[].summary.shares` and `reference_shares`
+
+Each value is a share object `{"k", "n", "pct", "ci"}` (95% Wilson interval `[low, high]`, `pct` and `ci` are `null`
+when `n == 0`), the numbers behind the `(lo-hi)` cells of the Metrics table. `shares` has `pass`, `not_fail`,
+`same_tools`, `in_line`, `accepted_tool`, `on_target`, then `edit_ok` and `path_ok` (over the checked edits and paths).
+`reference_shares` has `step`, `tools`, `targets`, `calls` and `text`.
+
+`runs[].summary.reference` (`reference.stats`) also holds `calls_by_tool` and `targets_by_tool`: lists of
+`[first tool of the reference, same, turns]` over the judged turns, most turns first (`<text>` for text answers), the
+rows behind `Same calls by first tool` and `Same targets by first tool`.
+
+`runs[].summary.context` and `recorded_context` count `edit_fuzzy`: the edits in `edit_ok` whose old text matched the
+seen text only by fuzzy match, not verbatim.
+
+### `runs[].summary.anomaly_problems`
+
+The rows of the report's problem table (`results.anomaly_problems`), most frequent first, with none left out.
+
+| Key | Type | Meaning |
+|---|---|---|
+| `code` | string | Note code of the problem |
+| `label` | string | Human kind name the table shows |
+| `problem` | string | The grader's message (a difference kind or a schema problem) |
+| `requests` | integer | Distinct requests that name it |
 
 ### `runs[].summary.totals`
 
@@ -102,6 +138,9 @@ All non-SKIP requests (`wall_s`, `ttft_*`, `e2e_*`, `client_tps`, `e2e_tps` excl
 | `paused_note` | string \| null | — | Summary of requests excluded due to server pauses |
 | `stalled_note` | string \| null | — | Informational list of requests that stalled mid-stream |
 | `long_answers_note` | string \| null | — | Up to 5 requests over 5× recorded output and 2,000 tokens |
+| `long_answers` | array | — | All of them, worst first: `[{"id", "ratio", "tokens", "recorded"}]` (`[]` when none) |
+| `paused` | array | — | Requests behind `paused_note`: `[{"id", "ttft_ms", "native_ttft_ms", "paused_ms"}]` |
+| `stalled` | array | — | Requests behind `stalled_note`: `[{"id", "max_gap_ms"}]` |
 | `wall_s` | float | s | Sum of request wall durations |
 | `ttft_p50` | float \| null | s | Median time to first token |
 | `ttft_p90` | float \| null | s | 90th-percentile time to first token |
@@ -183,6 +222,8 @@ interval `[low, high]` or `null` when `n == 0`.
 | `cycles_per_s` | float \| null | Speculation cycles per second (`>= 50` output tokens) |
 | `ms_per_cycle` | float \| null | Milliseconds per speculation cycle |
 | `ref` | object \| null | `{"step", "targets", "calls"}` share objects with `--reference`, else `null` |
+| `base_decode_tps_p50` | float \| null | With `--compare-state`: the baseline's `decode_tps_p50` over the common requests of the band |
+| `base_prefill_tps_p50` | float \| null | With `--compare-state`: the baseline's `prefill_tps_p50`, likewise |
 
 ## `runs[].append[]`
 
@@ -196,6 +237,48 @@ tokens.
 | `sum_new` | integer | Sum of new (uncached) prompt tokens |
 | `ttft_s` | float | Sum of client TTFT in seconds |
 | `tps` | float \| null | `sum_new / ttft_s` (tok/s) |
+
+## `runs[].depth_trends[]`
+
+The depth-trend lines below the By context table (`results.depth_trend_data`): one item per trend that has a fit, `[]`
+when none. `this` is the fit over this run's main requests (`results.depth_trend`, the `stats.logistic_trend` dict plus
+`few_events`; keys below); with too few events it carries `few_events: true` and no slope. `baseline` and
+`differs` are `null` without `--compare-state`.
+
+| Field | Type | Description |
+|---|---|---|
+| `label` | string | Trend name (`same targets`, `same calls`, `in line`, ...) |
+| `column` | string | The By context column it belongs to |
+| `this` | object | The trend of this run (all its main requests) |
+| `baseline` | object \| null | The same trend of the baseline over the common requests |
+| `differs` | object \| null | `results.depth_trend_diff`: the test that the two trends differ (keys below) |
+
+Keys of `this` and `baseline` (`stats.logistic_trend`, logit of the outcome on prompt tokens in 32k units):
+
+| Key | Type | Meaning |
+|---|---|---|
+| `n`, `k` | integer | Requests fitted and those with the outcome |
+| `b0`, `b1` | float \| null | Intercept and slope of the logit (`null` when the sample is separated or constant) |
+| `se_slope` | float \| null | Standard error of `slope`, the average marginal effect in points per 32k |
+| `slope`, `ci`, `p` | float, `[low, high]`, float | Slope, its 95% interval and the Wald p-value of `b1` |
+| `x_min`, `x_max` | float | Smallest and largest depth fitted, in 32k units |
+| `p_min`, `p_max` | float \| null | Fitted rate in percent at `x_min` and `x_max` |
+| `single_x` | boolean | `true` when every request sits at one depth, so there is no trend to fit |
+| `direction` | integer | `1` rising, `-1` falling, `0` flat |
+
+`differs` carries `n_this` and `n_base` (requests of each run), `lrt` (likelihood-ratio statistic), `p`, `differs`
+(`p < 0.05`) and the paired `n`.
+
+## `runs[].recorded_context`
+
+The checks of the recorded answers (`context_checks.recorded_stats`: `edits`, `edit_ok`, `paths`, `path_ok`, ...) that
+the `recorded:` note of the Metrics table shows, `null` when the fixture has none. It describes the fixture, not this
+run's results.
+
+## `runs[].warnings`
+
+What `--reference` said about judging this run, the text of the `warning:` lines on stderr without the prefix (`[]`
+without a reference). The baseline's are in `comparison.baseline.warnings`. Other warnings stay on stderr only.
 
 ## `runs[].cases[]`
 
@@ -229,6 +312,24 @@ One object per request in run order.
 | `on_target` | boolean \| null | Whether first call matched an accepted target in `accepted_targets` |
 | `ref` | object \| null | Per-turn `--reference` comparison dict, else `null` |
 | `compaction` | object \| null | Compaction fact retention `{"required", "found", "missing", "invented"}`, else `null` |
+| `base` | object \| null | Only with `--compare-state`: the baseline's result of the same id (table below), `null` when it has none |
+
+### `runs[].cases[].base`
+
+The Base, ΔTime, ΔDecode and ΔPrefill columns of the report. It carries no reason or answer text.
+
+| Field | Type | Description |
+|---|---|---|
+| `verdict` | string \| null | The baseline's verdict |
+| `tool_names` | array \| null | Tool names the baseline called |
+| `first_step` | string \| null | The baseline's first tool name, or `text` for a written answer |
+| `same` | boolean | `true` when the Base column shows `=`: same verdict and the same tools |
+| `total_ms` | float \| null | The baseline's total request duration in ms |
+| `decode_tps` / `prefill_tps` | float \| null | The baseline's speeds in tok/s |
+| `decode_estimated` / `prefill_estimated` | boolean | `true` when the speed uses the client clock |
+| `delta_time_pct` | float \| null | This run's `total_ms` against the baseline's, percent |
+| `delta_decode_pct` / `delta_prefill_pct` | float \| null | The same for the speeds, percent |
+| `delta_decode_approx` / `delta_prefill_approx` | boolean | `true` when only one side's speed is an estimate (the report's `~`) |
 
 ## `runs[].comparison`
 
@@ -239,10 +340,13 @@ Present on each run when `--compare-state` is passed; `null` otherwise.
 | `common_requests` | integer | Number of request IDs present in both runs |
 | `baseline_requests` | integer | Total requests in the baseline run |
 | `run_requests` | integer | Total requests in this run |
-| `baseline` | object | `{"run", "summary"}` for the baseline over common requests |
-| `this` | object | `{"summary"}` for this run over common requests |
+| `baseline` | object | `{"run", "summary", "append", "warnings"}` for the baseline over common requests |
+| `this` | object | `{"summary", "append"}` for this run over common requests |
 | `deltas` | object | Per-metric deltas and significance tests (table below) |
 | `verdict_changes` | array | `[{"id", "baseline", "verdict"}]` where verdicts differ |
+
+`baseline.append` and `this.append` are the Prefill by append size rows of the report, over the common requests
+(same keys as `runs[].append[]`; `runs[].append` keeps all of this run's requests).
 
 ### `runs[].comparison.deltas`
 
@@ -273,6 +377,7 @@ Relative entries have `{"pct", ...}`; speed rows add `ci_pct` (`[lo, hi]` in per
 | `native_dec_p50` | object | percent | Relative change in median native decode tok/s (with CI) |
 | `native_pre_p50` | object | percent | Relative change in median native prefill tok/s (with CI) |
 | `draft_acc` | object | percentage points | Change in draft acceptance (`pt`) |
+| `tok_per_cycle` / `cycles_per_s` | object | percent | `{"pct"}` change of `summary.speculation` (no interval; omitted when a side has none) |
 | `pass_pct` | object | percentage points | Change in `PASS` share with McNemar test |
 | `not_fail_pct` | object | percentage points | Change in non-`FAIL` share with McNemar test |
 | `same_tools_pct` | object | percentage points | Change in recorded tool-multiset share with McNemar test |
@@ -291,7 +396,7 @@ and `loops` as count `{"diff"}`.
 
 Writes one header row plus one row per request across all targets (`model` and `state_file` identify each row so files
 can be concatenated). Missing values are empty strings, booleans are `true`/`false`, and `tool_names` is
-comma-separated.
+comma-separated. A row has no baseline: for the deltas join a baseline's own export on `id`.
 
 Columns: `model`, `state_file`, `id`, `stream`, `kind`, `verdict`, `reason`, `ttft_ms`, `total_ms`, `prompt_tokens`,
 `cached_tokens`, `tokens`, `decode_tps`, `decode_estimated`, `prefill_tps`, `prefill_estimated`, `tool_names`,

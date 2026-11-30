@@ -185,6 +185,13 @@ def warnings(ref_run, run_header, match, run_name=None):
                         own_condition_warning(ref_run, run_header, run_name=run_name)) if w]
 
 
+def judging_warnings(ref_run, run_header, match, floor, run_name=None):
+    """What `--reference` says about judging one run (or the baseline) against `ref_run`: `warnings` plus the noise
+    floor's config warning, in the order they are printed."""
+    fw = noise.config_warning(floor, ref_run)
+    return warnings(ref_run, run_header, match, run_name=run_name) + ([fw] if fw else [])
+
+
 # -- one answer against another ------------------------------------------------------------------------------
 
 def _text(m):

@@ -105,19 +105,23 @@ def baseline_entry(base_run, name=None):
 MIN_RECORDED_OUTPUT_REQS = 5
 
 
-def _long_answers_note(ran):
-    """One-line Note listing up to 5 requests whose output is >5x recorded and >2,000 tokens, or None."""
+def long_answers(ran):
+    """The requests whose output is >5x recorded and >2,000 tokens, worst first: `[{id, ratio, tokens, recorded}]`."""
     outliers = []
     for r in ran:
         tok = r.get("tokens") or 0
         rec = r.get("recorded_output_tokens") or 0
         if rec > 0 and tok > 5 * rec and tok > 2000:
-            outliers.append((tok / rec, tok, rec, str(r.get("id") or "?").split("_", 1)[0]))
+            outliers.append({"id": str(r.get("id") or "?"), "ratio": tok / rec, "tokens": tok, "recorded": rec})
+    return sorted(outliers, key=lambda o: (-o["ratio"], -o["tokens"], o["id"].split("_", 1)[0]))
+
+
+def _long_answers_note(outliers):
+    """One-line Note listing up to 5 of the `long_answers`, or None."""
     if not outliers:
         return None
-    outliers.sort(key=lambda x: (-x[0], -x[1], x[3]))
-    parts = ["%s \u00d7%d (%s vs %s)" % (cid, round(ratio), F.num(tok), F.num(rec))
-             for ratio, tok, rec, cid in outliers[:5]]
+    parts = ["%s \u00d7%d (%s vs %s)" % (o["id"].split("_", 1)[0], round(o["ratio"]), F.num(o["tokens"]),
+                                         F.num(o["recorded"])) for o in outliers[:5]]
     tail = " (+%d more)" % (len(outliers) - 5) if len(outliers) > 5 else ""
     return "long answers: " + ", ".join(parts) + tail
 
@@ -132,6 +136,7 @@ def stats(results):
     ms = lambda r, k: r.get(k) or 0
     cl = perf.clock_ok(ran)  # client-clock figures leave out requests during which the server paused
     s["paused_note"] = perf.paused_note(ran)
+    s["paused"] = perf.paused_requests(ran)
     s["wall_s"] = sum(ms(r, "total_ms") for r in cl) / 1000
     s["ttft_p50"], s["ttft_p90"] = (F.pct([ms(r, "ttft_ms") / 1000 for r in cl], q) for q in (0.5, 0.9))
     ttfa_vals = [r["ttfa_ms"] / 1000 for r in cl if r.get("ttfa_ms") is not None]
@@ -145,6 +150,7 @@ def stats(results):
     s["gap_max_ms"] = max(max_vals) if max_vals else None
     s["gap_over_1s_reqs"] = sum(1 for g in gap_reqs if (g.get("over_1s") or 0) > 0) if gap_reqs else None
     s["stalled_note"] = perf.stalled_note(ran)
+    s["stalled"] = perf.stalled_requests(ran)
     s["in"] = sum(ms(r, "prompt_tokens") for r in ran)
     reported = [r for r in ran if r.get("cached_tokens") is not None]
     cached_vals = [r["cached_tokens"] for r in reported]
@@ -196,7 +202,8 @@ def stats(results):
         s["compaction_facts_required"] = None
         s["compaction_facts_pct"] = None
         s["compaction_invented"] = None
-    s["long_answers_note"] = _long_answers_note(ran)
+    s["long_answers"] = long_answers(ran)
+    s["long_answers_note"] = _long_answers_note(s["long_answers"])
     return s
 
 
@@ -646,6 +653,24 @@ _CONTEXT_SPECS = (
     ("Paths known %", "path_ok_pct", "path_ok", "paths", "Paths known"),
 )
 _CONTEXT_LABELS = frozenset(spec[0] for spec in _CONTEXT_SPECS)
+
+
+def share_data(results):
+    """The shares of the Metrics rows as `R.share_dict`s (k, n, pct, 95% Wilson ci): `pass`, `not_fail`, `same_tools`,
+    `in_line`, `accepted_tool`, `on_target`, then `edit_ok` and `path_ok` of the checked calls."""
+    out = {key[:-len("_pct")]: R.share_dict(*R.bool_counts(results, pred)) for _, key, pred, _ in _SHARE_SPECS}
+    ctx = context_totals(results)
+    for _, key, ok_key, den_key, _ in _CONTEXT_SPECS:
+        out[key[:-len("_pct")]] = R.share_dict(ctx[ok_key], ctx[den_key])
+    return out
+
+
+def reference_share_data(results):
+    """The `vs reference` shares (`ref.ROWS` of kind pct: step, tools, targets, calls, text) as `R.share_dict`s, or
+    None when no result was judged against a reference."""
+    if ref.stats(results) is None:
+        return None
+    return {key: R.share_dict(*R.bool_counts(results, R.pred_ref(key))) for _, key, kind in ref.ROWS if kind == "pct"}
 
 
 def _context_delta_pt(tk, tn, bk, bn):

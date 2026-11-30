@@ -89,6 +89,33 @@ def case_record(r):
     return rec
 
 
+def base_record(m, b):
+    """A request against the baseline's result of the same id: the baseline's verdict, tools, first step (a tool name
+    or `text`), speeds and total time, `same` as the Base column's `=`, and the `delta_*_pct` of the ΔTime, ΔDecode and
+    ΔPrefill columns (`*_approx` when only one side's speed is an estimate); None without a baseline result."""
+    if not b:
+        return None
+    dec, dec_est = R.request_decode_speed(b)
+    pre, pre_est = R.request_prefill_speed(b)
+    d = R.request_deltas(m, b)
+    return {
+        "verdict": b.get("eval_result"),
+        "tool_names": list(b["tool_names"]) if b.get("tool_names") is not None else None,
+        "first_step": R.first_step(b),
+        "same": R.base_same(m, b)[0],
+        "total_ms": b.get("total_ms"),
+        "decode_tps": dec,
+        "decode_estimated": dec_est,
+        "prefill_tps": pre,
+        "prefill_estimated": pre_est,
+        "delta_time_pct": R.rel_pct(*d["time"][:2]),
+        "delta_decode_pct": R.rel_pct(*d["decode"][:2]),
+        "delta_decode_approx": d["decode"][2],
+        "delta_prefill_pct": R.rel_pct(*d["prefill"][:2]),
+        "delta_prefill_approx": d["prefill"][2],
+    }
+
+
 def summary_data(results, floor=None, parallel_cfg=None):
     """Compute run summary numbers from the same helpers that feed the report tables."""
     res_list = list(results.values()) if isinstance(results, dict) else list(results or ())
@@ -96,13 +123,19 @@ def summary_data(results, floor=None, parallel_cfg=None):
     at = R.accepted_tool_share(res_list)
     ot = R.on_target_share(res_list)
     ctx = compare.context_totals(res_list)
+    spec = R.speculation_stats(res_list)
     out = {
         "requests": len(res_list),
         "verdicts": R.verdict_counts(res_list),
         "same_tools_pct": R.tools_agreement(res_list),
-        "in_line": {"k": il[0], "n": il[1], "pct": il[2]} if il is not None else None,
-        "accepted_tool": {"k": at[0], "n": at[1], "pct": at[2]} if at is not None else None,
-        "on_target": {"k": ot[0], "n": ot[1], "pct": ot[2]} if ot is not None else None,
+        "in_line": R.share_dict(il[0], il[1]) if il is not None else None,
+        "accepted_tool": R.share_dict(at[0], at[1]) if at is not None else None,
+        "on_target": R.share_dict(ot[0], ot[1]) if ot is not None else None,
+        "shares": compare.share_data(res_list),
+        "reference_shares": compare.reference_share_data(res_list),
+        "speculation": spec if any(v is not None for v in spec.values()) else None,
+        "anomaly_problems": [{"code": c, "label": lab, "problem": p, "requests": n}
+                             for c, lab, p, n in R.anomaly_problems(res_list)],
         "context": ctx if (ctx["edits"] or ctx["paths"]) else None,
         "totals": {k: v for k, v in R.run_totals(res_list).items() if k != "pwf"},
         "metrics": compare.stats(res_list),
@@ -140,6 +173,13 @@ def run_data(target, entry, comparison=None, base_run=None, interrupted=False):
         if (base_run is not None and comparison is not None)
         else None
     )
+    base_by_id = dict(zip(comparison.ids, comparison.base_results)) if cmp_obj is not None else {}
+    bres = comparison.base_results if cmp_obj is not None and comparison else None  # what the report shows
+    cases = [case_record(r) for r in all_res]
+    recorded = entry.get("recorded_context")
+    if cmp_obj is not None:
+        for rec, r in zip(cases, all_res):
+            rec["base"] = base_record(r, base_by_id.get(r.get("id")))
     return {
         "run": header_metadata(
             target.get("header"),
@@ -148,9 +188,12 @@ def run_data(target, entry, comparison=None, base_run=None, interrupted=False):
             interrupted=interrupted,
         ),
         "summary": summary_data(all_res, floor=entry.get("noise_floor"), parallel_cfg=entry.get("parallel")),
-        "by_context": R.breakdown_data(all_res),
+        "by_context": R.breakdown_data(all_res, base_results=bres),
+        "depth_trends": R.depth_trend_data(all_res, base_results=bres),
         "append": append_data(entry["label"], all_res),
-        "cases": [case_record(r) for r in all_res],
+        "recorded_context": dict(recorded) if isinstance(recorded, dict) else None,
+        "warnings": list(target.get("warnings") or ()),
+        "cases": cases,
         "comparison": cmp_obj,
     }
 
@@ -170,6 +213,11 @@ def comparison_data(base_run, comparison, floor=None):
         if comparison
         else {}
     )
+    this_spec, base_spec = this_sum["speculation"] or {}, base_sum["speculation"] or {}
+    for key in ("tok_per_cycle", "cycles_per_s"):  # no interval: a paired one would be a new statistic
+        pct = R.rel_pct(this_spec.get(key), base_spec.get(key))
+        if pct is not None:
+            deltas[key] = {"pct": pct}
     changes = [
         {"id": cid, "baseline": bv, "verdict": v}
         for cid, bv, v in R.verdict_changes(comparison.this_results, comparison.base_results)
@@ -185,8 +233,10 @@ def comparison_data(base_run, comparison, floor=None):
                 interrupted=base_run.interrupted,
             ),
             "summary": base_sum,
+            "append": append_data(comparison.base["label"], comparison.base_results),
+            "warnings": list(base_run.warnings),
         },
-        "this": {"summary": this_sum},
+        "this": {"summary": this_sum, "append": append_data(comparison.this["label"], comparison.this_results)},
         "deltas": deltas,
         "verdict_changes": changes,
     }

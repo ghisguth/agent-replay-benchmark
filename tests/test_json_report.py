@@ -96,7 +96,8 @@ class JsonReportSampleTests(unittest.TestCase):
         self.assertEqual(len(doc["runs"]), 1)
 
         run = doc["runs"][0]
-        self.assertEqual(set(run), {"run", "summary", "by_context", "append", "cases", "comparison"})
+        self.assertEqual(set(run), {"run", "summary", "by_context", "depth_trends", "append", "recorded_context",
+                                    "warnings", "cases", "comparison"})
         self.assertIsNone(run["comparison"])
         meta = run["run"]
         self.assertEqual(meta["suite"], "coding")

@@ -52,13 +52,19 @@ def clock_ok(results):
     return [r for r in results if server_paused_ms(r) is None]
 
 
+def paused_requests(results):
+    """The requests excluded from client-clock figures: `[{id, ttft_ms, native_ttft_ms, paused_ms}]`."""
+    return [{"id": r.get("id"), "ttft_ms": r["ttft_ms"], "native_ttft_ms": r["native_ttft_ms"], "paused_ms": ms}
+            for r in results for ms in (server_paused_ms(r),) if ms is not None]
+
+
 def paused_note(results):
     """One sentence naming the requests excluded from client-clock figures, or None."""
-    paused = [r for r in results if server_paused_ms(r) is not None]
+    paused = paused_requests(results)
     if not paused:
         return None
     n = len(paused)
-    worst = max(paused, key=server_paused_ms)
+    worst = max(paused, key=lambda p: p["paused_ms"])
     return "%d request%s excluded from client-clock figures: the server paused (client TTFT %.0fs vs server %.1fs)%s" % (
         n, "" if n == 1 else "s", worst["ttft_ms"] / 1000, worst["native_ttft_ms"] / 1000,
         "" if n == 1 else " in the worst case")
@@ -82,13 +88,18 @@ def stalled_gap_ms(r):
     return max_ms if max_ms > max(STALL_GAP_MIN_MS, STALL_GAP_MULT * p50_ms) else None
 
 
+def stalled_requests(results):
+    """The requests that stalled mid-stream: `[{id, max_gap_ms}]`."""
+    return [{"id": r.get("id"), "max_gap_ms": ms} for r in results for ms in (stalled_gap_ms(r),) if ms is not None]
+
+
 def stalled_note(results):
     """One sentence listing requests that stalled mid-stream, or None."""
-    stalled = [(r, ms) for r in results for ms in (stalled_gap_ms(r),) if ms is not None]
+    stalled = stalled_requests(results)
     if not stalled:
         return None
     n = len(stalled)
-    parts = ["%s (%.1f s)" % (str(r.get("id") or "?").split("_", 1)[0], ms / 1000.0) for r, ms in stalled]
+    parts = ["%s (%.1f s)" % (str(s["id"] or "?").split("_", 1)[0], s["max_gap_ms"] / 1000.0) for s in stalled]
     return "%d request%s stalled mid-stream: %s" % (n, "" if n == 1 else "s", ", ".join(parts))
 
 

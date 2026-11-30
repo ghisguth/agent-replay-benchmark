@@ -22,7 +22,7 @@ from .cases import depth as depth_cases
 from .cases import replay as replay_cases
 from .colors import Clr
 from .discovery import discover_and_report
-from .display import display_state, finish_target, print_final, print_gate_blocks, resume_hint
+from .display import display_state, finish_target, print_final, print_gate_blocks, resume_hint, warn_judging
 from .endpoints import resolve_endpoints
 from .outputs import _chatter, output
 from .progress import ProgressAnimation
@@ -448,23 +448,17 @@ def _warn_about_baseline_and_reference(ctx, tr):
             base_ref = ctx.reference.run_for(bh.get("backend"), bh.get("model"))
             tr.base_run.results = ctx.reference.judge_all(tr.base_run.results, bh.get("backend"), bh.get("model"))
             base_name = reference_mod.baseline_name(tr.base_run)
-            for warning in reference_mod.warnings(base_ref, bh, ctx.reference.match, run_name=base_name):
-                report.warn(warning)
-            fw = noise.config_warning(ctx.noise_floor, base_ref)
-            if fw and fw not in warned_floor:
-                warned_floor.add(fw)
-                report.warn(fw)
+            tr.base_run.warnings = reference_mod.judging_warnings(base_ref, bh, ctx.reference.match, ctx.noise_floor,
+                                                                  run_name=base_name)
+            warn_judging(tr.base_run.warnings, warned_floor)
         ctx.base_runs[key] = tr.base_run
     ref_run = ctx.reference.run_for(target["backend"], target["name"]) if ctx.reference else None
     if ref_run is not None:
         th = target.get("header") or {}
         run_name = None if ctx.n_targets == 1 else reference_mod.run_label(th)
-        for warning in reference_mod.warnings(ref_run, th, ctx.reference.match, run_name=run_name):
-            report.warn(warning)
-        fw = noise.config_warning(ctx.noise_floor, ref_run)
-        if fw and fw not in warned_floor:
-            warned_floor.add(fw)
-            report.warn(fw)
+        target["warnings"] = reference_mod.judging_warnings(ref_run, th, ctx.reference.match, ctx.noise_floor,
+                                                            run_name=run_name)
+        warn_judging(target["warnings"], warned_floor)
     return ref_run
 
 

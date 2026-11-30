@@ -155,11 +155,11 @@ def _narrow_and_check(load_state_path, raw_results, targets, target_test_ids, ba
                            name=fixture_name(h))
 
 
-def _warn_floor_once(floor, ref_run, warned_floor):
-    """The noise floor's config warning for this reference run, printed once per distinct text."""
-    fw = noise.config_warning(floor, ref_run)
-    if fw and add_new(warned_floor, fw):
-        report.warn(fw)
+def warn_judging(warnings, warned_floor):
+    """Print the warnings of reference_mod.judging_warnings; the noise floor's config warning once per distinct text."""
+    for w in warnings:
+        if not w.startswith(noise.CONFIG_WARNING_PREFIX) or add_new(warned_floor, w):
+            report.warn(w)
 
 
 def _judge_by_reference(reference_path, noise_floor_path, raw_results, targets, match, warned_floor,
@@ -181,9 +181,8 @@ def _judge_by_reference(reference_path, noise_floor_path, raw_results, targets, 
         ref_run = reference.run_for(t["backend"], t["name"])
         raw_results[t["key"]] = reference.judge_all(raw_results[t["key"]], t["backend"], t["name"])
         run_name = None if len(targets) == 1 else reference_mod.run_label(th)
-        for warning in reference_mod.warnings(ref_run, th, match, run_name=run_name):
-            report.warn(warning)
-        _warn_floor_once(floor, ref_run, warned_floor)
+        t["warnings"] = reference_mod.judging_warnings(ref_run, th, match, floor, run_name=run_name)
+        warn_judging(t["warnings"], warned_floor)
     return reference, floor
 
 
@@ -194,9 +193,8 @@ def _judge_baseline(base_run, reference, floor, match, warned_floor):
     base_ref = reference.run_for(bh.get("backend"), bh.get("model"))
     base_run.results = reference.judge_all(base_run.results, bh.get("backend"), bh.get("model"))
     base_name = reference_mod.baseline_name(base_run)
-    for warning in reference_mod.warnings(base_ref, bh, match, run_name=base_name):
-        report.warn(warning)
-    _warn_floor_once(floor, base_ref, warned_floor)
+    base_run.warnings = reference_mod.judging_warnings(base_ref, bh, match, floor, run_name=base_name)
+    warn_judging(base_run.warnings, warned_floor)
 
 
 def display_state(load_state_path, target_test_ids=None, compare_state_path=None, mdcat=True, reference_path=None,
