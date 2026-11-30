@@ -234,6 +234,37 @@ class ExactContentCases(unittest.TestCase):
         self.assertEqual(grade_calls("TL04_LONG_ARGUMENT",
                                      ("write_file", {"path": TL04_PATH, "content": one_line_off}))[0], "FAIL")
 
+    def test_a_copy_without_the_final_newline_is_the_same_file(self):
+        # The fence cannot say whether the file ends with a newline: every model tried dropped the final one.
+        for cid, path, content in (("TL01_WRITE_EXACT", TL01_PATH, TL01_CONTENT),
+                                   ("TL02_WRITE_WIN_JSON", TL02_PATH, TL02_CONTENT),
+                                   ("TL04_LONG_ARGUMENT", TL04_PATH, TL04_CONTENT)):
+            self.assertTrue(content.endswith("\n"), cid)
+            self.assertEqual(grade_calls(cid, ("write_file", {"path": path, "content": content[:-1]})),
+                             ("PASS", ""), cid)
+            # one more character missing is a cut, and an added newline is extra text
+            status, reason = grade_calls(cid, ("write_file", {"path": path, "content": content[:-2]}))
+            self.assertEqual(status, "FAIL", cid)
+            self.assertIn("truncated after %d of %d chars" % (len(content) - 2, len(content)), reason)
+            self.assertEqual(grade_calls(cid, ("write_file", {"path": path, "content": content + "\n"}))[0],
+                             "FAIL", cid)
+
+    def test_the_windows_path_case_does_not_ask_for_a_relative_path(self):
+        # The shared write_file schema says "Workspace-relative": a model obeying it wrote `routing.json` for TL02.
+        def path_doc(cid):
+            (tool,) = case(cid)["tools"]
+            return tool["function"]["parameters"]["properties"]["path"]["description"]
+        self.assertNotIn("relative", path_doc("TL02_WRITE_WIN_JSON").lower())
+        self.assertIn("exactly as given", path_doc("TL02_WRITE_WIN_JSON"))
+        self.assertIn("Workspace-relative", path_doc("TL01_WRITE_EXACT"))
+        self.assertEqual(case("TL02_WRITE_WIN_JSON")["tools"][0]["function"]["name"], "write_file")
+
+    def test_the_long_argument_case_raises_the_runaway_cap(self):
+        # The default cap (8192) is below what the argument alone costs once real tokens and thinking are added.
+        cap = case("TL04_LONG_ARGUMENT")["max_gen_tokens"]
+        self.assertGreaterEqual(cap, 3 * len(json.dumps(TL04_CONTENT)) / utils.CHARS_PER_TOKEN)
+        self.assertNotIn("max_gen_tokens", case("TL01_WRITE_EXACT"))
+
 
 class SchemaAndValueCases(unittest.TestCase):
     def test_nested_schema(self):

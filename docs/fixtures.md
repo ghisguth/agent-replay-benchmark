@@ -103,10 +103,10 @@ failing verdicts are covered offline too.
 
 | Case | Passes when |
 |---|---|
-| `TL01_WRITE_EXACT` | `write_file.content` equals the prompt's 40-line file (quotes, `\n` escapes, f-string, regex) |
-| `TL02_WRITE_WIN_JSON` | the same, at a Windows path, with a JSON snippet whose quotes and backslashes stay escaped |
+| `TL01_WRITE_EXACT` | `write_file.content` equals the prompt's 40-line file (quotes, `\n` escapes, f-string, regex); a copy without the final newline counts as the same file |
+| `TL02_WRITE_WIN_JSON` | the same, at a Windows path, with a JSON snippet whose quotes and backslashes stay escaped (its `path` field takes the path as given, not workspace-relative) |
 | `TL03_UNICODE_ARGS` | accents, CJK, emoji, a zero-width joiner and a skin-tone modifier come back identical |
-| `TL04_LONG_ARGUMENT` | a 300-line file arrives complete in one argument, not cut |
+| `TL04_LONG_ARGUMENT` | a 300-line file arrives complete in one argument, not cut (runaway cap 32768 tokens, not the default 8192) |
 | `TL05_NESTED_SCHEMA` | an array of objects with an enum, an integer and an optional null, with the asked values |
 | `TL06_ENUM_BY_DESCRIPTION` | the enum member whose description fits the ask, not free text in its place |
 | `TL07_INTEGER_FIELD` | "port 8080" arrives as a JSON number, not the string |

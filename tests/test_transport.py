@@ -337,6 +337,27 @@ class Runaway(unittest.TestCase):
         self.assertFalse(transport.is_transient(transport._error("HTTP 400 x", "http", 400)["error"]))
 
 
+class ToolcallLongArgumentCap(unittest.TestCase):
+    """TL04 streams a 300-line file in one argument after some thinking: the transport's default cap cut it on every
+    model, so the case carries its own."""
+
+    def test_tl04_with_thinking_and_a_real_token_count_is_not_a_runaway(self):
+        from bench.cases.toolcall import TL04_CONTENT, TL04_PATH, TOOLCALL_CASES
+        tc = next(c for c in TOOLCALL_CASES if c["id"] == "TL04_LONG_ARGUMENT")
+        args = json.dumps({"path": TL04_PATH, "content": TL04_CONTENT})
+        think = {"object": "chat.completion.chunk",
+                 "choices": [{"index": 0, "delta": {"reasoning_content": "Let me copy the file exactly. " * 350}}]}
+        pieces = [args[i:i + 400] for i in range(0, len(args), 400)]
+        chunks = ([think, tool_chunk(name="write_file", args=pieces[0])] + [tool_chunk(args=a) for a in pieces[1:]]
+                  + [finish_chunk()])
+        with Stub(chunks) as s:
+            capped = transport._send(s.url, {"stream": True}, {}, {})
+            m = transport._send(s.url, {"stream": True}, tc, {})
+        self.assertEqual(capped["error"].kind, "runaway")  # the default cap: what every model hit
+        self.assertNotIn("error", m)
+        self.assertEqual(m["tool_calls"][0]["function"]["arguments"], args)
+
+
 class ToolCallTokens(unittest.TestCase):
     """A server that reports no output-token count must still account for the tool-call arguments it streamed: a
     coding answer is mostly those, and an answer of only a tool call has no text at all."""

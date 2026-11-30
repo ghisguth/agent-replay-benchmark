@@ -147,6 +147,14 @@ def _routing_text():
 TL02_PATH = "C:\\Users\\dev\\agent\\routing.json"
 TL02_CONTENT = _routing_text()
 
+# The shared write_file says "workspace-relative", which an absolute Windows path contradicts: a model that obeys the
+# schema and writes `routing.json` is right, so TL02 gets a path field that takes the path as given.
+_WRITE_FILE_ANY_PATH = _tool("write_file", "Create or overwrite one file with the content given.",
+                             {"path": {"type": "string",
+                                       "description": "Path of the file to write, exactly as given (may be absolute)"},
+                              "content": {"type": "string", "description": "The whole content of the file"}},
+                             ["path", "content"])
+
 # --- 3 · Unicode in the arguments (accents, CJK, emoji with a zero-width joiner and a skin-tone modifier) ----------
 
 TL03_TITLE = "café naïve — Zürich → 東京 🧑‍🧑‍🧒🏻 ✓"
@@ -174,6 +182,10 @@ def _manifest_source(lines=300):
 
 TL04_PATH = "src/build_manifest.py"
 TL04_CONTENT = _manifest_source()
+# The argument alone is about 6,200 tokens by the transport's 3.5-chars estimate (more in real tokens: it is mostly
+# digits), and the JSON escapes and any thinking come on top, so the transport's default runaway cap of 8,192 tokens
+# cut every answer. The case gets the replay cap instead (replay.MAX_GEN_TOKENS).
+TL04_MAX_GEN_TOKENS = 32768
 
 # --- 5 · nested schema: an array of objects, an enum, an integer and an optional null -----------------------------
 
@@ -337,7 +349,12 @@ def _check_write_file(text, metrics, path, content, exact_path=True):
             return False, diff
     if not isinstance(args.get("content"), str):
         return False, "Failed: no string 'content' in the arguments (%s)." % json.dumps(args)[:120]
-    diff = content_diff(content, args["content"])
+    got = args["content"]
+    # The fence in the prompt cannot say whether the file ends with a newline, so a copy without the final one is the
+    # same file; every other character must match.
+    if content.endswith("\n") and got == content[:-1]:
+        return True, ""
+    diff = content_diff(content, got)
     return (True, "") if not diff else (False, "Failed: " + diff)
 
 
@@ -569,7 +586,7 @@ TOOLCALL_CASES = [
                   "for character.",
         "prompt": ("Save this JSON as the file C:\\Users\\dev\\agent\\routing.json, with exactly this content and no "
                    "change to any quote or backslash:\n\n```json\n" + TL02_CONTENT + "```\n"),
-        "tools": [_WRITE_FILE],
+        "tools": [_WRITE_FILE_ANY_PATH],
         "is_json": False,
         "validator": validate_write_win_json,
     },
@@ -592,6 +609,7 @@ TOOLCALL_CASES = [
                    + TL04_CONTENT + "```\n"),
         "tools": [_WRITE_FILE],
         "is_json": False,
+        "max_gen_tokens": TL04_MAX_GEN_TOKENS,
         "validator": validate_long_argument,
     },
     {
