@@ -243,7 +243,7 @@ def build_parser():
     g = parser.add_argument_group("Server & model")
     g.add_argument("--endpoint", action="append", type=parse_endpoint, metavar="URL", dest="endpoint",
                    help="OpenAI-compatible base URL (repeatable)\ndefault: %s" % DEFAULT_ENDPOINT)
-    g.add_argument("--api-key", metavar="KEY", dest="api_key", default=None,
+    g.add_argument(state.API_KEY_OPTION, metavar="KEY", dest="api_key", default=None,
                    help="Bearer token for the server\ndefault: $OPENAI_API_KEY, else none")
     g.add_argument("--model", action="append", metavar="SUBSTRING",
                    help="Only models whose id contains this (case-insensitive, repeatable);\n"

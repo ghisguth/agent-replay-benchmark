@@ -172,11 +172,17 @@ class AddRefTest(unittest.TestCase):
 class AddRefApiKeyTest(unittest.TestCase):
     # passes-at-base: moved here unchanged from test_polish or test_review_fixes
     def test_refuses_header_with_api_key(self):
+        self.assert_blocked(["--api-key", "K"])
+
+    def test_refuses_header_with_abbreviated_api_key(self):
+        self.assert_blocked(["--api-k", "K"])
+        self.assert_blocked(["--api=K"])
+
+    def assert_blocked(self, argv):
         with tempfile.TemporaryDirectory() as d:
             src = os.path.join(d, "x.jsonl")
             with open(src, "w", encoding="utf-8") as f:
-                f.write(json.dumps({"type": "run", "endpoint": "http://127.0.0.1:1/v1",
-                                    "argv": ["--api-key", "K"]}) + "\n")
+                f.write(json.dumps({"type": "run", "endpoint": "http://127.0.0.1:1/v1", "argv": argv}) + "\n")
             err = io.StringIO()
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                 rc = add_ref.main(["--hosts", os.path.join(d, "h.json"), "--refs-dir", os.path.join(d, "r"),

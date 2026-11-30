@@ -1076,6 +1076,49 @@ class SanitizeArgvTest(unittest.TestCase):
         self.assertEqual(h["argv"], ["--suite", "smoke"])
         self.assertEqual(state.resume_record(target, ["--api-key=K"])["argv"], [])
 
+    def test_every_parser_spelling_of_api_key_is_dropped(self):
+        from bench import manifest
+        key = "SECRETKEY"
+        parser = replay_bench.build_parser()
+        opt = next(a for a in parser._actions if a.dest == "api_key")
+        long = opt.option_strings[0]
+        self.assertEqual(long, state.API_KEY_OPTION)
+        spellings = set()
+        for n in range(3, len(long) + 1):
+            for form in ((long[:n], key), (long[:n] + "=" + key,)):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        got = parser.parse_args(list(form)).api_key
+                    except SystemExit:
+                        continue
+                if got == key:
+                    spellings.add(form)
+        self.assertGreater(len({f[0].split("=")[0] for f in spellings}), 1, "no abbreviation found")
+        self.assertIn((long, key), spellings)
+        target = {"backend": "x", "name": "m", "url": "http://127.0.0.1:1/v1"}
+        for form in sorted(spellings) + [("--a", key), ("--a=" + key,)]:
+            argv = list(form) + ["--suite", "smoke"]
+            self.assertIn(key, " ".join(argv))
+            for got in (state.make_header("smoke", target, argv=argv)["argv"],
+                        state.resume_record(target, argv)["argv"],
+                        manifest.make_manifest("smoke", [target], ["/tmp/x.jsonl"], argv, {}, None, None, None,
+                                               "2026-11-29T10:00:00Z", "/tmp/m.json")["argv"]):
+                self.assertEqual(got, ["--suite", "smoke"], form)
+
+    # passes-at-base: guards the length bound of the new predicate; the old code never dropped these tokens
+    def test_bare_double_dash_and_short_prefixes_pass_through(self):
+        self.assertEqual(state.sanitize_argv(["--", "x", "--suite", "smoke"]), ["--", "x", "--suite", "smoke"])
+        self.assertEqual(state.sanitize_argv(["--=x", "--suite"]), ["--=x", "--suite"])
+
+    def test_empty_and_dash_values_are_dropped_as_inline(self):
+        self.assertEqual(state.sanitize_argv(["--api-key=", "--api-k=-K", "--suite", "smoke"]), ["--suite", "smoke"])
+
+    def test_no_other_parser_option_is_dropped(self):
+        for a in replay_bench.build_parser()._actions:
+            for o in a.option_strings:
+                if o.startswith("--") and o != state.API_KEY_OPTION:
+                    self.assertEqual(state.sanitize_argv([o]), [o], o)
+
 
 class DisplayOrderTest(unittest.TestCase):
     # passes-at-base: moved here unchanged from test_polish or test_review_fixes

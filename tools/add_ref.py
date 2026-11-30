@@ -235,12 +235,12 @@ def parse_args(argv):
 
 
 def header_passes_api_key(text):
-    """True when the run header's recorded command line passes --api-key."""
+    """True when the run header's recorded command line passes --api-key, in any spelling."""
     try:
         argv_in_header = json.loads(text.split("\n", 1)[0]).get("argv") or []
     except ValueError:
         argv_in_header = []
-    return any(isinstance(a, str) and (a == "--api-key" or a.startswith("--api-key=")) for a in argv_in_header)
+    return any(isinstance(a, str) and state.api_key_spelling(a) for a in argv_in_header)
 
 
 def plan_run(args, path, aliases):

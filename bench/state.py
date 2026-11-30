@@ -70,8 +70,26 @@ def relative_inside(real, root):
     return None
 
 
+API_KEY_OPTION = "--api-key"
+
+
+def api_key_spelling(token):
+    """How `token` spells the API key option: "drop" (`--api-k`: the key is the next token), "inline"
+    (`--api-k=KEY`) or None. The rule is structural, not a list: a `--` token longer than 2 characters, before any
+    `=`, that is a prefix of `--api-key`. That is every spelling argparse resolves to the option (it accepts
+    abbreviations), and also the old `--a`, which resolved to it until `--all-anomalies` existed, so a state
+    written by an early release still loses its key."""
+    if not token.startswith("--"):
+        return None
+    name, eq, _ = token.partition("=")
+    if len(name) <= 2 or not API_KEY_OPTION.startswith(name):
+        return None
+    return "inline" if eq else "drop"
+
+
 def sanitize_argv(argv, cwd=None):
-    """The command line as recorded in a state file: `--api-key VALUE` / `--api-key=VALUE` dropped, and
+    """The command line as recorded in a state file: every accepted spelling of `--api-key` dropped with its
+    value (`--api-key VALUE`, `--api-k=VALUE`, ...), and
     `--state-file` / `--export-cases` paths made relative to the current directory when under it, else just their
     basename. A `--fixture` path keeps its folder: --resume replays the recorded command, and a fixture the user
     built is only ever found by the path they gave it (the header's own fixture record holds just the file name and
@@ -91,10 +109,8 @@ def sanitize_argv(argv, cwd=None):
         elif skip == "path":
             out.append(clean(t))
             skip = None
-        elif t == "--api-key":
-            skip = "drop"
-        elif t.startswith("--api-key="):
-            pass
+        elif (spelling := api_key_spelling(t)):
+            skip = spelling if spelling == "drop" else None
         elif t in ("--state-file", "--export-cases", "--ca-file", "--compare-state", "--reference"):
             out.append(t)
             skip = "path"

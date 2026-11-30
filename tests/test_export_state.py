@@ -151,6 +151,20 @@ class ExportStateTest(unittest.TestCase):
         self.assertIn("ref.jsonl", argv)
         self.assertIn("my-fx.json.gz", argv)
 
+    def test_export_drops_abbreviated_api_keys_in_header(self):
+        key = "SECRETKEY"
+        spellings = ["--ap", "--api", "--api-", "--api-k", "--api-ke", "--api-key", "--a"]
+        extra = []
+        for sp in spellings:
+            extra += [sp, key + sp.lstrip("-"), sp + "=" + key + "eq"]
+        _make_state(self.src, extra_argv=extra)
+        with open(self.src, encoding="utf-8") as f:
+            self.assertIn(key, f.read())
+        rc, _, err = _run_cli("--export-state", self.src, "-o", self.out)
+        self.assertEqual(rc, 0, err)
+        with open(self.out, encoding="utf-8") as f:
+            self.assertNotIn(key, f.read())
+
     def test_no_answers_loads_compares_and_blocks_reference(self):
         _make_state(self.src, suite="coding")
         rc, _, err = _run_cli("--export-state", self.src, "--no-answers", "-o", self.out)
