@@ -784,7 +784,7 @@ class LeaderboardShippedStates(unittest.TestCase):
         self.assertEqual(doc["format"], 1)
         self.assertGreaterEqual(len(doc["groups"]), 3)
         total_runs = sum(len(g["runs"]) for g in doc["groups"])
-        self.assertEqual(total_runs, 44)
+        self.assertEqual(total_runs, 45)
         for g in doc["groups"]:
             for r in g["runs"]:
                 self.assertIn("summary", r)
