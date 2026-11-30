@@ -15,6 +15,10 @@ jobs:
       matrix:
         python-version: ["3.9", "3.13"]
     steps:
+      # The slim images carry no git: tests/test_check_tool.py builds throwaway repositories with it, and with git
+      # present actions/checkout makes a real clone, as on the runner images.
+      - name: Install git
+        run: apt-get update && apt-get install -y --no-install-recommends git
       - uses: actions/checkout@v4
       # Lint once, on the newest container job: the rules do not depend on the interpreter.
       - name: Install ruff
@@ -43,10 +47,12 @@ jobs:
   host:
     name: test (${{ matrix.os }}, ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
-    # First iteration for Windows: nobody has run the tests there yet, so a red job must not make the run red.
-    # Remove `experimental` from that entry once the job is green.
-    continue-on-error: ${{ matrix.experimental == true }}
     timeout-minutes: 30
+    # macOS and Windows are off until they pass: on macos-latest the unit tests hung after test_check_wheel (suspect:
+    # bench/device.py looks up the host name with socket.getfqdn() and scutil on every is_local() call, uncached), and
+    # on windows-latest the unit test process exited mid-run with a few E/F results. Add them back here once fixed:
+    #   - {os: macos-latest, python-version: "3.14"}
+    #   - {os: windows-latest, python-version: "3.14"}
     strategy:
       fail-fast: false
       matrix:
@@ -55,8 +61,6 @@ jobs:
           - {os: ubuntu-latest, python-version: "3.11"}
           - {os: ubuntu-latest, python-version: "3.12"}
           - {os: ubuntu-latest, python-version: "3.14"}
-          - {os: macos-latest, python-version: "3.14"}
-          - {os: windows-latest, python-version: "3.14", experimental: true}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

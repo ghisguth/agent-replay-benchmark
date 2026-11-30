@@ -432,7 +432,7 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("gate: 1 rules, 0 failed", r.stdout)
         self.assertLess(r.stdout.index("done"), r.stdout.index("gate: 1 rules"))  # after the final output
         r = cli("--endpoint", srv.url, *REPLAY, "--temperature", "0", "--state-file", self.path("gate2.jsonl"),
-                "--gate", "wall<=0")
+                "--gate", "warn<=0")  # every mock answer has a schema WARN
         self.assertEqual(r.returncode, 3, r.stdout[-1500:] + r.stderr[-1500:])
         self.assertIn("FAIL", r.stdout)
         r = self.run_ok(srv, *REPLAY, "--temperature", "0", "--state-file", self.path("gate3.jsonl"),
