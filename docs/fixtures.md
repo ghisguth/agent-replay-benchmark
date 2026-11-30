@@ -209,3 +209,35 @@ upstream row. Licences are in `THIRD_PARTY_NOTICES.md`. `tools/mock_server.py` a
 `--break canary` spoils `MT01` (a wrong number) and `RS01` (no `FINAL` line). The pass floor and the token budgets
 have only been checked against the mock server: they need a real run per engine (Q8 against Q2/Q4, thinking on and
 off) to confirm.
+
+
+## Vision suite
+
+`--suite vision` runs five cases whose user message is a text part plus PNG `image_url` parts (data URLs), drawn by
+`bench/cases/vision_img.py` in pure Python (an 8-bit RGB encoder over `zlib` and a hand-written 5x7 glyph table), the
+same bytes on every build and only when a case is first built, never at import:
+
+| Case | Image | Asks for |
+|---|---|---|
+| `VS01_OCR_CODE` | 560x280 alert screenshot | the error code and the port (`ERR-7492`, `8443`) |
+| `VS02_COLOR_COUNT` | 448x448, nine filled shapes | a JSON count by colour (red 4, blue 3, green 2) |
+| `VS03_BAR_CHART` | 560x364 bar chart | the tallest and shortest bar and one bar's value (`CACHE`, `AUTH`, `QUEUE` 60) |
+| `VS04_GRID_LETTERS` | 448x448 3x3 letter grid | the top-right letter and the letter left of `R` (`T`, `H`) |
+| `VS05_MULTI_IMAGE_DIFF` | two 336x224 status panels | the service that changed and its new status (`BILLING`, `FAIL`) |
+
+The expected answers are constants in `bench/cases/vision.py`, read by the drawing, the validators and the mock server.
+Validators ignore case and markdown around the labels and take a JSON answer inside a fence; a wrong value is a FAIL
+that says `expected blue 3, got 4`. The answer is capped at 2048 tokens whatever
+`--thinking` says (the header's `request`); temperature defaults to 0. Like every case suite it takes no `--parallel`.
+
+A server that cannot take images answers an HTTP error; when its text says so (`transport.vision_refusal`: llama.cpp's
+`image input is not supported`, or a 400/415/422/500 saying the model does not support images or vision) the case is
+a FAIL with `vision not supported by server/model: <the server's message>`, and the cases left are SKIPs
+(`not sent: the server refused the images of VS01_OCR_CODE`), so the run takes one request. Any other error stays the
+usual `HTTP ...` FAIL. Error messages are scrubbed of base64 image data, nothing stores or prints a request body, and
+the context check counts an image as about 1024 tokens, never its base64 text.
+
+`tools/mock_server.py` answers a vision case right only when its images arrive as PNG data URLs, as many as the case
+sends; `--no-vision` refuses every request with an image part the way llama.cpp does without a projector, and
+`--break vision` spoils `VS02` (one blue too many). The refusal wordings and the image path have only been run against
+the mock server.

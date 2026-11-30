@@ -280,10 +280,12 @@ def build_parser():
                         "  math     %d GSM8K-Platinum arithmetic cases, exact answers (no replay)\n"
                         "  reasoning %d BIG-Bench-Hard logic cases, exact answers (no replay)\n"
                         "  canary   math plus reasoning, %d cases: a saturated quant-degradation check (no replay)\n"
+                        "  vision   %d synthetic-image cases: OCR, colour, chart, grid, two images (no replay)\n"
                         "  coding   the recorded coding session (%d requests)\n"
                         "  judge    one recorded match-judge case"
                         % (toolcall_n, preset_size("depth")[0] or 18, preset_size("math")[0],
-                           preset_size("reasoning")[0], preset_size("canary")[0], coding_n))
+                           preset_size("reasoning")[0], preset_size("canary")[0],
+                           preset_size("vision")[0], coding_n))
     g.add_argument("--fixture", metavar="NAME|FILE", default=None,
                    help="Replay this fixture instead of the suite's own\ndefault: the suite's fixture\n"
                         "a name under fixtures/ (%s) or a file path; --list-fixtures lists them\n" % shipped_names

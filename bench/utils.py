@@ -84,6 +84,10 @@ WARN = "WARN"
 # live "down" figure, the fallback "Out" and the runaway token cap in transport when a server reports no count.
 CHARS_PER_TOKEN = 3.5
 
+# How an error starts when the server refused a request's images as unsupported (transport.vision_refusal); the vision
+# suite stops sending on it (cases/vision.refusal_stop).
+VISION_REFUSAL = "vision not supported by server/model"
+
 
 def verdict(result):
     """Normalize a validator result to (status, message), status being PASS, WARN or FAIL."""
@@ -221,7 +225,7 @@ def same_suite(a, b):
 
 
 # Suites of generic cases that need no replay fixture (their key is also the run's mode).
-CASE_SUITES = ("smoke", "sanity", "toolcall", "depth", "math", "reasoning", "canary")
+CASE_SUITES = ("smoke", "sanity", "toolcall", "depth", "math", "reasoning", "canary", "vision")
 
 # The same list the way a help string or a usage error says it: "smoke, sanity, toolcall and depth".
 CASE_SUITES_TEXT = ", ".join(CASE_SUITES[:-1]) + (" and " if len(CASE_SUITES) > 1 else "") + CASE_SUITES[-1]

@@ -301,7 +301,8 @@ class CrossModel(Base):
         err = io.StringIO()
         with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
             replay_bench.main(["--state", self.this, "--test", "TC01_GIT_COMMIT"])
-        self.assertIn("--test selects smoke, sanity, toolcall, depth, math, reasoning and canary cases", err.getvalue())
+        self.assertIn("--test selects smoke, sanity, toolcall, depth, math, reasoning, canary and vision cases",
+                      err.getvalue())
 
 
 class SeveralBlocks(Base):

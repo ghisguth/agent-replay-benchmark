@@ -4,13 +4,15 @@
     python3 tools/mock_server.py [--port N] [--delay SECONDS] [--log FILE]
                                 [--flavor llamacpp|splash|kapitsa|mtplx|ollama|lmstudio|omlx|mlx-dspark|mlx_lm|generic]
                                 [--cached-ratio R] [--chunk TOKENS] [--paths-log FILE] [--v0-chat-status CODE]
-                                [--drop-stream-end] [--no-usage] [--loop-reasoning] [--speculation] [--break NAME]...
+                                [--drop-stream-end] [--no-usage] [--loop-reasoning] [--speculation] [--no-vision]
+                                [--break NAME]...
 
 Prints `listening on http://127.0.0.1:PORT/v1` and serves until killed. Answers are deterministic: the right answer to
-a recognised smoke, sanity, toolcall, math, reasoning or depth prompt (bench/cases/smoke.py,
-bench/cases/sanity.py, bench/cases/toolcall.py, bench/cases/canary.py; for depth the needle code is read out of
-the prompt, so the whole generated family is right
-without a case table), else a tool call (the first tool offered, empty arguments) when the request has tools, else a
+a recognised smoke, sanity, toolcall, math, reasoning, vision or depth prompt (bench/cases/smoke.py,
+bench/cases/sanity.py, bench/cases/toolcall.py, bench/cases/canary.py, bench/cases/vision.py; for depth the needle
+code is read out of the prompt, so the whole generated family is right
+without a case table; a vision case is answered right only when its images arrive as PNG data URLs, as many as the
+case sends), else a tool call (the first tool offered, empty arguments) when the request has tools, else a
 short text. --break NAME
 (repeatable) makes the answer to one named case wrong in a named way: see BREAK_NAMES. Streaming responses carry
 usage and llama.cpp-style timings; --no-usage sends no usage block, so the client has to estimate the output tokens
@@ -27,11 +29,13 @@ other flavor sends a `mock-server/1.0` Server header. The MTPLX prefill: a share
 request field "mock_cached_ratio" overrides it) of the
 prompt is cached, the rest is prefilled in --chunk token steps (default 2048) taking --delay seconds in all: "started", a
 short setup, a chunk reading with no new token (tokens_done == cached_tokens), then one reading per finished chunk, and the
-entry is gone before the first token. --log appends one JSON line per POST
-(the request body), flushed at once.
+entry is gone before the first token. --no-vision answers any request with an image part with HTTP 500 and
+llama.cpp's error for a server without a projector (read from its source, not captured). --log appends one JSON line
+per POST (the request body), flushed at once.
 """
 
 import argparse
+import base64
 import contextlib
 import json
 import os
@@ -48,6 +52,7 @@ if ROOT not in sys.path:
 from bench.cases import canary as canary_cases  # noqa: E402  the gold answers, so a canned reply matches the validator
 from bench.cases import depth as depth_cases  # noqa: E402  its needle-code shape, so an answer matches the validator
 from bench.cases import toolcall  # noqa: E402  the case suite's own constants, so a canned answer is what it expects
+from bench.cases import vision as vision_cases  # noqa: E402  its prompts and answers, so a reply matches the validator
 
 MODEL = "mock-model"
 DSPARK_ID = "10c35caafbb80f7dc6a7a432cdd11af10a6d4818"
@@ -65,7 +70,15 @@ CHUNK = 2048  # flavor mtplx: the prefill chunk size in tokens
 #   markup     TL16 types the call into the content instead of making a native call
 #   extra-key  TL08 adds the declared optional `tag` key the prompt tells the model to leave out
 #   canary     MT01 answers a wrong number, RS01 ends without a FINAL line (the math and reasoning suites)
-BREAK_NAMES = ("escape", "markup", "extra-key", "canary")
+#   vision     VS02 counts one blue shape too many
+BREAK_NAMES = ("escape", "markup", "extra-key", "canary", "vision")
+
+# llama.cpp's error for image input without a projector (--mmproj): message text observed from b12881, status 500
+# per its source (unconfirmed)
+NO_VISION_ERROR = {"error": {"code": 500, "type": "server_error", "message": (
+    "image input is not supported - hint: if this is unexpected, you may need to provide the mmproj")}}
+PNG_DATA_URL = "data:image/png;base64,"
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
 def _models(flavor):
@@ -160,8 +173,52 @@ def _routes(flavor):
     return routes
 
 
+def _is_image(part):
+    return isinstance(part, dict) and part.get("type") == "image_url"
+
+
+def _image_parts(msg):
+    content = msg.get("content")
+    return [p for p in content if _is_image(p)] if isinstance(content, list) else []
+
+
 def _prompt_tokens(payload):
-    return max(1, len(json.dumps(payload.get("messages", []))) // 4)
+    """The prompt tokens the mock reports: the JSON of the messages over 4, an image part counted as
+    vision_cases.IMAGE_TOKENS_EST instead of its base64 text."""
+    messages = payload.get("messages", [])
+    n_images = sum(len(_image_parts(m)) for m in messages)
+    if n_images:
+        messages = [dict(m, content=[p for p in m["content"] if not _is_image(p)]) if _image_parts(m) else m
+                    for m in messages]
+    return max(1, len(json.dumps(messages)) // 4) + n_images * vision_cases.IMAGE_TOKENS_EST
+
+
+def _is_png_url(part):
+    url = (part.get("image_url") or {}).get("url") or ""
+    if not url.startswith(PNG_DATA_URL):
+        return False
+    try:
+        return base64.b64decode(url[len(PNG_DATA_URL):], validate=True).startswith(PNG_MAGIC)
+    except ValueError:
+        return False
+
+
+_VISION_BY_PROMPT = {text: tid for tid, text in vision_cases.PROMPTS.items()}
+
+
+def _vision_answer(content, breaks):
+    """The right reply to a vision case (list-form user content), or None for any other list content: the case is
+    found by its text part, and only PNG data URLs, as many as the case sends, get the right answer."""
+    text = "\n".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+    tid = _VISION_BY_PROMPT.get(text)
+    if tid is None:
+        return None
+    imgs = [p for p in content if _is_image(p)]
+    if len(imgs) != len(vision_cases.IMAGE_SIZES[tid]) or not all(_is_png_url(p) for p in imgs):
+        return "I cannot see the image."
+    if "vision" in breaks and tid == "VS02_COLOR_COUNT":
+        return json.dumps(dict(vision_cases.COLOR_COUNTS, blue=vision_cases.COLOR_COUNTS["blue"] + 1))
+    return vision_cases.ANSWERS[tid]
 
 
 def _call(i, name, args):
@@ -192,10 +249,14 @@ def _canary_answer(tc, breaks):
 
 
 def _sanity_answer(payload, tools, breaks=()):
-    """The right answer to a recognised smoke, sanity or toolcall prompt (bench/cases/sanity.py,
-    bench/cases/toolcall.py), else None. `breaks` is a set of BREAK_NAMES: the one case it names answers wrongly."""
+    """The right answer to a recognised smoke, sanity, toolcall, math, reasoning or vision prompt
+    (bench/cases/sanity.py, bench/cases/toolcall.py, bench/cases/canary.py, bench/cases/vision.py), else None.
+    `breaks` is a set of BREAK_NAMES: the one case it names answers wrongly."""
     msgs = payload.get("messages") or []
     user = next((m.get("content") for m in reversed(msgs) if m.get("role") == "user"), None)
+    if isinstance(user, list):
+        answer = _vision_answer(user, breaks)
+        return None if answer is None else (answer, [])
     if not isinstance(user, str):
         return None
     names = {(t.get("function") or {}).get("name") for t in tools}
@@ -629,6 +690,9 @@ class MockHandler(BaseHTTPRequestHandler):
         if not self.path.split("?")[0].endswith("/chat/completions"):
             self._json(404, {"error": "not found"})
             return
+        if mock.no_vision and any(_image_parts(m) for m in payload.get("messages") or ()):
+            self._json(500, NO_VISION_ERROR)
+            return
         with mock.lock:
             mock.state["req_count"] += 1
             mock.state["active"] += 1
@@ -653,12 +717,13 @@ class MockHandler(BaseHTTPRequestHandler):
 
 def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0, cached_ratio=CACHED_RATIO, chunk=CHUNK,
                 paths_log=None, v0_chat_status=None, drop_stream_end=False, no_usage=False, vary_on=None,
-                stall_ms=0.0, stall_on=None, loop_reasoning=False, speculation=False, breaks=()):
+                stall_ms=0.0, stall_on=None, loop_reasoning=False, speculation=False, breaks=(), no_vision=False):
     mock = SimpleNamespace(
         flavor=flavor, delay=delay, log=log, cached_ratio=cached_ratio, chunk=chunk, paths_log=paths_log,
         v0_chat_status=v0_chat_status, drop_stream_end=drop_stream_end, no_usage=no_usage, vary_on=vary_on,
         stall_ms=stall_ms, stall_on=stall_on, loop_reasoning=loop_reasoning, speculation=speculation,
-        breaks=frozenset(breaks or ()),  # BREAK_NAMES: the toolcall answers that are deliberately wrong
+        breaks=frozenset(breaks or ()),  # BREAK_NAMES: the case answers that are deliberately wrong
+        no_vision=no_vision,  # refuse image input as llama.cpp does without --mmproj
         routes=_routes(flavor),
         in_flight={},  # flavor mtplx: response id -> prefill_state (or None), what /v1/mtplx/snapshot lists
         lock=threading.Lock(), state={"req_count": 0, "active": 0, "max_in_flight": 0})
@@ -702,6 +767,8 @@ def main(argv=None):
                     help="stream a looping reasoning block (200 repeated lines) and end with finish_reason length")
     ap.add_argument("--speculation", action="store_true",
                     help="flavor splash: emit metrics.speculation and timings draft counters")
+    ap.add_argument("--no-vision", action="store_true",
+                    help="answer a request with an image part with HTTP 500, llama.cpp's error without --mmproj")
     ap.add_argument("--break", dest="breaks", action="append", metavar="NAME",
                     help="make the named case answer wrongly (%s); repeatable" % ", ".join(BREAK_NAMES))
     args = ap.parse_args(argv)
@@ -714,7 +781,7 @@ def main(argv=None):
                         paths_log=args.paths_log, v0_chat_status=args.v0_chat_status,
                         drop_stream_end=args.drop_stream_end, no_usage=args.no_usage, vary_on=args.vary_on,
                         stall_ms=args.stall_ms, stall_on=args.stall_on, loop_reasoning=args.loop_reasoning,
-                        speculation=args.speculation, breaks=args.breaks)
+                        speculation=args.speculation, breaks=args.breaks, no_vision=args.no_vision)
     print("listening on http://127.0.0.1:%d/v1" % httpd.server_address[1], flush=True)
     try:
         httpd.serve_forever()

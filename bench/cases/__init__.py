@@ -4,10 +4,12 @@ smoke, sanity and toolcall are lists built at import: their prompts are short. T
 generated, and the biggest is about 700 KB of text (the family is a few MB), so `SUITE_CASES["depth"]` is a lazy
 source (`_LazyCases`): its size is known without building anything, and a case is generated once, on first use, and
 memoised in the module that generates it (`bench/cases/depth.py`). `ALL_TEST_CASES` and `_BY_ID` therefore hold no
-depth prompt either, and a `--test DP_064K_P50` run builds that one case and nothing else."""
+depth prompt either, and a `--test DP_064K_P50` run builds that one case and nothing else. The vision suite is lazy
+the same way: its PNG images are drawn on first use (`bench/cases/vision.py`)."""
 
 from . import canary as canary_cases
 from . import depth as depth_cases
+from . import vision as vision_cases
 from .sanity import SANITY_CASES
 from .smoke import SMOKE_CASES
 from .toolcall import TOOLCALL_CASES
@@ -45,6 +47,8 @@ SUITE_CASES = {
     "math": canary_cases.MATH_CASES,
     "reasoning": canary_cases.REASONING_CASES,
     "canary": canary_cases.CANARY_CASES,
+    # images are drawn when a case is first built, so importing this module draws nothing
+    "vision": _LazyCases(vision_cases.CASE_IDS, vision_cases.build_case),
 }
 
 # Default warmup case: small and generic on purpose. Warming up with the real
@@ -57,11 +61,13 @@ _BY_ID = {t["id"]: t for t in ALL_TEST_CASES}
 
 
 def _case_by_id(tid):
-    """The case of one id: from the built-in lists, or generated for a depth id (only that case is built). None when
-    the id belongs to no suite."""
+    """The case of one id: from the built-in lists, or generated for a depth or vision id (only that case is built).
+    None when the id belongs to no suite."""
     case = _BY_ID.get(tid)
     if case is None and depth_cases.is_case_id(tid):
         case = depth_cases.build_case(tid)
+    if case is None and vision_cases.is_case_id(tid):
+        case = vision_cases.build_case(tid)
     return case
 
 

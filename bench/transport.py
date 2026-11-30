@@ -18,7 +18,7 @@ from .colors import Clr
 from .discovery import discover_models
 from .telemetry import finalize, init_acc, normalize
 from .tls import ssl_context
-from .utils import CHARS_PER_TOKEN, measure_repetition
+from .utils import CHARS_PER_TOKEN, VISION_REFUSAL, measure_repetition
 
 
 # Seconds a streaming response may send nothing, once it has sent its first line, before the
@@ -68,9 +68,65 @@ class TransportError(str):
 
 
 def _error(message, kind, status=None):
-    err = TransportError(message)
+    err = TransportError(scrub_image_data(message))
     err.kind, err.status = kind, status
     return {"error": err}
+
+
+# Image data a server may echo back in an error body: a data URL (cut or whole), or a bare base64 PNG.
+_IMAGE_DATA_RE = re.compile(r"data:image/[\w.+-]*;base64,[A-Za-z0-9+/=]*|iVBORw0KGgo[A-Za-z0-9+/=]*")
+
+
+def scrub_image_data(text):
+    """`text` with every base64 image in it replaced by `[image data]`: an error message never carries a request's
+    image into a state file or a report."""
+    return _IMAGE_DATA_RE.sub("[image data]", text)
+
+
+# How a server refuses images it cannot take, matched on the message text (case-insensitive) of an HTTP 400, 415, 422
+# or 500. The first is llama.cpp's server without a projector (--mmproj): message text observed from llama.cpp b12881
+# ("image input is not supported - hint: if this is unexpected, you may need to provide the mmproj"); its HTTP status
+# was not recorded, 500 (per the source) is unconfirmed (docs/servers/llamacpp.md). The others are the wordings an
+# OpenAI-compatible server uses for a text-only model.
+_VISION_REFUSALS = (
+    re.compile(r"image input is not supported", re.IGNORECASE),
+    re.compile(r"does(?: not|n't) support (?:image|vision|multimodal)", re.IGNORECASE),
+    re.compile(r"missing data required for image input", re.IGNORECASE),
+    re.compile(r"\b(?:vision|multimodal|image)\b.{0,40}\bnot supported", re.IGNORECASE),
+)
+_VISION_REFUSAL_STATUS = (400, 415, 422, 500)
+_REFUSAL_TEXT_MAX = 120
+
+
+def vision_refusal(status, body):
+    """`vision not supported by server/model: <the server's text>` when an HTTP error of `status` with `body` is a
+    refusal of image input, else None. The text is cut at 120 characters and carries no image data."""
+    if status not in _VISION_REFUSAL_STATUS or not any(p.search(body or "") for p in _VISION_REFUSALS):
+        return None
+    return "%s: %s" % (VISION_REFUSAL, scrub_image_data(_error_message(body))[:_REFUSAL_TEXT_MAX])
+
+
+def _error_message(body):
+    """The message of a JSON error body (`{"error": {"message": ...}}`, `{"error": "..."}`, `{"detail": ...}` or
+    `{"message": ...}`), else the body as it is (also when it was cut and does not parse)."""
+    try:
+        doc = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(doc, dict):
+        return body
+    err = doc.get("error")
+    for text in ((err or {}).get("message") if isinstance(err, dict) else err, doc.get("detail"), doc.get("message")):
+        if isinstance(text, str) and text.strip():
+            return " ".join(text.split())
+    return body
+
+
+def _has_images(payload):
+    """True when a chat request carries an `image_url` part in any message."""
+    return any(isinstance(m.get("content"), list) and any(isinstance(p, dict) and p.get("type") == "image_url"
+                                                          for p in m["content"])
+               for m in payload.get("messages") or ())
 
 
 _TRANSIENT_KINDS = ("unreachable", "stalled", "timeout")
@@ -680,6 +736,9 @@ def _send(endpoint_url, payload, tc, state, headers=None, save_reasoning=False):
         except (OSError, http.client.HTTPException):
             body = ""
         e.close()
+        refused = vision_refusal(e.code, body) if _has_images(payload) else None
+        if refused:  # not transient either: the same request is refused the same way
+            return _error(refused, "http", e.code)
         return _error("HTTP %s %s%s" % (e.code, e.reason or "", ": " + body[:200] if body else ""), "http", e.code)
     except urllib.error.URLError as e:
         return _error(f"Inference failure: {e.reason}", "unreachable")

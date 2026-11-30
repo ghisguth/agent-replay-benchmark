@@ -45,7 +45,7 @@ from datetime import datetime, timezone
 
 from . import device, paths, telemetry, utils
 from . import results as R
-from .cases import canary, context_checks, depth, grading, smoke, toolcall, vocabulary
+from .cases import canary, context_checks, depth, grading, smoke, toolcall, vision, vocabulary
 from .cases import replay as replay_cases
 from .presets import is_default_fixture
 from .utils import CASE_SUITES_TEXT, STATE_GZ, UserError, file_sha256, is_case_suite, open_state_text
@@ -708,6 +708,7 @@ def regrade(block, state_path=None):
         smoke.regrade(results)  # the smoke and sanity cases live in one list; toolcall ids are not in it
         toolcall.regrade(results)
         canary.regrade(results)  # the math and reasoning cases: their own validators
+        vision.regrade(results)  # the vision cases: their validators, without drawing the images
         depth.regrade(results)  # a depth verdict is the case's own validator, so only its id is rebuilt
         _fill_fallback_notes(results, validator=True)
         return 0, None, "none", None

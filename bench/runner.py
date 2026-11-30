@@ -21,6 +21,7 @@ from .cases import canary as canary_cases
 from .cases import context_checks, get_warmup_case, grading, select_cases, smoke, vocabulary
 from .cases import depth as depth_cases
 from .cases import replay as replay_cases
+from .cases import vision as vision_cases
 from .colors import Clr
 from .discovery import discover_and_report
 from .display import display_state, finish_target, print_final, print_gate_blocks, resume_hint, warn_judging
@@ -625,6 +626,17 @@ def _run_target_parallel(ctx, tr, results, hist, prog, ref_run, deferred, own):
         ctx.spinner.stop()
 
 
+def _send_stop(tc, metrics, thinking):
+    """(suite, reason) when a finished case means the cases left of the run are not sent, else (None, None): a depth
+    answer cut in thinking with thinking off (depth_cases.thinking_stop), or images the server refused as unsupported
+    (vision_cases.refusal_stop). Sequential runs only: the case suites take no --parallel."""
+    for suite, reason in ((depth_cases.SUITE, depth_cases.thinking_stop(tc, metrics, thinking)),
+                          (vision_cases.VISION_SUITE, vision_cases.refusal_stop(tc, metrics))):
+        if reason:
+            return suite, reason
+    return None, None
+
+
 def _run_target(ctx, tr, rules=None):
     """Run every case on one model: state file, the live table row by row, then its tables and end record. With
     `rules`, returns its gate block for `print_gate_blocks`, so the run shows it after the final output."""
@@ -642,19 +654,17 @@ def _run_target(ctx, tr, rules=None):
                 results[tc["id"]] = m
                 note_finished(tc, m, hist)
                 out.case_loaded(target, m, tr.has_stats)
+    stop = suite = None  # why nothing more is sent (_send_stop): the cases left become SKIPs saying so
     if ctx.parallel_streams is not None:
         _run_target_parallel(ctx, tr, results, hist, prog, ref_run, deferred, own)
     else:
-        stop = None  # why nothing more is sent (depth_cases.thinking_stop): the cases left become SKIPs saying so
         for idx, tc in enumerate(cases, 1):
             if ctx.resume and tc["id"] not in ctx.resume["todo"]:
                 continue
             metrics = _skip_metrics(tc, stop) if stop else _case_metrics(ctx, tr, tc, idx, hist, prog, results, own)
             _record_case(ctx, tr, tc, metrics, results, hist, prog, ref_run, deferred, own)
             if stop is None:
-                stop = depth_cases.thinking_stop(tc, metrics, ctx.thinking)
-                if stop:
-                    report.warn("depth: " + stop.replace("not sent: ", "the cases left are not sent: ", 1))
+                suite, stop = _send_stop(tc, metrics, ctx.thinking)
 
     if deferred and not tr.started:  # no case produced a result: plain columns
         out.target_start(target, False, ctx.test_cases, tr.base_run)
@@ -664,6 +674,8 @@ def _run_target(ctx, tr, rules=None):
     context_checks.attach_recorded(target, ctx.test_cases[0].get("fixture") if ctx.test_cases else None, results)
     gate_block = finish_target(out, target, ctx.targets, ctx.raw_results, tr.base_run, tr.has_stats, ctx.mdcat,
                                rules=rules)
+    if stop:  # after the tables: a line between two live rows would break the case table
+        report.warn("%s: %s" % (suite, stop.replace("not sent: ", "the cases left are not sent: ", 1)))
     if tr.writer:  # a complete resumed file has no writer: it stays as it is
         tr.writer.write(state_mod.end_record(results))
         tr.writer.close()
@@ -915,11 +927,13 @@ def _refuse_written_paths(state_paths, mf_path):
 
 
 def _suite_max_tokens(mode, thinking):
-    """The `max_tokens` a depth, math, reasoning or canary run sends with every request, else None."""
+    """The `max_tokens` a depth, math, reasoning, canary or vision run sends with every request, else None."""
     if mode == depth_cases.SUITE:
         return depth_cases.answer_budget(thinking)[0]
     if mode in canary_cases.CANARY_SUITES:
         return canary_cases.CANARY_ANSWER_CAP
+    if mode == vision_cases.VISION_SUITE:
+        return vision_cases.ANSWER_CAP
     return None
 
 
@@ -991,7 +1005,7 @@ def run_benchmark(mode, target_test_ids=None,
     if save_reasoning:
         request_settings["save_reasoning"] = True
     suite_cap = _suite_max_tokens(mode, thinking)
-    if suite_cap:  # the suite's own cap: every request sends max_tokens (see cases/depth.py, cases/canary.py)
+    if suite_cap:  # the suite's own cap: every request sends max_tokens (cases/depth.py, canary.py, vision.py)
         request_settings["max_tokens"] = suite_cap
     selection = _replay_selection(replay, own_compaction)
     run_started = datetime.now()

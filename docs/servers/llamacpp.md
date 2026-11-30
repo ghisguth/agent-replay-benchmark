@@ -31,6 +31,15 @@ llama-server -m Qwen3.8-27B-Q8_0.gguf -c 262144 -np 1 -ngl 99 --jinja --port 808
 python3 replay_bench.py --preset quickstart --endpoint http://localhost:8080/v1
 ```
 
+## Images (vision suite)
+`--suite vision` needs a vision model and its projector: `llama-server -m MODEL.gguf --mmproj MMPROJ.gguf ...`.
+Without `--mmproj` the server is expected to answer a request with an image part with HTTP 500 and the message
+`image input is not supported - hint: if this is unexpected, you may need to provide the mmproj`; the benchmark then
+reports `vision not supported by server/model: ...` once and sends no more vision cases. That message text was
+observed from llama.cpp b12881; the HTTP status (500 per the source) is still unconfirmed.
+`tools/mock_server.py --no-vision` answers the same way. Splash words the same refusal differently, see
+[Splash](splash.md#images-vision-suite); the suite matches both.
+
 ## Sample report (quickstart, Qwen3.8-27B)
 
 The quickstart report for Qwen3.8-27B on this server is in [`captures/llamacpp.md`](captures/llamacpp.md).

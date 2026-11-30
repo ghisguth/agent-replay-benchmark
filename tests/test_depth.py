@@ -397,9 +397,9 @@ class PresetGate(unittest.TestCase):
         self.assertFalse(presets.suite_accepts_flag("depth", "--dry-run"))
         self.assertTrue(presets.suite_accepts_flag("coding", "--turns"))
         self.assertEqual(presets.case_suites_refusing("--max-context"),
-                         "smoke, sanity, toolcall, math, reasoning and canary")
+                         "smoke, sanity, toolcall, math, reasoning, canary and vision")
         self.assertEqual(presets.case_suites_refusing("--turns"),
-                         "smoke, sanity, toolcall, depth, math, reasoning and canary")
+                         "smoke, sanity, toolcall, depth, math, reasoning, canary and vision")
 
     def test_depth_preset_size_comes_from_the_case_count(self):
         depth.built().clear()

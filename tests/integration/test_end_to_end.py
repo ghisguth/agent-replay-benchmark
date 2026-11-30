@@ -217,6 +217,77 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(by_id["RS01"]["fail_reason"], "no FINAL answer found")
         self.assertIn("\u25b8 Canary", r.stdout)
 
+    def test_vision_all_pass_on_the_mock_and_no_image_data_leaves_the_requests(self):
+        # the mock answers a vision case right only when its PNGs arrive (tools/mock_server.py _vision_answer)
+        srv = self.server()
+        state, csv_path, html = self.path("vision.jsonl"), self.path("vision.csv"), self.path("vision.html")
+        r = self.run_ok(srv, "--suite", "vision", "--state-file", state, "--report-format", "json",
+                        "--export-cases", csv_path, "--html", html)
+        recs = read_state(state)
+        self.assertEqual((recs[0]["suite"], recs[0]["request"]["max_tokens"], recs[0]["request"]["temperature"]),
+                         ("vision", 2048, 0.0))
+        results = of_type(recs, "result")
+        self.assertEqual([x["id"] for x in results], ["VS01_OCR_CODE", "VS02_COLOR_COUNT", "VS03_BAR_CHART",
+                                                       "VS04_GRID_LETTERS", "VS05_MULTI_IMAGE_DIFF"])
+        self.assertEqual([x["eval_result"] for x in results], ["PASS"] * 5)
+        sent = [q for q in srv.all_requests() if isinstance(q["messages"][-1]["content"], list)]
+        self.assertEqual([(q["max_tokens"], q["temperature"]) for q in sent], [(2048, 0.0)] * 5)
+        self.assertIn("data:image/png;base64,iVBORw0KGgo", json.dumps(sent))  # the requests do carry the images
+        shown = self.run_ok(srv, "--state", state, "--report-format", "chat")
+        outputs = {"json": r.stdout, "chat": shown.stdout, "stderr": r.stderr + shown.stderr}
+        for name, path in (("state", state), ("csv", csv_path), ("html", html)):
+            with open(path, encoding="utf-8") as f:
+                outputs[name] = f.read()
+        for name, text in outputs.items():
+            self.assertTrue(name == "stderr" or "VS0" in text, name)  # what is scanned is the run's output
+            self.assertNotIn("data:image", text, name)
+            self.assertNotIn("iVBORw0KGgo", text, name)
+
+    def test_vision_preset_and_the_cap_with_thinking_off(self):
+        srv = self.server()
+        state = self.path("vision-off.jsonl")
+        self.run_ok(srv, "--preset", "vision", "--thinking", "off", "--state-file", state)
+        recs = read_state(state)
+        self.assertEqual((recs[0]["suite"], recs[0]["request"]["max_tokens"]), ("vision", 2048))
+        self.assertEqual([x["eval_result"] for x in of_type(recs, "result")], ["PASS"] * 5)
+
+    def test_vision_refused_by_the_server_sends_one_request_and_skips_the_rest(self):
+        srv = self.server(extra=("--no-vision",))
+        state = self.path("vision-refused.jsonl")
+        r = self.run_ok(srv, "--suite", "vision", "--state-file", state)
+        with_images = [q for q in srv.all_requests() if isinstance(q["messages"][-1]["content"], list)]
+        self.assertEqual(len(with_images), 1)
+        self.assertEqual(len(srv.all_requests()), 2)  # and the text-only warm-up
+        results = of_type(read_state(state), "result")
+        self.assertEqual([x["eval_result"] for x in results], ["FAIL"] + ["SKIP"] * 4)
+        self.assertEqual(results[0]["error"], "vision not supported by server/model: image input is not supported - "
+                                              "hint: if this is unexpected, you may need to provide the mmproj")
+        self.assertEqual({x["fail_reason"] for x in results[1:]},
+                         {"not sent: the server refused the images of VS01_OCR_CODE"})
+        self.assertEqual(r.stderr.count("vision: the cases left are not sent"), 1, r.stderr)
+        self.assertEqual(sum("vision not supported" in str(x) for x in results), 1)
+
+    def test_vision_refusal_warning_comes_after_the_live_rows_not_between_them(self):
+        srv = self.server(extra=("--no-vision",))
+        r = subprocess.run([sys.executable, CLI, "--endpoint", srv.url, "--suite", "vision", "--state-file",
+                            self.path("vision-order.jsonl")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, encoding="utf-8", env=ENV, timeout=TIMEOUT)
+        lines = r.stdout.splitlines()
+        warn = [i for i, line in enumerate(lines) if "vision: the cases left are not sent" in line]
+        rows = [i for i, line in enumerate(lines) if "VS0" in line and "warning" not in line]
+        self.assertEqual(len(warn), 1, r.stdout)
+        self.assertTrue(rows, r.stdout)
+        self.assertFalse(rows[0] < warn[0] < rows[-1], "the warning breaks the table:\n" + r.stdout)
+
+    def test_vision_break_fails_the_colour_count_and_the_gate_exits_3(self):
+        srv = self.server(extra=("--break", "vision"))
+        state = self.path("vision-break.jsonl")
+        r = cli("--endpoint", srv.url, "--suite", "vision", "--state-file", state, "--gate", "fail<=0")
+        self.assertEqual(r.returncode, 3, r.stdout[-800:] + r.stderr[-800:])
+        by_id = {x["id"]: x for x in of_type(read_state(state), "result")}
+        self.assertEqual([k for k, v in by_id.items() if v["eval_result"] != "PASS"], ["VS02_COLOR_COUNT"])
+        self.assertEqual(by_id["VS02_COLOR_COUNT"]["fail_reason"], "expected blue 3, got 4")
+
     def test_toolcall_break_escape_fails_the_exact_content_case(self):
         srv = self.server(extra=("--break", "escape"))
         state = self.path("toolcall-escape.jsonl")
@@ -405,7 +476,7 @@ class EndToEnd(unittest.TestCase):
         for argv in (("--turns", "1-3"), ("--no-subagents",), ("--fixture", "x.json.gz")):
             r = cli("--endpoint", srv.url, "--suite", "depth", *argv)
             self.assertEqual(r.returncode, 2, r.stderr)
-            self.assertIn("not with the smoke, sanity, toolcall, depth, math, reasoning and canary suites",
+            self.assertIn("not with the smoke, sanity, toolcall, depth, math, reasoning, canary and vision suites",
                           r.stderr, r.stderr)
 
     def test_judge_and_replay_in_report_formats(self):

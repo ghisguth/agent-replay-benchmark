@@ -113,10 +113,24 @@ gives; on another fixture a preset replays however many requests match its rule 
 | `math` | 20 GSM8K-Platinum arithmetic cases | 20 | – | quant-degradation canary |
 | `reasoning` | 20 BIG-Bench-Hard logic cases | 20 | – | quant-degradation canary |
 | `canary` | 40 cases, math plus reasoning | 40 | – | quant-degradation canary in a minute or two |
+| `vision` | 5 synthetic-image cases (OCR, colour, chart, grid, two images) | 5 | – | does the server take images |
 
 `math`, `reasoning` and `canary` are saturated checks for a quant or kernel that broke arithmetic or logic: a healthy
 model scores near 100%, a damaged one visibly less, and the grade is an exact `FINAL: <answer>` line with no judge. See
 [docs/fixtures.md](docs/fixtures.md#math-reasoning-and-canary-suites).
+
+### Vision suite
+
+`--suite vision` sends five cases whose user message carries PNG images drawn in pure Python: text to read (OCR),
+shapes to count by colour, a bar chart, a 3x3 letter grid and two status panels to compare (the only case with two
+images). The images are flat and synthetic, so the suite checks that the server takes images and that the vision path
+reads them right (a missing projector, swapped colour channels, a dropped second image), not photographic perception.
+Answers are graded on facts (`expected red 4, got 3`), not on format. `max_tokens` is 2048 whatever `--thinking`
+says. When the server refuses the first case's images as unsupported (llama.cpp without `--mmproj`, a text-only
+model), that case is a FAIL saying `vision not supported by server/model: ...` and the other four are not sent: they
+are SKIPs, `not sent: the server refused the images of ...`, so a text-only server costs one request. No state file,
+report or export carries the image data; an image counts as about 1024 prompt tokens (`~`) in the context check.
+See [docs/fixtures.md](docs/fixtures.md#vision-suite).
 
 Custom selection (`--max-context`, `--no-subagents`, `--turns`, `--test`, `--depth-warm`) and sampling options
 (`--temperature`, `--thinking`, `--seed`, `--repeat`) are in

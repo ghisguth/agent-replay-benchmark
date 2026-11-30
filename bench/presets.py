@@ -16,6 +16,7 @@ SUITES = {
     "math": None,
     "reasoning": None,
     "canary": None,
+    "vision": None,
     "coding": "coding",
     "judge": "judge",
 }
@@ -159,6 +160,14 @@ PRESETS = {
         "turns": None,
         "what": "40 cases, math plus reasoning",
         "use": "quant-degradation canary in a minute or two",
+    },
+    "vision": {
+        "suite": "vision",
+        "max_context": "full",
+        "no_subagents": False,
+        "turns": None,
+        "what": "5 synthetic-image cases (OCR, colour, chart, grid, two images)",
+        "use": "does the server take images, and does the vision path read them right",
     },
 }
 
