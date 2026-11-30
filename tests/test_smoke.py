@@ -7,7 +7,17 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import isolation  # noqa: E402,F401
 
 from bench.cases import ALL_TEST_CASES, select_cases
-from bench.cases.smoke import build_messages
+from bench.cases.smoke import build_messages, validate_tc01_git_commit
+
+
+class Tc01ConventionalCommitTest(unittest.TestCase):
+    def test_the_breaking_change_marker_is_accepted_and_a_malformed_one_is_not(self):
+        for text in ("feat!: replace Storage.Save with async SaveAsync", "feat(storage)!: async save",
+                     "feat(storage): async save"):
+            self.assertTrue(validate_tc01_git_commit(text)[0], text)
+        for text in ("feat!!: async save", "feat !: async save", "feat(storage)(x): async save",
+                     "feat!(x): async save"):
+            self.assertFalse(validate_tc01_git_commit(text)[0], text)
 
 
 class CaseSelectionTest(unittest.TestCase):

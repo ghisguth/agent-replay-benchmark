@@ -20,7 +20,7 @@ def validate_tc01_git_commit(text, _metrics=None):
         return False, f"Failed: Exceeds 100 character limit (Length: {len(t)})."
 
     # Enforce standard Conventional Commits structure
-    cc_pattern = r"^(feat|fix|docs|style|refactor|perf|test|ci|build|chore)(\([^)]+\))?: .+"
+    cc_pattern = r"^(feat|fix|docs|style|refactor|perf|test|ci|build|chore)(\([^)]+\))?!?: .+"
     if not re.match(cc_pattern, t, flags=re.IGNORECASE):
         return False, f"Failed: Does not match Conventional Commits format. Output: '{t}'"
 
