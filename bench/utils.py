@@ -221,7 +221,7 @@ def same_suite(a, b):
 
 
 # Suites of generic cases that need no replay fixture (their key is also the run's mode).
-CASE_SUITES = ("smoke", "sanity", "toolcall", "depth")
+CASE_SUITES = ("smoke", "sanity", "toolcall", "depth", "math", "reasoning", "canary")
 
 # The same list the way a help string or a usage error says it: "smoke, sanity, toolcall and depth".
 CASE_SUITES_TEXT = ", ".join(CASE_SUITES[:-1]) + (" and " if len(CASE_SUITES) > 1 else "") + CASE_SUITES[-1]

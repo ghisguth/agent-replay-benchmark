@@ -308,8 +308,9 @@ model.
 ### Custom selection flags
 
 Custom selection options apply to replay suites (`coding` and `judge`); the case suites (`smoke`, `sanity`,
-`toolcall`, `depth`) take none of them except that `depth` takes `--max-context` (its sizes are generated, so the
-limit decides which of them run). Passing selection options that contradict an explicit preset produces an error.
+`toolcall`, `depth`, `math`, `reasoning`, `canary`) take none of them except that `depth` takes `--max-context` (its
+sizes are generated, so the limit decides which of them run). Passing selection options that contradict an explicit
+preset produces an error.
 
 - `--max-context LIMIT`: Filter turns that fit within this context limit (choices: `32k`, `64k`, `128k`, `236k`, `full`,
   or an integer token count; k = 1024). Requests needing more prompt tokens plus a 4096-token reserve are omitted. With
@@ -327,7 +328,8 @@ limit decides which of them run). Passing selection options that contradict an e
 ### Sampling and repeat options
 
 - `--temperature T` / `--no-temperature`: Sampling temperature to send (`0.0` by default for the case suites
-  (`smoke`, `sanity`, `toolcall`, `depth`), not sent by default for replay suites so the server default applies).
+  (`smoke`, `sanity`, `toolcall`, `depth`, `math`, `reasoning`, `canary`), not sent by default for replay suites so the
+  server default applies).
 - `--reasoning-effort LEVEL`: `reasoning_effort` value to send (default: not sent).
 - `--thinking on|off`: Sets `chat_template_kwargs.enable_thinking` (default: as recorded; `off` for `depth`, so its
   time to first token measures the prefill and not a thinking phase). `--thinking on` with `depth` sends `max_tokens`

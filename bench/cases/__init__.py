@@ -6,13 +6,14 @@ source (`_LazyCases`): its size is known without building anything, and a case i
 memoised in the module that generates it (`bench/cases/depth.py`). `ALL_TEST_CASES` and `_BY_ID` therefore hold no
 depth prompt either, and a `--test DP_064K_P50` run builds that one case and nothing else."""
 
+from . import canary as canary_cases
 from . import depth as depth_cases
 from .sanity import SANITY_CASES
 from .smoke import SMOKE_CASES
 from .toolcall import TOOLCALL_CASES
 
 # SMOKE_CASES are the first four of SANITY_CASES: one definition of each case.
-ALL_TEST_CASES = list(SANITY_CASES) + TOOLCALL_CASES
+ALL_TEST_CASES = list(SANITY_CASES) + TOOLCALL_CASES + canary_cases.CANARY_CASES
 
 
 class _LazyCases:
@@ -41,6 +42,9 @@ SUITE_CASES = {
     "toolcall": TOOLCALL_CASES,
     # the run order of a --depth-warm family: a cold case and its cached probe right after it
     "depth": _LazyCases(depth_cases.case_ids(), depth_cases.build_case),
+    "math": canary_cases.MATH_CASES,
+    "reasoning": canary_cases.REASONING_CASES,
+    "canary": canary_cases.CANARY_CASES,
 }
 
 # Default warmup case: small and generic on purpose. Warming up with the real

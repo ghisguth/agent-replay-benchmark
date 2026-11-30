@@ -185,6 +185,38 @@ class EndToEnd(unittest.TestCase):
         shown = self.run_ok(srv, "--state", state)  # a saved toolcall state regrades with the current validators
         self.assertIn("TL16_NO_MARKUP_LEAK", shown.stdout)
 
+    def test_math_reasoning_and_canary_all_pass_on_the_mock(self):
+        # the mock answers every MT and RS prompt with the case's own gold answer (tools/mock_server.py)
+        srv = self.server()
+        for suite, n in (("math", 20), ("reasoning", 20), ("canary", 40)):
+            state = self.path("%s.jsonl" % suite)
+            r = self.run_ok(srv, "--suite", suite, "--state-file", state)
+            recs = read_state(state)
+            self.assertEqual(recs[0]["suite"], suite)
+            self.assertEqual(recs[0]["request"]["max_tokens"], 4096)
+            results = of_type(recs, "result")
+            self.assertEqual([x["eval_result"] for x in results], ["PASS"] * n, suite)
+            self.assertEqual("\u25b8 Canary" in r.stdout, suite == "canary", suite)
+            shown = self.run_ok(srv, "--state", state)  # a saved state regrades with the current validators
+            self.assertIn("MT01" if suite != "reasoning" else "RS01", shown.stdout)
+
+    def test_canary_cap_is_4096_with_thinking_off(self):
+        srv = self.server()
+        state = self.path("canary-off.jsonl")
+        self.run_ok(srv, "--suite", "math", "--thinking", "off", "--state-file", state)
+        self.assertEqual(read_state(state)[0]["request"]["max_tokens"], 4096)
+
+    def test_canary_break_fails_one_math_and_one_reasoning_case_and_the_gate_exits_3(self):
+        srv = self.server(extra=("--break", "canary"))
+        state = self.path("canary-break.jsonl")
+        r = cli("--endpoint", srv.url, "--suite", "canary", "--state-file", state, "--gate", "fail<=0")
+        self.assertEqual(r.returncode, 3, r.stdout[-800:] + r.stderr[-800:])
+        by_id = {x["id"]: x for x in of_type(read_state(state), "result")}
+        self.assertEqual([k for k, v in by_id.items() if v["eval_result"] != "PASS"], ["MT01", "RS01"])
+        self.assertRegex(by_id["MT01"]["fail_reason"], r"^expected \d+, got \d+$")
+        self.assertEqual(by_id["RS01"]["fail_reason"], "no FINAL answer found")
+        self.assertIn("\u25b8 Canary", r.stdout)
+
     def test_toolcall_break_escape_fails_the_exact_content_case(self):
         srv = self.server(extra=("--break", "escape"))
         state = self.path("toolcall-escape.jsonl")
@@ -373,7 +405,8 @@ class EndToEnd(unittest.TestCase):
         for argv in (("--turns", "1-3"), ("--no-subagents",), ("--fixture", "x.json.gz")):
             r = cli("--endpoint", srv.url, "--suite", "depth", *argv)
             self.assertEqual(r.returncode, 2, r.stderr)
-            self.assertIn("not with the smoke, sanity, toolcall and depth suites", r.stderr, r.stderr)
+            self.assertIn("not with the smoke, sanity, toolcall, depth, math, reasoning and canary suites",
+                          r.stderr, r.stderr)
 
     def test_judge_and_replay_in_report_formats(self):
         srv = self.server()

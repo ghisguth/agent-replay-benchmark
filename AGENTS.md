@@ -7,7 +7,9 @@ these notes (layout, flags, grading, redaction, servers) is `docs/design.md`.
 
 ## Layout
 - `replay_bench.py`: the CLI (`replay-bench` launcher, same entry point). Suites: `smoke`, `sanity`, `toolcall`,
-  `depth` (generated cases, validator-graded, no replay), `coding` (replays `fixtures/conv-3.json.gz`), `judge`.
+  `depth` (generated cases, validator-graded, no replay), `math`, `reasoning`, `canary` (GSM8K-Platinum and
+  BIG-Bench-Hard exact-answer cases from `bench/cases/canary_data.py`, made by `tools/build_canary_data.py`; thinking
+  is not forced off), `coding` (replays `fixtures/conv-3.json.gz`), `judge`.
   `--preset NAME` names a set of suite and selection options (`bench/presets.py`).
 - `bench/`: runner, transport, state (JSONL), backend and discovery (server probes), telemetry, compare, reference,
   noise, stats, report, perf, export, leaderboard, gate, depth; `bench/cases/` holds suites and grading
@@ -75,9 +77,10 @@ Detail and reasons for each are in `docs/design.md`.
   Payload = recorded parameters, messages and tools with `model` swapped; no temperature, reasoning effort, thinking
   switch or seed unless given. Cutoffs: 32768 output tokens, 1800 s per request. A case is SKIP when prompt plus
   reserve exceeds the server's context.
-- **Suites.** `smoke`, `sanity`, `toolcall` and `depth` (`presets.CASE_SUITES`) take no fixture and default to
-  temperature 0; `utils.is_case_suite` is the one predicate for them. `--turns`, `--fixture` and `--dry-run` refuse
-  them; `depth` accepts `--max-context`. `replay.resolve_fixture_arg` is the one place that decides name versus path.
+- **Suites.** `smoke`, `sanity`, `toolcall`, `depth`, `math`, `reasoning` and `canary` (`presets.CASE_SUITES`) take no
+  fixture and default to temperature 0; `utils.is_case_suite` is the one predicate for them. `--turns`, `--fixture` and
+  `--dry-run` refuse them; `depth` accepts `--max-context`. `replay.resolve_fixture_arg` is the one place that decides
+  name versus path.
 - **Selection.** `--max-context` keeps turns whose recorded prompt plus the 4096-token output reserve fits; subagents
   run interleaved in the recorded order so prefix-cache behaviour matches the real run. One send per case; for drift
   compare two saved states or use `--repeat N` (separate state files `_r1`, `_r2`, ...; `--seed N` is not combined

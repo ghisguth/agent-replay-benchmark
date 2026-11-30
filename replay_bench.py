@@ -277,9 +277,13 @@ def build_parser():
                         " (no replay)\n"
                         "  depth    %d generated needle cases at 8k to 192k nominal: recall at depth and cold prefill"
                         " (no replay)\n"
+                        "  math     %d GSM8K-Platinum arithmetic cases, exact answers (no replay)\n"
+                        "  reasoning %d BIG-Bench-Hard logic cases, exact answers (no replay)\n"
+                        "  canary   math plus reasoning, %d cases: a saturated quant-degradation check (no replay)\n"
                         "  coding   the recorded coding session (%d requests)\n"
                         "  judge    one recorded match-judge case"
-                        % (toolcall_n, preset_size("depth")[0] or 18, coding_n))
+                        % (toolcall_n, preset_size("depth")[0] or 18, preset_size("math")[0],
+                           preset_size("reasoning")[0], preset_size("canary")[0], coding_n))
     g.add_argument("--fixture", metavar="NAME|FILE", default=None,
                    help="Replay this fixture instead of the suite's own\ndefault: the suite's fixture\n"
                         "a name under fixtures/ (%s) or a file path; --list-fixtures lists them\n" % shipped_names
@@ -728,6 +732,8 @@ def _main(argv=None):
     # answer_budget), which is also the max_tokens the header records.
     if mode == "depth" and args.thinking is None:
         args.thinking = "off"
+    # The math, reasoning and canary suites leave thinking as given, on purpose: a model needs its scratchpad to reach
+    # the near-100% they expect. Their cap is 4096 tokens either way (cases/canary.py).
 
     gate_failed = run_benchmark(
         mode,

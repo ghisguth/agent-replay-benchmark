@@ -86,7 +86,8 @@ class Registry(unittest.TestCase):
         self.assertEqual([c["id"] for c in select_cases(["TL16_NO_MARKUP_LEAK"])], ["TL16_NO_MARKUP_LEAK"])
         ids = [c["id"] for c in ALL_TEST_CASES]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(ids[-16:], IDS)
+        start = ids.index(IDS[0])  # the canary cases follow
+        self.assertEqual(ids[start:start + 16], IDS)
 
     def test_every_case_is_a_plain_case_with_a_validator(self):
         for c in TOOLCALL_CASES:

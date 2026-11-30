@@ -7,8 +7,9 @@
                                 [--drop-stream-end] [--no-usage] [--loop-reasoning] [--speculation] [--break NAME]...
 
 Prints `listening on http://127.0.0.1:PORT/v1` and serves until killed. Answers are deterministic: the right answer to
-a recognised smoke, sanity, toolcall or depth prompt (bench/cases/smoke.py, bench/cases/sanity.py,
-bench/cases/toolcall.py; for depth the needle code is read out of the prompt, so the whole generated family is right
+a recognised smoke, sanity, toolcall, math, reasoning or depth prompt (bench/cases/smoke.py,
+bench/cases/sanity.py, bench/cases/toolcall.py, bench/cases/canary.py; for depth the needle code is read out of
+the prompt, so the whole generated family is right
 without a case table), else a tool call (the first tool offered, empty arguments) when the request has tools, else a
 short text. --break NAME
 (repeatable) makes the answer to one named case wrong in a named way: see BREAK_NAMES. Streaming responses carry
@@ -44,6 +45,7 @@ from types import SimpleNamespace
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
+from bench.cases import canary as canary_cases  # noqa: E402  the gold answers, so a canned reply matches the validator
 from bench.cases import depth as depth_cases  # noqa: E402  its needle-code shape, so an answer matches the validator
 from bench.cases import toolcall  # noqa: E402  the case suite's own constants, so a canned answer is what it expects
 
@@ -62,7 +64,8 @@ CHUNK = 2048  # flavor mtplx: the prefill chunk size in tokens
 #   escape     TL01 writes a real newline where the prompt asks for the two characters \n
 #   markup     TL16 types the call into the content instead of making a native call
 #   extra-key  TL08 adds the declared optional `tag` key the prompt tells the model to leave out
-BREAK_NAMES = ("escape", "markup", "extra-key")
+#   canary     MT01 answers a wrong number, RS01 ends without a FINAL line (the math and reasoning suites)
+BREAK_NAMES = ("escape", "markup", "extra-key", "canary")
 
 
 def _models(flavor):
@@ -175,6 +178,19 @@ def _split_chunks(text, n=6):
     return [text[i:i + 1] for i in range(n - 1)] + [text[n - 1:]]
 
 
+_CANARY_BY_PROMPT = {tc["prompt"]: tc for tc in canary_cases.CANARY_CASES}
+
+
+def _canary_answer(tc, breaks):
+    """The right reply to a math or reasoning case, from the case's own gold answer so it cannot disagree with the
+    validator; --break canary spoils MT01 (one more than the answer) and RS01 (no FINAL line, no fallback)."""
+    if "canary" in breaks and tc["id"] == "MT01":
+        return "Working it out.\nFINAL: %d" % (int(tc["expected"]) + 1)
+    if "canary" in breaks and tc["id"] == "RS01":
+        return "I think the answer is probably the first one, but I am not sure."
+    return "Working it out step by step.\nFINAL: %s" % tc["expected"]
+
+
 def _sanity_answer(payload, tools, breaks=()):
     """The right answer to a recognised smoke, sanity or toolcall prompt (bench/cases/sanity.py,
     bench/cases/toolcall.py), else None. `breaks` is a set of BREAK_NAMES: the one case it names answers wrongly."""
@@ -183,6 +199,8 @@ def _sanity_answer(payload, tools, breaks=()):
     if not isinstance(user, str):
         return None
     names = {(t.get("function") or {}).get("name") for t in tools}
+    if user in _CANARY_BY_PROMPT:
+        return _canary_answer(_CANARY_BY_PROMPT[user], breaks), []
     if user.startswith("Summarize this diff into a standard conventional commit"):
         return "feat(storage): add async save with empty-data check", []
     if user.startswith("Route this user command"):
@@ -685,7 +703,7 @@ def main(argv=None):
     ap.add_argument("--speculation", action="store_true",
                     help="flavor splash: emit metrics.speculation and timings draft counters")
     ap.add_argument("--break", dest="breaks", action="append", metavar="NAME",
-                    help="make the named toolcall case answer wrongly (%s); repeatable" % ", ".join(BREAK_NAMES))
+                    help="make the named case answer wrongly (%s); repeatable" % ", ".join(BREAK_NAMES))
     args = ap.parse_args(argv)
     unknown = sorted(set(args.breaks or ()) - set(BREAK_NAMES))
     if unknown:

@@ -81,6 +81,9 @@ python3 replay_bench.py --preset small --dry-run
 # Quick replay run with small context (9 requests, prompts up to 32k tokens)
 python3 replay_bench.py --preset small --endpoint http://localhost:8080/v1
 
+# Did an aggressive quant or a kernel change break arithmetic or logic? 40 exact-answer cases, a minute or two
+python3 replay_bench.py --suite canary --endpoint http://localhost:8080/v1
+
 # Standard benchmark run (preset large: main agent up to 128k context)
 python3 replay_bench.py --endpoint http://localhost:8080/v1
 ```
@@ -107,6 +110,13 @@ gives; on another fixture a preset replays however many requests match its rule 
 | `sanity` | 10 generic cases (format, JSON, tools, math, recall) | 10 | – | does the model work at all |
 | `toolcall` | 16 tool-call cases (exact arguments, schema, restraint, results) | 16 | – | does the tool path work |
 | `depth` | 18 generated needle cases, 8k–192k nominal, one cold prefill each | 18 | – | recall at depth, cold prefill speed |
+| `math` | 20 GSM8K-Platinum arithmetic cases | 20 | – | quant-degradation canary |
+| `reasoning` | 20 BIG-Bench-Hard logic cases | 20 | – | quant-degradation canary |
+| `canary` | 40 cases, math plus reasoning | 40 | – | quant-degradation canary in a minute or two |
+
+`math`, `reasoning` and `canary` are saturated checks for a quant or kernel that broke arithmetic or logic: a healthy
+model scores near 100%, a damaged one visibly less, and the grade is an exact `FINAL: <answer>` line with no judge. See
+[docs/fixtures.md](docs/fixtures.md#math-reasoning-and-canary-suites).
 
 Custom selection (`--max-context`, `--no-subagents`, `--turns`, `--test`, `--depth-warm`) and sampling options
 (`--temperature`, `--thinking`, `--seed`, `--repeat`) are in

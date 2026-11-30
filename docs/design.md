@@ -7,6 +7,8 @@ the rules and the invariants; this page keeps the reasons and the details.
 ## Layout
 - `replay_bench.py`: the CLI. `--suite NAME`: `smoke` (the first four sanity cases), `sanity` (ten generic cases
   graded by validators, no replay), `toolcall` (sixteen generic tool-call cases graded by validators, no replay),
+  `math`, `reasoning` and `canary` (twenty GSM8K-Platinum, twenty BIG-Bench-Hard and both: exact `FINAL:` answers,
+  saturated quant-degradation checks, no replay; `bench/cases/canary.py`, data from `tools/build_canary_data.py`),
   `depth` (eighteen generated needle prompts from 8k to 192k nominal tokens, graded on the planted code, no replay;
   sizes are character-count estimates, 3.2 chars per token with digits under 6% of the haystack, and
   `--max-context` skips the ones that do not fit), `coding` (replay
@@ -53,7 +55,7 @@ the rules and the invariants; this page keeps the reasons and the details.
     turns), `noise_floor.py` (pairwise noise floor across repeated runs of one configuration).
   - Testing: `mock_server.py` (llamacpp, splash, kapitsa, mtplx, ollama, lmstudio, omlx, mlx-dspark, mlx_lm, generic
     flavours on 127.0.0.1, used by `make integration`; `--speculation` emits Splash speculation counters;
-    `--break escape|markup|extra-key` makes one named `toolcall` case answer wrongly).
+    `--break escape|markup|extra-key|canary` makes one named case answer wrongly).
   - Capture and fixture build (`docs/capture-traces.md`): `proxy.py` (records request/response pairs),
     `capture_fixture.py` (proxy capture of any OpenAI-compatible agent → fixture v1; `build` groups the dump into
     streams, marks the compaction call where an epoch restart is evidenced, keeps the captured token counts, and writes
@@ -90,15 +92,16 @@ reference models did. One run gives hundreds of paired samples instead of one en
 is realistic, so speed and cache behaviour at depth are measured too.
 
 ### CLI decisions
-- `--suite smoke|sanity|toolcall|depth|coding|judge`; `--preset NAME` is a named set of suite and selection options
-  (`bench/presets.py`; the default is `large`); `--fixture NAME|FILE` replaces the suite's fixture, a bare name being a
-  file in `fixtures/` without its suffix (`--fixture judge`, `--fixture conv-3`); `replay.resolve_fixture_arg` is the
-  one resolver, and name-vs-path is decided nowhere else. `presets.CASE_SUITES`
-  (`smoke`, `sanity`, `toolcall`, `depth`) are the suites of generic validator-graded cases: they take no fixture and
-  default to temperature 0, and `utils.is_case_suite` is the one predicate the regrade, fixture, `--test`, `--reference`
-  and `--noise-floor` paths use. `--turns`/`--fixture`/`--dry-run` still refuse all of them; `depth` is the exception on
-  `--max-context`, which is how its generated sizes get cut off (`presets.CASE_SUITE_FLAGS` and `suite_accepts_flag` /
-  `case_suites_refusing` carry that, so the help text stays right per flag).
+- `--suite smoke|sanity|toolcall|depth|math|reasoning|canary|coding|judge`; `--preset NAME` is a named set of suite and
+  selection options (`bench/presets.py`; the default is `large`); `--fixture NAME|FILE` replaces the suite's fixture, a
+  bare name being a file in `fixtures/` without its suffix (`--fixture judge`, `--fixture conv-3`);
+  `replay.resolve_fixture_arg` is the one resolver, and name-vs-path is decided nowhere else. `presets.CASE_SUITES`
+  (`smoke`, `sanity`, `toolcall`, `depth`, `math`, `reasoning`, `canary`) are the suites of generic validator-graded
+  cases: they take no fixture and default to temperature 0, and `utils.is_case_suite` is the one predicate the regrade,
+  fixture, `--test`, `--reference` and `--noise-floor` paths use. `--turns`/`--fixture`/`--dry-run` still refuse all of
+  them; `depth` is the exception on `--max-context`, which is how its generated sizes get cut off
+  (`presets.CASE_SUITE_FLAGS` and `suite_accepts_flag` / `case_suites_refusing` carry that, so the help text stays
+  right per flag).
 - Selection: `--max-context LIMIT` keeps turns whose recorded prompt plus the 4096-token output reserve fits (k = 1024;
   below the first compaction a stream simply ends at the limit), `--no-subagents`, `--turns A-B` (1-based).
   Subagents run interleaved in the recorded order, so prefix-cache behaviour matches the real run. The same
@@ -261,7 +264,7 @@ gitignored `--names` file. The user decides what session content may be publishe
     `compaction_heading`, `compaction_preamble`, `compaction_long`, `compaction_facts`, `edit_no_match`,
     `edit_unseen_file`, `path_unknown` (count only, no note), `edit_noop`, `ref_diff` (`--reference`),
     `warm_prefill` (depth cold case with over 10% cached; a missed code stays FAIL and carries the note too).
-  - FAIL/WARN: `validator` (smoke/sanity/toolcall).
+  - FAIL/WARN: `validator` (smoke/sanity/toolcall/math/reasoning/canary).
   - Codes marked `*` have `compares_with_recording=True`; `reference._kept_notes` filters by this flag while
     `build_checks.broken()` keeps only `off_pattern` WARNs usable (`code != "off_pattern"`). Legacy state files
     without `notes` fall back via `grading.notes_from_reason()`; it derives `items` from the joined text, so a problem

@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 
-from . import backend, noise, parallel, perf, report
+from . import backend, canary_block, noise, parallel, perf, report
 from . import depth as depth_block
 from . import fmt as F
 from . import reference as ref
@@ -1069,6 +1069,22 @@ def _anomaly_blocks(res, bres):
     return out
 
 
+def _suite_blocks(suite, all_res, comparison):
+    """The extra block of a suite that has one: the depth table, or the canary's math and reasoning rows. The suite
+    decides, so a smoke run never grows either."""
+    base = comparison.base["results"] if comparison else None
+    out = []
+    if depth_block.is_depth_suite(suite):
+        block = depth_block.block(all_res, base)
+        if block:
+            out += ["### Depth"] + block
+    if canary_block.is_canary_suite(suite):
+        block = canary_block.block(all_res, base)
+        if block:
+            out += ["### Canary"] + block
+    return out
+
+
 def run_blocks(e, comparison=None, cases=None, titles=True, interrupted=None):
     """Report blocks for one finished (endpoint, model): its heading and `### Results` (the verdict counts, then the
     case table when given), the context breakdown, `### Metrics` (with the baseline's column and the change when
@@ -1081,10 +1097,7 @@ def run_blocks(e, comparison=None, cases=None, titles=True, interrupted=None):
     ref_stats = ref.stats(all_res, floor=floor)
     out = _result_head_blocks(e, all_res, ref_stats, titles, interrupted)
     out += _case_blocks(cases, cmp_note)
-    if depth_block.is_depth_suite(e.get("suite")):  # the suite decides, so a smoke run never grows this table
-        dblock = depth_block.block(all_res, comparison.base["results"] if comparison else None)
-        if dblock:
-            out += ["### Depth"] + dblock
+    out += _suite_blocks(e.get("suite"), all_res, comparison)
     own_block = own_compaction_blocks(res, bres, all_results=all_res)
     if own_block:  # --own-compaction: the epoch that ran on the model's own summary, shown apart
         out += ["### Own compaction"] + own_block

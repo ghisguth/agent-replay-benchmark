@@ -211,13 +211,14 @@ class CliFlags(unittest.TestCase):
         code, err, rb = run_main("--suite", "sanity", "--max-context", "32k")
         self.assertEqual(code, 2)
         rb.assert_not_called()
-        self.assertIn("not with the smoke, sanity and toolcall suites / --test.", err)
+        self.assertIn("not with the smoke, sanity, toolcall, math, reasoning and canary suites / --test.", err)
         self.assertNotIn("depth", err)
         for extra in (["--turns", "1-3"], ["--fixture", "x"], ["--dry-run"]):
             code, err, rb = run_main("--suite", "sanity", *extra)
             self.assertEqual(code, 2, extra)
             rb.assert_not_called()
-            self.assertIn("not with the smoke, sanity, toolcall and depth suites / --test.", err, extra)
+            self.assertIn("not with the smoke, sanity, toolcall, depth, math, reasoning and canary suites / --test.",
+                          err, extra)
 
     def test_ultrafast_rejected(self):
         code, err, rb = run_main("--ultrafast")
@@ -245,7 +246,7 @@ class CliFlags(unittest.TestCase):
         self.assertTrue(rb.call_args[1]["replay"]["no_subagents"])
         code, err, rb = run_main("--suite", "coding", "--test", "TC01_GIT_COMMIT")
         self.assertEqual(code, 2)
-        self.assertIn("--test selects smoke, sanity, toolcall and depth cases", err)
+        self.assertIn("--test selects smoke, sanity, toolcall, depth, math, reasoning and canary cases", err)
 
     def test_new_options_parse(self):
         code, _, rb = run_main("--suite", "coding", "--max-context", "96k", "--no-subagents", "--turns", "3-9")
@@ -793,7 +794,7 @@ class CliWordingTest(unittest.TestCase):
         out, _, code = self.run_cli("--help")
         self.assertEqual(code, 0)
         flat = " ".join(out.split())
-        self.assertIn("not with: smoke, sanity and toolcall suites", flat)
+        self.assertIn("not with: smoke, sanity, toolcall, depth, math, reasoning and canary suites", flat)
         self.assertNotIn("not with: smoke suite", flat)
         for name in ("REPLAY_BENCH_STALL_SECONDS", "REPLAY_BENCH_SERVER_WAIT", "log every request URL"):
             self.assertIn(name, flat)
@@ -803,7 +804,7 @@ class CliWordingTest(unittest.TestCase):
     def test_sanity_with_turns_names_both_suites(self):
         _, err, code = self.run_cli("--suite", "sanity", "--turns", "1-2")
         self.assertEqual(code, 2)
-        self.assertIn("smoke, sanity, toolcall and depth", err)
+        self.assertIn("smoke, sanity, toolcall, depth, math, reasoning and canary", err)
 
     # passes-at-base: moved here unchanged from test_polish or test_review_fixes
     def test_version(self):

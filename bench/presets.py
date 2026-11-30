@@ -13,6 +13,9 @@ SUITES = {
     "sanity": None,
     "toolcall": None,
     "depth": None,
+    "math": None,
+    "reasoning": None,
+    "canary": None,
     "coding": "coding",
     "judge": "judge",
 }
@@ -132,6 +135,30 @@ PRESETS = {
         "turns": None,
         "what": "18 generated needle cases, 8k to 192k nominal, one cold prefill each",
         "use": "recall at depth and the cold prefill speed curve",
+    },
+    "math": {
+        "suite": "math",
+        "max_context": "full",
+        "no_subagents": False,
+        "turns": None,
+        "what": "20 GSM8K-Platinum arithmetic cases",
+        "use": "quant-degradation canary: exact answers, near 100% when healthy",
+    },
+    "reasoning": {
+        "suite": "reasoning",
+        "max_context": "full",
+        "no_subagents": False,
+        "turns": None,
+        "what": "20 BIG-Bench-Hard logic cases",
+        "use": "quant-degradation canary: exact answers, near 100% when healthy",
+    },
+    "canary": {
+        "suite": "canary",
+        "max_context": "full",
+        "no_subagents": False,
+        "turns": None,
+        "what": "40 cases, math plus reasoning",
+        "use": "quant-degradation canary in a minute or two",
     },
 }
 

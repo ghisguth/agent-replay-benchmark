@@ -17,6 +17,7 @@ from . import reference as reference_mod
 from . import results as R
 from . import state as state_mod
 from .baseline import check_baseline, load_baseline
+from .cases import canary as canary_cases
 from .cases import context_checks, get_warmup_case, grading, select_cases, smoke, vocabulary
 from .cases import depth as depth_cases
 from .cases import replay as replay_cases
@@ -913,6 +914,15 @@ def _refuse_written_paths(state_paths, mf_path):
                         % (mf_path, mf_path))
 
 
+def _suite_max_tokens(mode, thinking):
+    """The `max_tokens` a depth, math, reasoning or canary run sends with every request, else None."""
+    if mode == depth_cases.SUITE:
+        return depth_cases.answer_budget(thinking)[0]
+    if mode in canary_cases.CANARY_SUITES:
+        return canary_cases.CANARY_ANSWER_CAP
+    return None
+
+
 def run_benchmark(mode, target_test_ids=None,
                   endpoints=None, model_filters=None, first_model=False,
                   state_file=None, save_state=True, states_dir=None, cmdline=None,
@@ -980,8 +990,9 @@ def run_benchmark(mode, target_test_ids=None,
                         "thinking": thinking, "seed": seed}
     if save_reasoning:
         request_settings["save_reasoning"] = True
-    if mode == depth_cases.SUITE:  # the suite's own cap: every request sends max_tokens (see cases/depth.py)
-        request_settings["max_tokens"] = depth_cases.answer_budget(thinking)[0]
+    suite_cap = _suite_max_tokens(mode, thinking)
+    if suite_cap:  # the suite's own cap: every request sends max_tokens (see cases/depth.py, cases/canary.py)
+        request_settings["max_tokens"] = suite_cap
     selection = _replay_selection(replay, own_compaction)
     run_started = datetime.now()
     eff_states_dir = states_dir or paths.default_states_dir()
