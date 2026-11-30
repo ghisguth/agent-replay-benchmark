@@ -80,7 +80,7 @@ from redaction import (  # noqa: E402 sys.path is set above
     scan_pii,
 )
 
-from bench import report, state  # noqa: E402 sys.path is set above
+from bench import report, state, utils  # noqa: E402 sys.path is set above
 from bench.cases import replay, vocabulary  # noqa: E402 sys.path is set above
 from bench.transport import assemble_stream  # noqa: E402 sys.path is set above
 from bench.utils import CHARS_PER_TOKEN, UserError, content_text  # noqa: E402 sys.path is set above
@@ -959,6 +959,7 @@ def main(argv=None) -> int:
     c.add_argument("--names", help="JSON list of regexes that must not appear")
 
     args = ap.parse_args(argv)
+    utils.degrade_stdio()  # the check tables draw boxes, which a cp1252 console cannot encode
     try:
         if args.cmd == "build":
             return cmd_build(args)

@@ -47,12 +47,14 @@ jobs:
   host:
     name: test (${{ matrix.os }}, ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    # macOS and Windows are off until they pass: on macos-latest the unit tests hung after test_check_wheel (suspect:
-    # bench/device.py looks up the host name with socket.getfqdn() and scutil on every is_local() call, uncached), and
-    # on windows-latest the unit test process exited mid-run with a few E/F results. Add them back here once fixed:
-    #   - {os: macos-latest, python-version: "3.14"}
-    #   - {os: windows-latest, python-version: "3.14"}
+    # Windows runs as a diagnostic entry (`diagnose: true`): verbose tests, host timings, uploaded logs, and a red job
+    # does not make the run red. Its first run died at a test that sends itself a real SIGINT (now skipped there), so
+    # the tests after it have not run on Windows yet. Drop `diagnose` once it is green. macOS is off until its runner
+    # is available again: its unit tests hung after test_check_wheel (suspect: bench/device.py looks up the host name
+    # with socket.getfqdn() and scutil on every is_local() call, uncached). Add it back with
+    #   - {os: macos-latest, python-version: "3.14", diagnose: true}
+    continue-on-error: ${{ matrix.diagnose == true }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -61,15 +63,89 @@ jobs:
           - {os: ubuntu-latest, python-version: "3.11"}
           - {os: ubuntu-latest, python-version: "3.12"}
           - {os: ubuntu-latest, python-version: "3.14"}
+          - {os: windows-latest, python-version: "3.14", diagnose: true}
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONFAULTHANDLER: "1"  # a crash (the Windows mid-run exit) prints every thread's stack
+      PYTHONUNBUFFERED: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+      # Host facts the tests depend on, each lookup timed: the slow-lookup suspect shows up here before any test runs.
+      - name: Host diagnostics
+        if: matrix.diagnose
+        timeout-minutes: 5
+        run: |
+          git --version
+          python - <<'PY'
+          import locale, os, platform, socket, sys, time
+          print("python", sys.version)
+          print("platform", platform.platform(), platform.machine())
+          print("encodings: stdout", sys.stdout.encoding, "preferred", locale.getpreferredencoding(False),
+                "fs", sys.getfilesystemencoding())
+          print("cwd", os.getcwd(), "tmp", os.environ.get("TMPDIR") or os.environ.get("TEMP"))
+          def timed(label, fn):
+              t = time.monotonic()
+              try:
+                  v = fn()
+              except Exception as e:  # report and go on: this step only describes the host
+                  v = "%s: %s" % (type(e).__name__, e)
+              print("%-34s %6.2fs  %r" % (label, time.monotonic() - t, v))
+          timed("socket.gethostname()", socket.gethostname)
+          timed("socket.getfqdn()", socket.getfqdn)
+          timed("socket.getfqdn() again", socket.getfqdn)
+          timed("getaddrinfo(localhost)", lambda: len(socket.getaddrinfo("localhost", 80)))
+          from bench import device
+          timed("device._host_names()", device._host_names)
+          timed("device.is_local(127.0.0.1)", lambda: device.is_local("http://127.0.0.1:8080"))
+          timed("device.is_local(example.invalid)", lambda: device.is_local("http://example.invalid:8080"))
+          timed("device.is_local(example.invalid) x5",
+                lambda: [device.is_local("http://example.invalid:8080") for _ in range(5)][-1])
+          PY
+          if [ "$RUNNER_OS" = macOS ]; then
+            for k in ComputerName LocalHostName HostName; do
+              /usr/bin/time -p scutil --get "$k" 2>&1 | tr '\n' ' ' || true; echo " ($k)"  # an unset name exits 1
+            done
+          fi
+      # Verbose names every test as it starts, so a hang or an abrupt exit points at one test; --durations lists the
+      # slowest; faulthandler dumps every thread's stack each 5 minutes, which shows where a hung test waits. The step
+      # timeout stops a hang early enough for the integration step and the log upload to run.
       - name: Unit tests
-        run: python -m unittest discover -s tests
+        timeout-minutes: 20
+        run: |
+          python -X faulthandler -c '
+          import faulthandler, sys, unittest
+          faulthandler.dump_traceback_later(300, repeat=True)
+          argv = ["unittest", "discover", "-s", "tests"]
+          if sys.argv[1] == "true":
+              argv += ["-v", "--durations", "30"]
+          unittest.main(module=None, argv=argv)
+          ' "${{ matrix.diagnose == true }}" 2>&1 | tee unit-tests.log
+          exit "${PIPESTATUS[0]}"
       - name: Integration tests (mock server on 127.0.0.1)
-        run: python -m unittest discover -s tests/integration
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          python -X faulthandler -c '
+          import faulthandler, sys, unittest
+          faulthandler.dump_traceback_later(300, repeat=True)
+          argv = ["unittest", "discover", "-s", "tests/integration"]
+          if sys.argv[1] == "true":
+              argv += ["-v", "--durations", "30"]
+          unittest.main(module=None, argv=argv)
+          ' "${{ matrix.diagnose == true }}" 2>&1 | tee integration-tests.log
+          exit "${PIPESTATUS[0]}"
+      - name: Upload test logs
+        if: ${{ matrix.diagnose && !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-${{ matrix.os }}-${{ matrix.python-version }}
+          path: "*-tests.log"
+          if-no-files-found: warn
 
   # Unit and integration tests under coverage.py on one interpreter; the per-module table is the output. No threshold.
   coverage:

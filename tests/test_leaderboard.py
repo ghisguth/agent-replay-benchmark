@@ -734,8 +734,11 @@ class LeaderboardShippedStates(unittest.TestCase):
             self.assertEqual([os.path.basename(p) for p in got], ["qzabc.jsonl", "qzabd.jsonl"])
             old = os.getcwd()
             os.chdir(d)
-            self.addCleanup(os.chdir, old)
-            got = leaderboard.resolve_paths([os.path.join("x", "..", "only.jsonl")], states_dir=os.path.join(d, "none"))
+            try:  # back out before the folder is removed: Windows cannot remove the current directory
+                got = leaderboard.resolve_paths([os.path.join("x", "..", "only.jsonl")],
+                                                states_dir=os.path.join(d, "none"))
+            finally:
+                os.chdir(old)
             self.assertEqual([os.path.basename(p) for p in got], ["only.jsonl.gz"])
 
     # passes-at-base: BASE had no .gz spellings to shadow or double
@@ -749,8 +752,11 @@ class LeaderboardShippedStates(unittest.TestCase):
                 open(path, "w", encoding="utf-8").close()
             old = os.getcwd()
             os.chdir(cwd)
-            self.addCleanup(os.chdir, old)
-            self.assertEqual(leaderboard.resolve_paths(["ghi.jsonl"], states_dir=states), [wanted])
+            try:  # back out before the folder is removed: Windows cannot remove the current directory
+                got = leaderboard.resolve_paths(["ghi.jsonl"], states_dir=states)
+            finally:
+                os.chdir(old)
+            self.assertEqual(got, [wanted])
 
     def test_all_shipped_refs_and_samples_render_tui_markdown_json_and_reference(self):
         refs = os.path.join(ROOT, "fixtures", "refs")

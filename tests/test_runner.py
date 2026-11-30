@@ -74,6 +74,7 @@ class Run(unittest.TestCase):
             self.assertIn("interrupted", out.lower() if fmt_ != "markdown" else out.lower())
 
     # passes-at-base: moved here unchanged from test_polish or test_review_fixes
+    @unittest.skipIf(os.name == "nt", "os.kill(SIGINT) terminates the whole process on Windows")
     def test_a_real_sigint_aborts_the_request_in_flight(self):
         gate = threading.Event()
         seen = []

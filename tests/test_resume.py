@@ -7,6 +7,7 @@ import gzip
 import io
 import json
 import os
+import shlex
 import socket
 import sys
 import tempfile
@@ -369,7 +370,7 @@ class ResumeHint(unittest.TestCase):
                 }, f)
             text = display.resume_hint([], "replay_bench.py", 5, manifest_path=mf)
         self.assertIn("interrupted: 1 of 3 models done. To continue:", text)
-        self.assertIn("python3 replay_bench.py --resume %s" % mf, text)
+        self.assertIn("python3 replay_bench.py --resume %s" % shlex.quote(mf), text)  # a Windows path is quoted
 
 
 class MultiModelManifest(unittest.TestCase):

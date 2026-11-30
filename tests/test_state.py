@@ -1060,7 +1060,8 @@ class SanitizeArgvTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             d = os.path.realpath(tmp)
             inside = os.path.join(d, "states", "a.jsonl")
-            self.assertEqual(state.sanitize_argv(["--state-file", inside], cwd=d), ["--state-file", "states/a.jsonl"])
+            self.assertEqual(state.sanitize_argv(["--state-file", inside], cwd=d),
+                             ["--state-file", os.path.join("states", "a.jsonl")])
             self.assertEqual(state.sanitize_argv(["--state-file=/Users/standard.analyst/x/b.jsonl"], cwd=d),
                              ["--state-file=b.jsonl"])
             self.assertEqual(state.sanitize_argv(["--state-file", "rel.jsonl"], cwd=d), ["--state-file", "rel.jsonl"])
@@ -1269,7 +1270,7 @@ class GzippedStates(unittest.TestCase):
         self.dir = self.tmp.name
         self.text = "".join(json.dumps(r) + "\n" for r in self.RECS)
         self.plain = os.path.join(self.dir, "s.jsonl")
-        with open(self.plain, "w", encoding="utf-8") as f:
+        with open(self.plain, "w", encoding="utf-8", newline="") as f:  # the same bytes as the .gz on Windows too
             f.write(self.text)
         self.gz = self.plain + ".gz"
         with gzip.GzipFile(self.gz, "wb", mtime=0) as f:

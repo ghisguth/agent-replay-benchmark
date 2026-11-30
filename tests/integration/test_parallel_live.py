@@ -1,9 +1,7 @@
 """Integration tests for --parallel load mode against tools/mock_server.py."""
 
-import fcntl
 import json
 import os
-import pty
 import re
 import select
 import signal
@@ -11,13 +9,22 @@ import struct
 import subprocess
 import sys
 import tempfile
-import termios
 import threading
 import time
 import unittest
 import urllib.request
 
+try:  # POSIX only: the terminal tests need a pseudo-terminal, and are skipped on Windows
+    import fcntl
+    import pty
+    import termios
+except ImportError:
+    fcntl = pty = termios = None
+
 from tools import mock_server
+
+# Popen.send_signal(SIGINT) raises ValueError on Windows, and there is no pty module there.
+POSIX_ONLY = unittest.skipIf(os.name == "nt", "needs POSIX signals or a pseudo-terminal")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -58,6 +65,7 @@ class TestParallelIntegration(unittest.TestCase):
             results = [ln for ln in lines if ln["type"] == "result"]
             self.assertEqual(len(results), 6)
 
+    @POSIX_ONLY
     def test_parallel_interrupt_and_resume(self):
         with tempfile.TemporaryDirectory() as d:
             sf = os.path.join(d, "par_int.jsonl")
@@ -96,6 +104,7 @@ class TestParallelIntegration(unittest.TestCase):
             self.assertEqual(len(result_ids), 12)
 
 
+@POSIX_ONLY
 class TestParallelOnATerminal(unittest.TestCase):
     """--parallel with stdout and stderr on one terminal, as a user runs it: the spinner only draws on a terminal, so
     only a pty shows how the report rows and the spinner line share the screen."""

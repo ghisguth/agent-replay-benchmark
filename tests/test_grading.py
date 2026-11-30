@@ -284,8 +284,8 @@ class Pass(unittest.TestCase):
 
 class Sidecar(unittest.TestCase):
     def test_path_and_loading(self):
-        self.assertEqual(replay.checks_path("fixtures/conv-3.json.gz"), "fixtures/conv-3.checks.json")
-        self.assertEqual(replay.checks_path("/a/b/x.json"), "/a/b/x.checks.json")
+        self.assertEqual(replay.checks_path("fixtures/conv-3.json.gz"), os.path.join("fixtures", "conv-3.checks.json"))
+        self.assertEqual(replay.checks_path("/a/b/x.json"), os.path.join("/a/b", "x.checks.json"))
         with tempfile.TemporaryDirectory() as d:
             fx = {"suite": "coding", "turns": [], "messages": []}
             path = os.path.join(d, "t.json")

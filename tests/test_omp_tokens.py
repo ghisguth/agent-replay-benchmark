@@ -84,7 +84,7 @@ class ReportTests(unittest.TestCase):
 
 class LogTests(unittest.TestCase):
     def test_parse_splash_log(self):
-        with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False) as f:
+        with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False, encoding="utf-8") as f:
             f.write("12:23:44 Started · input 20,915 · cached 0 · effort absent → medium\n"
                     "12:24:26 Done · input 20,915 · cached 0 · output 117 · tools 12·ecf4d8da · TTFT 40.1s\n"
                     "12:25:37 Done · input 963 · cached 0 · output 16 · TTFT 1.9s\n"

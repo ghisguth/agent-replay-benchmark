@@ -16,10 +16,8 @@ Supported servers in README.md and their integration tests:
 """
 
 import csv
-import fcntl
 import json
 import os
-import pty
 import re
 import select
 import shlex
@@ -29,15 +27,24 @@ import struct
 import subprocess
 import sys
 import tempfile
-import termios
 import time
 import unittest
 import urllib.request
 
+try:  # POSIX only: the terminal tests need a pseudo-terminal, and are skipped on Windows
+    import fcntl
+    import pty
+    import termios
+except ImportError:
+    fcntl = pty = termios = None
+
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 CLI = os.path.join(ROOT, "replay_bench.py")
 MOCK = os.path.join(ROOT, "tools", "mock_server.py")
-ENV = dict(os.environ, NO_COLOR="1", PYTHONUNBUFFERED="1")
+# utf-8 both ways: the reports draw boxes and glyphs, which a Windows pipe (cp1252) would turn into "?" or refuse.
+ENV = dict(os.environ, NO_COLOR="1", PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+# Popen.send_signal(SIGINT) raises ValueError on Windows, and there is no pty module there.
+POSIX_ONLY = unittest.skipIf(os.name == "nt", "needs POSIX signals or a pseudo-terminal")
 ENV.pop("REPLAY_BENCH_NERD_FONT", None)
 REPLAY = ["--suite", "coding", "--turns", "1-6"]
 TIMEOUT = 45
@@ -51,7 +58,7 @@ class MockServer:
         self.paths_log = os.path.join(tmp, "paths-%s.txt" % flavor)
         cmd = [sys.executable, MOCK, "--flavor", flavor, "--delay", str(delay), "--log", self.log,
                "--paths-log", self.paths_log, *extra]
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=ENV)
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, encoding="utf-8", env=ENV)
         line = self.proc.stdout.readline().strip()
         if not line.startswith("listening on "):
             self.stop()
@@ -95,12 +102,12 @@ class MockServer:
 
 
 def cli(*args, **kw):
-    return subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True, env=ENV,
+    return subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True, encoding="utf-8", env=ENV,
                           timeout=TIMEOUT, cwd=kw.get("cwd"))
 
 
 def read_state(path):
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
 
 
@@ -452,7 +459,7 @@ class EndToEnd(unittest.TestCase):
 
         nf_tool = os.path.join(ROOT, "tools", "noise_floor.py")
         nf = subprocess.run([sys.executable, nf_tool, "--write", floor, r1, r2],
-                            capture_output=True, text=True, env=ENV, timeout=TIMEOUT)
+                            capture_output=True, text=True, encoding="utf-8", env=ENV, timeout=TIMEOUT)
         self.assertEqual(nf.returncode, 0, nf.stdout + nf.stderr)
         self.assertIn("100% (61-100)", nf.stdout)
         self.assertIn("2 runs give 1 pair", nf.stdout)
@@ -508,11 +515,12 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("R006_main_e0_t005", replayed.stdout)
         self.assertIn("R006_main_e0_t005", live.stdout)
 
+    @POSIX_ONLY
     def test_resume_sends_only_the_missing_requests(self):
         srv = self.server(delay=0.4)
         state = self.path("resume.jsonl")
         proc = subprocess.Popen([sys.executable, CLI, "--endpoint", srv.url, *REPLAY, "--state-file", state],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=ENV)
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=ENV)
         try:
             deadline = time.time() + 30
             while time.time() < deadline and proc.poll() is None:
@@ -534,7 +542,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(parts[0], "python3")
         self.assertEqual(parts[2], "--resume")
         r = subprocess.run([sys.executable, *parts[1:]],  # exactly the printed command
-                           capture_output=True, text=True, env=ENV, timeout=TIMEOUT)
+                           capture_output=True, text=True, encoding="utf-8", env=ENV, timeout=TIMEOUT)
         self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1500:])
         recs = read_state(state)
         self.assertTrue(of_type(recs, "resume"), "no resume record")
@@ -548,6 +556,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(len(srv.requests()) - before, 6 - len(graded))
         self.assertEqual(of_type(recs, "end")[-1]["cases"], 6)
 
+    @POSIX_ONLY
     def test_resume_multi_model_manifest(self):
         s1 = self.server(flavor="llamacpp", delay=0.05)
         s2 = self.server(flavor="generic", delay=0.4)
@@ -555,7 +564,7 @@ class EndToEnd(unittest.TestCase):
         manifest = self.path("multi.manifest.json")
         proc = subprocess.Popen(
             [sys.executable, CLI, "--endpoint", s1.url, "--endpoint", s2.url, *REPLAY, "--state-file", state_base],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=ENV,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=ENV,
         )
         state_b = None
         try:
@@ -586,7 +595,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(parts[2], "--resume")
         self.assertTrue(parts[3].endswith("multi.manifest.json"), parts)
         r = subprocess.run([sys.executable, *parts[1:]],
-                           capture_output=True, text=True, env=ENV, timeout=TIMEOUT)
+                           capture_output=True, text=True, encoding="utf-8", env=ENV, timeout=TIMEOUT)
         self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1500:])
         self.assertEqual(len(s1.requests()), s1_before, "first model should not be re-sent")
         self.assertEqual(len(s2.requests()) - s2_before, 6 - len(graded_b))
@@ -618,6 +627,7 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("continue it with --resume %s" % self.path("multi.manifest.json"), r.stderr)
         self.assertEqual(len(s1.all_requests()) + len(s2.all_requests()), sent)
 
+    @POSIX_ONLY
     def test_resume_repeat_manifest(self):
         s1 = self.server(flavor="llamacpp", delay=0.05)
         s2 = self.server(flavor="generic", delay=0.4)
@@ -626,7 +636,7 @@ class EndToEnd(unittest.TestCase):
         proc = subprocess.Popen(
             [sys.executable, CLI, "--endpoint", s1.url, "--endpoint", s2.url, *REPLAY, "--repeat", "2",
              "--state-file", state_base],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env=ENV,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", env=ENV,
         )
         state_b2 = None
         try:
@@ -654,7 +664,7 @@ class EndToEnd(unittest.TestCase):
         parts = shlex.split(tail[1])
         self.assertEqual(parts[2], "--resume")
         r = subprocess.run([sys.executable, *parts[1:]],
-                           capture_output=True, text=True, env=ENV, timeout=TIMEOUT)
+                           capture_output=True, text=True, encoding="utf-8", env=ENV, timeout=TIMEOUT)
         self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1500:])
         self.assertNotIn("warning:", r.stderr)
         self.assertEqual(len(s1.all_requests()), s1_before, "the finished model gets nothing, not even a warm-up")
@@ -712,6 +722,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, buf[-1500:])
         return re.findall(r"prefill [^\x1b]*", buf.decode("utf-8", "replace"))
 
+    @POSIX_ONLY  # live_prefill_segments needs a pseudo-terminal
     def test_mtplx_small_append_shows_the_estimate_not_zero_percent(self):
         srv = self.server(flavor="mtplx", delay=3.0)  # the suffix fits one 2048-token chunk: no reading until the end
         segs = self.live_prefill_segments(srv)
@@ -719,6 +730,7 @@ class EndToEnd(unittest.TestCase):
         # no history for an estimate here, so only the timer shows: never "0% <?" from the zero-new-token reading
         self.assertFalse(pcts, segs)
 
+    @POSIX_ONLY  # live_prefill_segments needs a pseudo-terminal
     def test_mtplx_multi_chunk_prefill_gives_a_real_percentage(self):
         srv = self.server(flavor="mtplx", delay=4.0, extra=("--chunk", "4", "--cached-ratio", "0.2"))
         segs = self.live_prefill_segments(srv)
@@ -728,6 +740,7 @@ class EndToEnd(unittest.TestCase):
         real = [int(p) for p in pcts if not p.startswith("~")]
         self.assertEqual(real, sorted(real), segs)  # never backwards
 
+    @POSIX_ONLY  # live_prefill_segments needs a pseudo-terminal
     def test_no_prompt_progress_turns_the_snapshot_off(self):
         srv = self.server(flavor="mtplx", delay=2.0)
         segs = self.live_prefill_segments(srv, "--no-prompt-progress")
@@ -818,7 +831,7 @@ class EndToEnd(unittest.TestCase):
         srv = self.server(flavor="lmstudio")
         env = dict(ENV, REPLAY_BENCH_DEBUG="1")
         r = subprocess.run([sys.executable, CLI, "--suite", "smoke", "--endpoint", srv.url, "--no-save-state"],
-                           capture_output=True, text=True, env=env, timeout=TIMEOUT)
+                           capture_output=True, text=True, encoding="utf-8", env=env, timeout=TIMEOUT)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("[debug] POST ", r.stderr)
         self.assertIn("/api/v0/chat/completions", r.stderr)
@@ -888,7 +901,7 @@ class EndToEnd(unittest.TestCase):
         r = subprocess.run(
             [sys.executable, CLI, "--endpoint", srv.url, "--preset", "quickstart",
              "--temperature", "0", "--seed", "10", "--repeat", "2", "--no-mdcat"],
-            capture_output=True, text=True, env=env, timeout=TIMEOUT,
+            capture_output=True, text=True, encoding="utf-8", env=env, timeout=TIMEOUT,
         )
         self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1500:])
         files = sorted(os.listdir(states_dir))

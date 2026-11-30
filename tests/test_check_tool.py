@@ -42,6 +42,7 @@ class TempRepo:
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test" + AT + "example.com")
         self.git("config", "commit.gpgsign", "false")
+        self.git("config", "core.autocrlf", "false")  # Git for Windows turns it on system-wide
 
     def git(self, *args):
         """Run git and return its stdout."""
@@ -52,7 +53,7 @@ class TempRepo:
         """Write a file (creating folders)."""
         full = os.path.join(self.path, rel)
         os.makedirs(os.path.dirname(full), exist_ok=True)
-        with open(full, "w", encoding="utf-8") as f:
+        with open(full, "w", encoding="utf-8", newline="") as f:  # "\n" stays one byte on Windows too
             f.write(text)
 
     def commit(self, subject, **files):

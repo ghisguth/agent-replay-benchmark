@@ -750,7 +750,7 @@ class AsciiConsole(unittest.TestCase):
 
     def test_degrade_stdio_sets_replace(self):
         from bench import utils
-        out = io.TextIOWrapper(io.BytesIO(), encoding="ascii")
+        out = io.TextIOWrapper(io.BytesIO(), encoding="ascii", newline="\n")  # no "\r\n" on Windows
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             utils.degrade_stdio()
             print("─")

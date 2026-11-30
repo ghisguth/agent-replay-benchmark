@@ -27,14 +27,18 @@ class UserStatesDirTest(unittest.TestCase):
         self.addCleanup(lambda: __import__("shutil").rmtree(self.home, ignore_errors=True))
 
     def installed(self, **env):
-        stack = [_env(HOME=self.home, USERPROFILE=self.home, **env), mock.patch.object(paths, "is_checkout", return_value=False)]
+        stack = [_env(HOME=self.home, USERPROFILE=self.home, **env),
+                 mock.patch.object(paths, "is_checkout", return_value=False),
+                 mock.patch.object(paths, "_is_windows", return_value=False)]  # test_windows patches it back on
         for m in stack:
             m.start()
             self.addCleanup(m.stop)
 
     def test_env_override_wins_and_expands_home(self):
-        with _env(HOME=self.home, REPLAY_BENCH_STATES_DIR="~/mine"), mock.patch.object(paths, "is_checkout", return_value=True):
-            self.assertEqual(paths.user_states_dir(), os.path.join(self.home, "mine"))
+        with _env(HOME=self.home, USERPROFILE=self.home, REPLAY_BENCH_STATES_DIR="~/mine"), \
+                mock.patch.object(paths, "is_checkout", return_value=True):
+            # normpath: on Windows expanduser keeps the "/" of "~/mine"
+            self.assertEqual(os.path.normpath(paths.user_states_dir()), os.path.join(self.home, "mine"))
         with _env(REPLAY_BENCH_STATES_DIR="/x/y"), mock.patch.object(paths, "is_checkout", return_value=False):
             self.assertEqual(paths.user_states_dir(), "/x/y")
 
@@ -46,8 +50,9 @@ class UserStatesDirTest(unittest.TestCase):
     def test_installed_default_and_xdg(self):
         self.installed()
         self.assertEqual(paths.user_states_dir(), os.path.join(self.home, ".local", "share", "replay-bench", "states"))
-        with _env(HOME=self.home, XDG_DATA_HOME="/data/xdg"):
-            self.assertEqual(paths.user_states_dir(), os.path.join("/data/xdg", "replay-bench", "states"))
+        xdg = os.path.join(self.home, "xdg")  # absolute on every platform ("/data/xdg" has no drive on Windows)
+        with _env(HOME=self.home, USERPROFILE=self.home, XDG_DATA_HOME=xdg):
+            self.assertEqual(paths.user_states_dir(), os.path.join(xdg, "replay-bench", "states"))
 
     def test_relative_xdg_is_ignored(self):
         self.installed(XDG_DATA_HOME="relative/dir")
@@ -71,7 +76,7 @@ class UserStatesDirTest(unittest.TestCase):
             self.assertNotIn("states", dirs)
 
     def test_tilde(self):
-        with _env(HOME=self.home):
+        with _env(HOME=self.home, USERPROFILE=self.home):
             self.assertEqual(paths.tilde(os.path.join(self.home, "a", "b")), os.path.join("~", "a", "b"))
             self.assertEqual(paths.tilde("/elsewhere/x"), "/elsewhere/x")
             self.assertEqual(paths.tilde(self.home + "x/y"), self.home + "x/y")

@@ -480,7 +480,9 @@ class Ctx:
         found = []
         for base, dirs, files in os.walk(os.path.join(self.repo, folder)):
             dirs[:] = [d for d in dirs if d != "__pycache__"]
-            found += [os.path.relpath(os.path.join(base, f), self.repo) for f in files if f.endswith(".py")]
+            # git names files with "/", and so must this list: it is matched against the diff's paths
+            found += [os.path.relpath(os.path.join(base, f), self.repo).replace(os.sep, "/")
+                      for f in files if f.endswith(".py")]
         return sorted(found)
 
     def source_files(self):
@@ -518,7 +520,7 @@ def ruff_findings(proc, repo, added):
     found = []
     top = os.path.realpath(repo)
     for diag in diags:
-        rel = os.path.relpath(os.path.realpath(diag["filename"]), top)
+        rel = os.path.relpath(os.path.realpath(diag["filename"]), top).replace(os.sep, "/")  # as the diff names it
         row = diag["location"]["row"]
         lines = added.get(rel, ())
         message = "%s %s" % (diag["code"], diag["message"])
