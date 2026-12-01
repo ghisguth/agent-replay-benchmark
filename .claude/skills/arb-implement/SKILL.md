@@ -100,10 +100,9 @@ redirection: `make check-task >"$R/check-task.log" 2>&1`. It takes about 5 minut
 or in the background and wait for it to finish (Claude Code: `run_in_background`, then the completion notice); never
 poll it. Red: fix (`--fixup`), and if production code (`bench/`, `tools/`, `replay_bench.py`) changed after a CODE
 pass, go back to step 4 and a new CODE pass.
-When the change touches CI (`.github/`, `tools/ci_*.sh`), packaging, or code that depends on the Python version
-or the platform, also run `make check-docker` once after check-task (the Linux CI container job on HEAD, in
-Docker, python 3.9 and 3.13; about 10 minutes, same rules as check-task) and paste its last line under Proof.
-No running Docker: say so in the report instead.
+Tasks never run `make check-docker`. When the change touches CI (`.github/`, `tools/ci_*.sh`), packaging, or code that
+depends on the Python version or the platform, the report says "Docker check due at release" under Observations;
+`make check-release` runs it.
 
 ## 8. Report
 Every tier writes the full report to `$R/report.md`. When a CODE pass ran,

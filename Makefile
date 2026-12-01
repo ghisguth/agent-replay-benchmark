@@ -93,9 +93,10 @@ check-task: ## Everything a task needs before it is done (minutes): check, tests
 ##  BASE=sha  EXPECT_CHANGES=verdicts,reasons,json,cases  (kinds of change the invariants may show)  V=1  all findings
 	$(PYTHON) tools/check.py task $(if $(BASE),--base $(BASE)) $(if $(EXPECT_CHANGES),--expect-changes $(EXPECT_CHANGES)) $(if $(V),-v)
 
-check-release: ## Before shipping: check-task from main, no fixups, version
+check-release: ## Before shipping: check-task from main, no fixups, version, then the Docker CI job
 ##  EXPECT_CHANGES=verdicts,reasons,json,cases  V=1  all findings
 	$(PYTHON) tools/check.py release $(if $(EXPECT_CHANGES),--expect-changes $(EXPECT_CHANGES)) $(if $(V),-v)
+	sh tools/ci_docker.sh $(CI_PYTHONS)
 
 check-docker: ## The Linux CI container job on HEAD, in Docker: lint, unit, integration, ASCII console, install
 ##  CI_PYTHONS='3.9 3.13'  (python:<v>-slim images)  a fresh clone of HEAD: commit first, uncommitted work is left out
