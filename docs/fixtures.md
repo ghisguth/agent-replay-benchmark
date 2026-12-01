@@ -203,7 +203,9 @@ Numbers ignore `$`, thousands commas and a zero fraction (`$1,250.00` is `1250`)
 fail. Options take `Yes`/`No`, `True`/`False` in any case and `(A)`-`(G)` with or without brackets; a multistep
 arithmetic answer is an integer that may be negative. Without a `FINAL` line, a `\boxed{}` (math) or a last line that is
 only the answer is read, and a correct one is a WARN (`no FINAL line, answer read from ...`); a wrong answer is a FAIL
-that says `expected 42, got 48`, and no answer at all `no FINAL answer found`. Thinking is not forced off, because the
+that says `expected 42, got 48`, no answer at all `no FINAL answer found`, and a reply cut at the cap before a
+`FINAL` line `cut at 8192 tokens before a FINAL line`. One tag pair around the whole answer
+(`<answer>False</answer>`) is dropped. Thinking is not forced off, because the
 model needs its scratchpad; the answer is capped at 8192 tokens whatever `--thinking` says, since a server may ignore
 the switch (recorded in the state header's `request`); 0.2.1 states were capped at 4096, so their cut cases are not
 comparable. Temperature defaults to 0. The canary suites add a table with a row for Math base, Math hard, Reasoning base

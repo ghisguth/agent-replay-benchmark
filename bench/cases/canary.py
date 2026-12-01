@@ -12,6 +12,8 @@ Every prompt asks to end the reply with `FINAL: <answer>`. The last such line is
 `\\boxed{...}` (math) or a last line that is nothing but the answer is read instead and a correct one is a WARN: the
 model knew the answer and ignored the format. An option task answered with the option's text (`FINAL: Jamie` for
 `(A) Jamie`) counts as that letter when exactly one option has that text.
+One XML-like tag pair wrapping the whole FINAL value (`FINAL: <answer>False</answer>`) is dropped first. A reply cut
+at the token cap before any FINAL line says `cut at N tokens before a FINAL line`.
 Anything else is a FAIL, and a wrong answer says `expected X, got Y`.
 The thinking switch is not forced (the model needs its scratchpad); `CANARY_ANSWER_CAP` is the token cap (8192)."""
 
@@ -52,6 +54,7 @@ TASK_KINDS = {
 WORDS = {KIND_BOOL: ("true", "false"), KIND_YESNO: ("yes", "no")}
 
 FINAL_RE = re.compile(r"^[\s*_`>#-]*final(?:\s+answer)?\s*:\s*(.*)$", re.IGNORECASE)
+TAG_RE = re.compile(r"<([A-Za-z][\w:.-]*)>\s*([^<>]*?)\s*</\1\s*>", re.IGNORECASE)
 BOXED_RE = re.compile(r"\\boxed\{([^{}]*)\}")
 NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 OPTION_RE = re.compile(r"\(([A-Ga-g])\)")
@@ -67,6 +70,13 @@ def final_answer(text):
         if m:
             found = m.group(1).strip()
     return found
+
+
+def _untag(value):
+    """`value` without one XML-like tag pair that wraps all of it (`<answer>False</answer>` -> `False`); a value with
+    nested, unbalanced or only partly wrapping tags comes back as it is."""
+    m = TAG_RE.fullmatch(value.strip())
+    return m.group(2) if m else value
 
 
 def normalize_number(raw):
@@ -153,15 +163,20 @@ def _option_by_text(raw, options):
     return hits[0] if len(hits) == 1 else None
 
 
-def check_answer(text, expected, kind, options=None):
+def check_answer(text, expected, kind, options=None, metrics=None):
     """The validator's result for a reply: True, `(WARN, reason)` or `(False, reason)`. For an option task, a FINAL
-    answer that is the text of exactly one of `options` counts as that option's letter."""
+    answer that is the text of exactly one of `options` counts as that option's letter. `metrics` (the request's)
+    lets a reply cut at the cap before any FINAL line say so."""
     given = final_answer(text)
     where = None
     if given is None:
         given, where = _lone_answer(text, kind)
         if given is None:
+            if (metrics or {}).get("finish_reason") == "length":
+                return False, "cut at %s before a FINAL line" % (
+                    "%s tokens" % metrics["tokens"] if metrics.get("tokens") else "the token cap")
             return False, "no FINAL answer found"
+    given = _untag(given)
     try:
         got = _normalize(given, kind)
     except ValueError as e:
@@ -189,7 +204,7 @@ def _case(case_id, type_, kind, entry, number):
         "source": entry["source"],
         "tier": TIER_BASE if number <= BASE_PER_DOMAIN else TIER_HARD,
         "expected": expected,
-        "validator": lambda text, _metrics=None, e=expected, k=kind, o=options: check_answer(text, e, k, o),
+        "validator": lambda text, metrics=None, e=expected, k=kind, o=options: check_answer(text, e, k, o, metrics),
     }
 
 
