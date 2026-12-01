@@ -1,0 +1,15 @@
+Baselines: shipped high-precision runs of case suites (canary, math, reasoning), one per (model family, suite).
+A run of a lower quant of the same family finds its baseline by itself and reports how many more output tokens it
+spends (the token view of the canary block, the `token_ratio` of the JSON report, the `token_ratio` gate metric).
+A baseline never changes a verdict and is never used for grading; refs/ (replay grading input) and samples/ (other
+runs, for comparison only) are separate folders.
+The family is the model id without org, :tag, format and quant words (bench.state.model_key); a baseline is skipped
+for a run of the same model id, and for a run with another thinking setting, reasoning effort or max_tokens cap
+(not sent matches only not sent). Capture baselines at the same effort as the runs they serve; the canary preset
+sends none, so the shipped baselines record null.
+A baseline should be full precision (8-bit or wider). One that is not (the Q2_0 of qwen3.8-flash-next) is used all the
+same and the report says "baseline is not full precision (Q2_0)".
+Runs here are stored gzipped (x.jsonl.gz, deterministic, written by tools/add_ref.py); the wheel carries them all.
+Add a run with: make add-baseline FILE=states/x.jsonl   (tools/add_ref.py --baseline: scrubs host names, scans for
+personal data, copies the file here; a replay run is refused; --dry-run first shows what would be replaced).
+`--compare-state NAME` finds a file here by name like one in fixtures/refs or fixtures/samples.

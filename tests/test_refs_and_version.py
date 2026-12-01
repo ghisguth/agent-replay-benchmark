@@ -86,9 +86,12 @@ class ResolveState(unittest.TestCase):
         os.makedirs(self.states)
         os.makedirs(self.refs)
         os.makedirs(self.samples)
+        self.baselines = os.path.join(self.tmp.name, "fixtures", "baselines")
+        os.makedirs(self.baselines)
 
     def res(self, name):
-        return resolve_state(name, states_dir=self.states, refs_dir=self.refs, samples_dir=self.samples)
+        return resolve_state(name, states_dir=self.states, refs_dir=self.refs, samples_dir=self.samples,
+                             baselines_dir=self.baselines)
 
     def test_samples_are_searched_last(self):
         s = touch(os.path.join(self.samples, "sample-one.jsonl"))

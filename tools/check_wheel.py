@@ -21,7 +21,8 @@ MAX_BYTES = 5_500_000
 
 REQUIRED = ("bench/fixtures/conv-3.json.gz", "bench/fixtures/judge.json.gz", "bench/fixtures/conv-3.checks.json",
             "replay_bench.py") + tuple("bench/cases/vision_assets/" + name for name in sorted(PINS))
-REQUIRED_DIRS = ("bench/fixtures/refs/", "bench/fixtures/samples/")   # at least one file in each
+# at least one file in each
+REQUIRED_DIRS = ("bench/fixtures/refs/", "bench/fixtures/samples/", "bench/fixtures/baselines/")
 FORBIDDEN_TOP = ("tests", "tools", "docs", "states", "sources")
 SAMPLE_MARK = "quickstart"   # the wheel carries the quickstart samples only; large and full ones stay in the repository
 ENTRY_POINT = "replay-bench = replay_bench:main"
@@ -31,8 +32,8 @@ SAMPLES = "bench/fixtures/samples/"
 
 
 def _is_run(name):
-    """True for a shipped state (a file under refs/ or samples/ that is not a directory entry)."""
-    return name.startswith(("bench/fixtures/refs/", SAMPLES)) and not name.endswith("/")
+    """True for a shipped state (a file under refs/, samples/ or baselines/ that is not a directory entry)."""
+    return name.startswith(("bench/fixtures/refs/", SAMPLES, "bench/fixtures/baselines/")) and not name.endswith("/")
 
 
 def problems(wheel, max_bytes=MAX_BYTES):

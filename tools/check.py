@@ -1355,7 +1355,7 @@ def state_rel(root, rel_without_ext):
 def invariant_jobs(root):
     """(tag, name, argv, skip reason) jobs of the invariants dump for a tree."""
     jobs = []
-    for folder in ("refs", "samples"):
+    for folder in ("refs", "samples", "baselines"):
         for name, rel in state_rels(root, "fixtures/%s" % folder).items():
             jobs.append(("plain", name, ["--state", rel], None))
     ref = state_rel(root, INVARIANT_REF)

@@ -69,6 +69,8 @@ These need a git checkout (see "Before you start").
 - `make add-ref FILE=states/run.jsonl` (`tools/add_ref.py`): scrubs host names, scans for personal data, copies the run
   into `fixtures/refs/` and rebuilds `conv-3.checks.json`.
 - `make add-sample FILE=states/run.jsonl`: the same into `fixtures/samples/`, checks untouched.
+- `make add-baseline FILE=states/run.jsonl`: the same into `fixtures/baselines/` (case-suite runs only, see
+  `fixtures/baselines/README.txt`), checks untouched.
 - `tools/replay_divergence.py`: tool-choice divergence matrix across saved runs.
 - `tools/noise_floor.py`: self-agreement noise floor across repeated runs of one configuration (`--write` feeds
   `--noise-floor`).

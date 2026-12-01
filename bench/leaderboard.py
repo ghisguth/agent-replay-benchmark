@@ -116,12 +116,13 @@ def _name_files(name, dirs):
     return _named_files(name, dirs)
 
 
-def resolve_paths(names, states_dir=None, refs_dir=None, samples_dir=None):
+def resolve_paths(names, states_dir=None, refs_dir=None, samples_dir=None, baselines_dir=None):
     """Resolve ``--leaderboard`` arguments (paths, dirs, globs, or substrings) to ordered unique state file paths."""
     states_dir = states_dir or paths.default_states_dir()
     refs_dir = refs_dir or paths.REFS_DIR
     samples_dir = samples_dir or paths.SAMPLES_DIR
-    dirs = resume.search_dirs(states_dir, refs_dir, samples_dir)
+    baselines_dir = baselines_dir or paths.BASELINES_DIR
+    dirs = resume.search_dirs(states_dir, refs_dir, samples_dir, baselines_dir)
 
     out, seen = [], set()
     if not names:

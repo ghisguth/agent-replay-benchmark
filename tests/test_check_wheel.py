@@ -18,6 +18,7 @@ GOOD = {
     "replay_bench.py": "", "bench/fixtures/conv-3.json.gz": "x", "bench/fixtures/judge.json.gz": "x",
     "bench/fixtures/conv-3.checks.json": "{}", "bench/fixtures/refs/r.jsonl.gz": "{}",
     "bench/fixtures/samples/s_coding-quickstart_t0.6.jsonl.gz": "{}",
+    "bench/fixtures/baselines/b_canary.jsonl.gz": "{}",
     "agent_replay_benchmark-0.1.dist-info/entry_points.txt": "[console_scripts]\nreplay-bench = replay_bench:main\n",
 }
 VISION_ASSETS = ["bench/cases/vision_assets/" + name for name in (
@@ -51,6 +52,13 @@ class CheckWheel(unittest.TestCase):
         files.update({"bench/fixtures/refs/": "", "bench/fixtures/samples/": ""})  # bare directory entries
         found = check_wheel.problems(self.wheel(files))
         self.assertEqual(len(found), 2, found)
+
+    def test_the_baselines_must_ship_gzipped(self):
+        files = {k: v for k, v in GOOD.items() if "baselines/" not in k}
+        self.assertEqual(check_wheel.problems(self.wheel(files)), ["no file under bench/fixtures/baselines/"])
+        files["bench/fixtures/baselines/b_canary.jsonl"] = "{}"
+        self.assertIn("bench/fixtures/baselines/b_canary.jsonl must be gzipped (.jsonl.gz)",
+                      check_wheel.problems(self.wheel(files)))
 
     def test_only_gzipped_states_and_quickstart_samples_ship(self):
         files = dict(GOOD, **{"bench/fixtures/refs/plain.jsonl": "{}",

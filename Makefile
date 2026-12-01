@@ -10,7 +10,7 @@ CA_FILE  ?=
 ARGS     ?=
 
 .DEFAULT_GOAL := help
-.PHONY: smoke triage add-ref add-sample help bootstrap test integration lint coverage clean distclean
+.PHONY: smoke triage add-ref add-sample add-baseline help bootstrap test integration lint coverage clean distclean
 .PHONY: start-task check check-task check-release check-docker
 
 help: ## Show this help
@@ -119,3 +119,8 @@ add-sample: ## Add a run to the shipped samples (scrub, copy to fixtures/samples
 ##  FILE='states/a.jsonl states/b.jsonl'  ARGS='--dry-run'
 	@[ -n "$(FILE)" ] || { echo "usage: make add-sample FILE=states/x.jsonl [ARGS=--dry-run]"; exit 2; }
 	$(PYTHON) tools/add_ref.py --sample $(ARGS) $(FILE)
+
+add-baseline: ## Add a high-precision case-suite run to the shipped baselines (scrub, copy to fixtures/baselines)
+##  FILE='states/a.jsonl'  ARGS='--dry-run'
+	@[ -n "$(FILE)" ] || { echo "usage: make add-baseline FILE=states/x.jsonl [ARGS=--dry-run]"; exit 2; }
+	$(PYTHON) tools/add_ref.py --baseline $(ARGS) $(FILE)

@@ -90,7 +90,8 @@ class LookupOrderTest(unittest.TestCase):
         self.cwd = os.path.join(self.tmp, "work")
         self.refs = os.path.join(self.tmp, "refs")
         self.samples = os.path.join(self.tmp, "samples")
-        for d in (self.states, os.path.join(self.cwd, "states"), self.refs, self.samples):
+        self.baselines = os.path.join(self.tmp, "baselines")
+        for d in (self.states, os.path.join(self.cwd, "states"), self.refs, self.samples, self.baselines):
             os.makedirs(d)
         old = os.getcwd()
         os.chdir(self.cwd)
@@ -105,7 +106,8 @@ class LookupOrderTest(unittest.TestCase):
         return p
 
     def resolve(self, name):
-        return resume.resolve_state(name, states_dir=self.states, refs_dir=self.refs, samples_dir=self.samples)
+        return resume.resolve_state(name, states_dir=self.states, refs_dir=self.refs, samples_dir=self.samples,
+                                    baselines_dir=self.baselines)
 
     def test_order(self):
         s = self.touch(self.states, "run_a.jsonl")
@@ -119,6 +121,9 @@ class LookupOrderTest(unittest.TestCase):
         self.assertEqual(self.resolve("run_a.jsonl"), r)
         os.remove(r)
         self.assertEqual(self.resolve("run_a.jsonl"), sm)
+        os.remove(sm)
+        b = self.touch(self.baselines, "run_a.jsonl")
+        self.assertEqual(self.resolve("run_a.jsonl"), b)   # looked up last
 
     def test_path_as_given_first(self):
         self.touch(self.states, "x.jsonl")
@@ -139,7 +144,7 @@ class LookupOrderTest(unittest.TestCase):
             self.resolve("nothing-here")
         msg = str(cm.exception)
         self.assertIn("searched:", msg)
-        for d in (self.states, os.path.join(self.cwd, "states"), self.refs, self.samples):
+        for d in (self.states, os.path.join(self.cwd, "states"), self.refs, self.samples, self.baselines):
             self.assertIn(os.path.basename(d), msg)
 
 

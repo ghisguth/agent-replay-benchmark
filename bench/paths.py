@@ -1,7 +1,8 @@
 """Where the shipped data lives, for a source checkout and for an installed package alike.
 
-``fixtures/`` (with ``refs/`` and ``samples/``) is at the repository root in a checkout, and inside the ``bench``
-package (``bench/fixtures``) when installed: pyproject.toml maps the root directory to ``bench.fixtures``. Run output goes to the repository's ``states/`` in a checkout and to a per-user data folder when
+``fixtures/`` (with ``refs/``, ``samples/`` and ``baselines/``) is at the repository root in a checkout, and inside
+the ``bench`` package (``bench/fixtures``) when installed: pyproject.toml maps the root directory to
+``bench.fixtures``. Run output goes to the repository's ``states/`` in a checkout and to a per-user data folder when
 installed (``user_states_dir``); ``REPLAY_BENCH_STATES_DIR`` overrides both.
 """
 
@@ -12,6 +13,7 @@ _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 FIXTURES_DIR = os.path.join(ROOT if os.path.isfile(os.path.join(ROOT, "pyproject.toml")) else _PACKAGE_DIR, "fixtures")
 REFS_DIR = os.path.join(FIXTURES_DIR, "refs")
 SAMPLES_DIR = os.path.join(FIXTURES_DIR, "samples")
+BASELINES_DIR = os.path.join(FIXTURES_DIR, "baselines")   # high-precision case-suite runs, the token view's yardstick
 
 
 def is_checkout():

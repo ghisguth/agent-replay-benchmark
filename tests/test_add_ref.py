@@ -3,6 +3,7 @@ import gzip
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -12,12 +13,14 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import add_ref  # noqa: E402
-import isolation  # noqa: E402,F401
+import add_ref  # noqa: E402 tools/ is put on sys.path above
+import isolation  # noqa: E402,F401 imported for its side effect (test isolation)
+
+from bench import state, utils  # noqa: E402 the repo root is put on sys.path above
 
 
-def state_text(host="boxy.local", extra=""):
-    header = {"type": "run", "endpoint": "http://%s:8133/v1" % host, "backend": "%s:8133" % host,
+def state_text(host="boxy.local", extra="", suite=None):
+    header = {"type": "run", "suite": suite, "endpoint": "http://%s:8133/v1" % host, "backend": "%s:8133" % host,
               "argv": ["--endpoint", "http://%s:8133/v1" % host]}
     return json.dumps(header) + "\n" + json.dumps({"type": "result", "content": "ssh %s. and %s ok %s" % (host, host, extra)}) + "\n"
 
@@ -101,6 +104,35 @@ class AddRefTest(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertTrue(os.path.isfile(os.path.join(self.refs, "x.jsonl.gz")))
         self.assertFalse(os.path.exists(checks))
+
+    def test_baseline_copies_a_case_suite_run_without_rebuilding_checks(self):
+        self.write(state_text(suite="canary"))
+        with mock.patch("add_ref.build_checks.main", side_effect=AssertionError("checks rebuilt")):
+            rc, err = self.run_main("--baseline")
+        self.assertEqual(rc, 0, err)
+        self.assertTrue(os.path.isfile(os.path.join(self.refs, "x.jsonl.gz")))
+
+    def test_baseline_refuses_a_replay_run_and_sample_exclusion(self):
+        self.write(state_text(suite="coding"))
+        rc, err = self.run_main("--baseline")
+        self.assertEqual(rc, 1)
+        self.assertIn("not a case-suite run", err)
+        self.assertFalse(os.path.exists(self.refs))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_main("--baseline", "--sample")
+
+    def test_every_shipped_baseline_passes_the_pii_scan_and_holds_no_base64(self):
+        names = utils.state_files(os.path.join(ROOT, "fixtures", "baselines"))
+        self.assertGreaterEqual(len(names), 3)
+        for path in names:
+            text = state.read_state_text(path)
+            self.assertEqual(add_ref.blocked_hits(text), [], path)
+            self.assertIsNone(re.search(r"[A-Za-z0-9+/]{200,}={0,2}", text), path)
+            self.assertTrue(utils.is_case_suite(json.loads(text.split("\n", 1)[0]).get("suite")), path)
+
+    def test_baseline_default_folder_is_fixtures_baselines(self):
+        args = add_ref.parse_args(["--baseline", self.src])
+        self.assertEqual(args.refs_dir, os.path.join(add_ref.ROOT, "fixtures", "baselines"))
 
     def test_sample_is_copied_gzipped_with_the_same_bytes_every_time(self):
         self.write(state_text())

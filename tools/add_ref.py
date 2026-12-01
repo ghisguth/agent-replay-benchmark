@@ -1,10 +1,12 @@
-"""Add runs to the reference set (or, with --sample, to the shipped samples): scrub host names, scan for personal
-data, copy to fixtures/refs, rebuild checks.
+"""Add runs to the reference set (or, with --sample, to the shipped samples, or with --baseline to the shipped
+baselines): scrub host names, scan for personal data, copy to fixtures/refs, rebuild checks.
 
-Usage: add_ref.py [--sample] [--dry-run] [--force] [--hosts FILE] [--fixture NAME|FILE] STATE ...
+Usage: add_ref.py [--sample | --baseline] [--dry-run] [--force] [--hosts FILE] [--fixture NAME|FILE] STATE ...
   STATE ...   state files (JSONL, from states/)
   --sample    a sample, not a reference: the same scrub and scan, the copy goes to fixtures/samples/ and the checks are
               not rebuilt (samples are never graded against or used for grading); same states/ symlink convention
+  --baseline  a baseline, not a reference: the same as --sample into fixtures/baselines/ (the yardstick of the token
+              view of a case-suite run); only a run of a case suite is added
   --fixture   rebuild the sidecar of this fixture instead of the one the added runs were made on
 
 Per file: host names (the header's endpoint, backend and argv URLs other than localhost, plus any NAME.local / .lan /
@@ -50,6 +52,7 @@ from bench.scrub import (  # noqa: E402,F401 the repo root is put on sys.path ab
 
 REFS_DIR = os.path.join(ROOT, "fixtures", "refs")
 SAMPLES_DIR = os.path.join(ROOT, "fixtures", "samples")
+BASELINES_DIR = os.path.join(ROOT, "fixtures", "baselines")
 STATES_DIR = os.path.join(ROOT, "states")
 HOSTS_FILE = os.path.join(ROOT, "sources", "hosts.json")
 
@@ -221,6 +224,8 @@ def parse_args(argv):
     ap.add_argument("--hosts", default=HOSTS_FILE, help="host alias table (default: sources/hosts.json, gitignored)")
     ap.add_argument("--sample", action="store_true",
                     help="add to fixtures/samples/ instead of fixtures/refs/; the checks are not rebuilt")
+    ap.add_argument("--baseline", action="store_true",
+                    help="add to fixtures/baselines/ (case-suite runs only); the checks are not rebuilt")
     ap.add_argument("--allow-reasoning", action="store_true",
                     help="allow state files that contain stored reasoning text (still PII-scanned)")
     ap.add_argument("--refs-dir", default=None, help=argparse.SUPPRESS)
@@ -229,8 +234,11 @@ def parse_args(argv):
                     help="rebuild the checks sidecar of this fixture; default: the fixture the added runs were made on")
     ap.add_argument("--checks", help="sidecar to rebuild (default: next to the fixture)")
     args = ap.parse_args(argv)
+    if args.sample and args.baseline:
+        ap.error("--sample and --baseline are exclusive")
+    args.copy_only = args.sample or args.baseline   # a sample or a baseline is never graded against: no sidecar
     if args.refs_dir is None:   # --refs-dir names the target directory, whichever kind it is
-        args.refs_dir = SAMPLES_DIR if args.sample else REFS_DIR
+        args.refs_dir = SAMPLES_DIR if args.sample else BASELINES_DIR if args.baseline else REFS_DIR
     return args
 
 
@@ -253,7 +261,12 @@ def plan_run(args, path, aliases):
               file=sys.stderr)
         print("not added: %s" % path, file=sys.stderr)
         return None, 1
-    if parallel_run(text) and not args.sample:
+    if args.baseline and not utils.is_case_suite(_header_dict(text).get("suite")):
+        print("%s: BLOCKED not a case-suite run: a baseline is a canary, math or reasoning run, never a replay"
+              % os.path.basename(path), file=sys.stderr)
+        print("not added: %s" % path, file=sys.stderr)
+        return None, 1
+    if parallel_run(text) and not args.copy_only:
         print("%s: BLOCKED parallel run: load-mode runs are excluded from references (pass --sample to add to "
               "fixtures/samples/)" % os.path.basename(path), file=sys.stderr)
         print("not added: %s" % path, file=sys.stderr)
@@ -292,7 +305,7 @@ def plan_rebuilds(args, plans):
     """([(fixture, sidecar)], reference paths, exit code or None): which sidecars to rebuild, one per fixture the
     added runs were made on (their header says), unless --fixture names it. A sample is never graded against, so
     its checks are not rebuilt. The exit code is set when the add is blocked."""
-    if args.sample:
+    if args.copy_only:
         return [], None, None
     fixtures, problem = fixtures_of_runs(plans, args.fixture)
     if problem:
@@ -389,8 +402,8 @@ def main(argv=None):
                 print("linked %s -> %s (original moved to %s)" % (
                     os.path.join(os.path.dirname(src), os.path.basename(dest)),
                     os.path.relpath(dest, os.path.dirname(os.path.abspath(src))), kept))
-    if args.sample:
-        print("sample added, checks not rebuilt")
+    if args.copy_only:
+        print("%s added, checks not rebuilt" % ("baseline" if args.baseline else "sample"))
         return rc
     return rc
 

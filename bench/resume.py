@@ -107,22 +107,23 @@ def _show(v):
 SAMPLES_URL = "https://github.com/ghisguth/agent-replay-benchmark/tree/main/fixtures/samples"
 
 
-def search_dirs(states_dir, refs_dir, samples_dir):
+def search_dirs(states_dir, refs_dir, samples_dir, baselines_dir):
     """The folders a state name is looked up in, in order: the states folder, ./states (runs saved by 0.1.0 when
-    installed) when it differs, fixtures/refs, fixtures/samples."""
+    installed) when it differs, fixtures/refs, fixtures/samples, fixtures/baselines."""
     dirs = [states_dir]
     legacy = paths.legacy_states_dir()
     if legacy and os.path.abspath(legacy) != os.path.abspath(states_dir):
         dirs.append(legacy)
-    dirs += [refs_dir, samples_dir]
+    dirs += [refs_dir, samples_dir, baselines_dir]
     return dirs
 
 
-def resolve_state(path, states_dir=None, refs_dir=None, samples_dir=None):
+def resolve_state(path, states_dir=None, refs_dir=None, samples_dir=None, baselines_dir=None):
     """A state file given by name: as is when it exists, else looked up in the states folder, ./states (when it
-    differs), fixtures/refs and then fixtures/samples (a bare file name, or a path relative to any); else a unique
-    substring (so also prefix) of one name among the *.jsonl and *.jsonl.gz files there (`x`, `x.jsonl` and
-    `x.jsonl.gz` are one name; both files present: the plain one) (a symlink and its target count once).
+    differs), fixtures/refs, fixtures/samples and then fixtures/baselines (a bare file name, or a path relative to
+    any); else a unique substring (so also prefix) of one name among the *.jsonl and *.jsonl.gz files there (`x`,
+    `x.jsonl` and `x.jsonl.gz` are one name; both files present: the plain one) (a symlink and its target count
+    once).
     Several matches: a UserError listing them; none: a UserError that lists the folders searched and points at the
     closest names. Symlinks are followed."""
     if os.path.exists(path):
@@ -133,7 +134,9 @@ def resolve_state(path, states_dir=None, refs_dir=None, samples_dir=None):
         refs_dir = paths.REFS_DIR
     if samples_dir is None:
         samples_dir = paths.SAMPLES_DIR
-    dirs = search_dirs(states_dir, refs_dir, samples_dir)
+    if baselines_dir is None:
+        baselines_dir = paths.BASELINES_DIR
+    dirs = search_dirs(states_dir, refs_dir, samples_dir, baselines_dir)
     for d in dirs:
         for cand in state_spellings(os.path.join(d, path)):
             if os.path.isfile(cand):
