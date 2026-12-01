@@ -4,12 +4,13 @@ test generates their haystacks through `depth.generate`, which the registry memo
 
 import argparse
 import math
+import os
 import subprocess
 import sys
 import unittest
 
-ROOT = __file__.rsplit("/", 2)[0] + "/"
-sys.path.insert(0, ROOT + "bench")
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, os.path.join(ROOT, "bench"))
 sys.path.insert(0, ROOT)
 
 from bench import depth as depth_report  # noqa: E402 the repo root is put on sys.path above
