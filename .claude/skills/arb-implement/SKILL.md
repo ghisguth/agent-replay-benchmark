@@ -86,7 +86,7 @@ Put the list (hunk -> the test that went red) in the claim. It adds evidence and
 Spawn the falsifier with **only** this input: `<repo>`, the brief path, `git diff <BASE>`, your claim (what changed,
 which tests went red then green, behaviour changes), the run dir. Never add your reasoning about why it is correct.
 One call; wait for the result (on async harnesses, end the turn until the reply arrives):
-- Claude Code: `Agent(subagent_type="arb-falsify", prompt=...)` (it runs on Sonnet).
+- Claude Code: `Agent(subagent_type="arb-falsify", prompt=...)` (it runs on Opus).
 - Antigravity: `invoke_subagent` with `TypeName: "arb-falsify"`.
 - OMP: the `task` tool with `agent: "arb-falsify"` (one task; never batch it with anything else).
 It writes `$R/falsifier-code.md`. On CODE-GO: `.venv/bin/python tools/check.py stamp "$R/falsifier-code.md"`.

@@ -1,7 +1,7 @@
 ---
 name: arb-brief
 description: Architect for ONE new agent-replay-benchmark spec task. Reads the repo and writes a one-page brief under /tmp/agent-replay-benchmark/<checkout>/briefs/ so arb-implement can execute without guessing. Spawned by /arb-orchestrate for spec items only.
-model: sonnet
+model: opus
 tools: Read, Grep, Glob, Bash, Write
 ---
 

@@ -1,7 +1,7 @@
 ---
 name: arb-falsify
 description: CODE-pass falsifier for one agent-replay-benchmark task. Tries to BREAK the implementer's claim and writes a verdict file with the experiment it ran. Input is a brief, a diff and a claim, bounded on purpose. Spawned for new spec items or when requested.
-model: sonnet
+model: opus
 tools: Read, Grep, Glob, Bash, Write
 ---
 

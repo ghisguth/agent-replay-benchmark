@@ -75,7 +75,7 @@ runs on fix items by default; a spec item gets at most one CODE pass.
 Spawning, per harness (one subagent at a time; wait for the result: on async harnesses, end the turn until the
 reply arrives):
 - Claude Code: `Agent(subagent_type="arb-implement", prompt=...)`; spec briefs with
-  `Agent(subagent_type="arb-brief", prompt=...)` (Sonnet).
+  `Agent(subagent_type="arb-brief", prompt=...)` (Opus).
 - Antigravity: open the active checkout as the sole or first workspace; `invoke_subagent` with
   `TypeName: "arb-brief"` or `"arb-implement"` (or `send_message` to an idle implementer's `conversationId` on a
   retry), then end the turn until the `send_message` hand-back of at most 10 lines arrives. The orchestrator runs on
