@@ -173,6 +173,26 @@ Compaction fact retention (`Compaction facts kept`) is an identifier-overlap flo
 a summary can list every path and ticket id and still misstate the plan. It catches truncated, generic, or hallucinated
 summaries.
 
+### Qwen3.8-27B canary quant ladder
+
+The shipped samples `fixtures/samples/splash-1.7.4-m1_unsloth-Qwen3.8-27B-GGUF-*_canary_t0_*` run the 60-case canary
+suite (temperature 0, 8192-token cap) on one engine across quants. Samples never grade; the token columns compare each
+case with the shipped `fixtures/baselines` 27B UD-Q8_K_XL run (output tokens per case divided by the baseline's).
+
+| Quant | Size | P/60 | Output tokens | Tok × median | p90 | >1.5× |
+|---|---|---|---|---|---|---|
+| UD-Q8_K_XL (baseline) | | 60 | 27,602 | 1.00 | 1.00 | 0 |
+| Q4_0 | | 60 | 28,392 | 1.01 | 1.44 | 3 |
+| UD-Q4_K_M | | 59 | 28,611 | 1.01 | 1.33 | 1 |
+| UD-IQ3_XXS | 10.2G | 60 | 29,488 | 1.04 | 1.44 | 5 |
+| UD-Q2_K_XL | 9.3G | 60 | 26,994 | 0.99 | 1.24 | 2 |
+| UD-IQ2_XXS | 6.7G | 60 | 26,505 | 0.99 | 1.28 | 1 |
+| UD-IQ1_M | 6.3G | 55 | 50,644 | 1.36 | 2.51 | 26 (1 cut) |
+| UD-IQ1_S | | 38 | 94,580 | 1.97 | 11.38 | 45 (7 cut) |
+
+UD-Q4_K_M misses RS02 on every engine. On this canary the cliff for 27B sits between UD-IQ2_XXS (6.7G) and UD-IQ1_M
+(6.3G); above it accuracy and token use stay flat.
+
 ### Output tables
 
 1. **Case Table**:
