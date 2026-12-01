@@ -145,10 +145,10 @@ is realistic, so speed and cache behaviour at depth are measured too.
 - `--all-anomalies` keeps the whole anomaly list under the `Anomalies by kind` table; by default that table takes the
   overview and the list keeps every `FAIL` plus the first three requests of each `WARN` kind. Display state like
   `--icons` (set through `report.set_all_anomalies`), so it is in `RESUME_PRESENTATION`.
-- `--leaderboard [NAME ...]` (`bench/leaderboard.py`) loads saved runs (paths, dirs, globs, or substrings; default: the
-  states folder), groups comparable runs by `(suite, fixture_sha256, selection)`, ranks them (`--sort`), supports
-  `--latest`, `--common`, `--reference FILE --match RULE`, `--by-band [--metric ...]`, and emits `tui`, `markdown`, or
-  `json`.
+- `--leaderboard [NAME ...]` (`bench/leaderboard.py`) loads saved runs (paths, dirs, globs, or substrings; default:
+  the states folder), groups comparable runs by `(suite, fixture_sha256, selection)` (and, for case suites, the token
+  cap), ranks them (`--sort`), supports `--latest`, `--common`, `--reference FILE --match RULE`,
+  `--by-band [--metric ...]`, and emits `tui`, `markdown`, or `json`.
 - `--gate RULE` (`bench/gate.py`, repeatable, comma-separated) checks a run's rules: `GATE_METRICS` is the one name
   table (a verdict count, a paired share with its `compare.metric_deltas` row, or a `compare.stats` figure in points
   or percent), `evaluate` takes the run's results and the baseline `Comparison` and returns `(lines, failed)`, with

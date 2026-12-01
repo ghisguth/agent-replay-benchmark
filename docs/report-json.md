@@ -472,8 +472,9 @@ included, which the `verdict` column then says is `SKIP`. A run without it write
 
 With `--leaderboard`, the top-level document has `format`, `tool`, `leaderboard`
 (`{"sort", "latest", "common", "reference", "match", "by_band", "metric"}`), and `groups[]`. Each group object carries
-`suite`, `preset`, `fixture`, `selection`, `mode_requests`, `max_requests`, `min_requests`, `common_requests`,
-`sampling_differs`, `reference_applied`, `tie_rule`, optional `bands` (when `--by-band` is passed), and `runs[]`. Each
-item in `runs[]` contains `rank` (integer or `null` for the reference run), `tied`, `is_reference`, `model_label`,
-`server_label`, `sampling`, `partial`, `req_marker` (`"*"`, `"+"`, or `null`), `run` (`runs[].run` metadata), `summary`
-(`runs[].summary`), and optional `by_band` (when `--by-band` is passed).
+`suite`, `preset`, `fixture`, `selection`, `max_tokens` (the case suites' token cap, else `null`), `mode_requests`,
+`max_requests`, `min_requests`, `common_requests`, `sampling_differs`, `reference_applied`, `tie_rule`, optional
+`bands` (when `--by-band` is passed), and `runs[]`. Each item in `runs[]` contains `rank` (integer or `null` for the
+reference run), `tied`, `is_reference`, `model_label`, `server_label`, `sampling`, `partial`, `req_marker` (`"*"`,
+`"+"`, or `null`), `run` (`runs[].run` metadata), `summary` (`runs[].summary`), and optional `by_band` (when
+`--by-band` is passed).

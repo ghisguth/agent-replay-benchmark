@@ -100,7 +100,7 @@ Detail and reasons for each are in `docs/design.md`.
 - **Output.** `--report-format json` puts one document on stdout (`docs/report-json.md`), chatter on stderr, and
   carries no answer content or tool-call arguments. `--gate RULE` (`bench/gate.py`, `GATE_METRICS` is the one name
   table) exits 3 on a failed rule; usage errors exit 2. `--leaderboard` groups runs by
-  `(suite, fixture_sha256, selection)`.
+  `(suite, fixture_sha256, selection)` and, for case suites, the token cap.
 - **Grading.** FAIL: cut at the token cap, empty, invalid tool-call JSON, unknown tool, tool call written as text,
   repeated calls or text, looped thinking before a cutoff, broken compaction (fact retention below 0.30). WARN: schema
   problems, early stops, off-pattern first steps, invalid syntax in written files. Codes marked

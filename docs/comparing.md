@@ -45,9 +45,9 @@ checkout.)
 
 Each argument resolves as a file path, directory, glob, or substring in the states folder, `./states`,
 `fixtures/refs/`, and `fixtures/samples/` (with no names, every state in the states folder is loaded). Comparable runs
-(same suite, fixture SHA-256, and selection) share a table headed by the selection and request count; runs that differ
-in temperature or thinking stay in the same table with a note that agreement figures across sampling settings are not
-comparable.
+(same suite, fixture SHA-256, and selection, and for case suites the token cap) share a table headed by the
+selection and request count; runs that differ in temperature or thinking stay in the same table with a note that
+agreement figures across sampling settings are not comparable.
 
 - `--sort quality|decode|prefill|ttft|date|model`: sort order (`quality` default: `FAIL %` ascending, main agreement
   share descending, decode speed descending). Under `quality`, runs whose 95% Wilson intervals on `FAIL %` and the main

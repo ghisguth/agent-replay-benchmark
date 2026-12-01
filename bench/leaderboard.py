@@ -260,12 +260,16 @@ def sampling_text(header):
 
 def group_key(header):
     """Return comparability grouping key ``(canonical_suite, fixture_sha256, normalized_selection,
-    own_compaction)`: runs are ranked only against runs of the same condition (`bench.state.own_compaction_flag`
-    is the one reader of the flag; a run that continued on its own summary is not comparable with one that
-    continued on the recorded one)."""
+    own_compaction, token_cap)`: runs are ranked only against runs of the same condition
+    (`bench.state.own_compaction_flag` is the one reader of the flag; a run that continued on its own summary is not
+    comparable with one that continued on the recorded one). `token_cap` is the header's `request.max_tokens` for a
+    case suite (a canary run at the 4096 cap and one at 8192 are different sets) and None for a replay run or a
+    header that records none."""
     fx = (header or {}).get("fixture")
     sha = fx.get("sha256") if isinstance(fx, dict) else None
-    return (canonical_suite(header), sha, normalize_selection(header), state.own_compaction_flag(header))
+    suite = canonical_suite(header)
+    cap = ((header or {}).get("request") or {}).get("max_tokens") if utils.is_case_suite(suite) else None
+    return (suite, sha, normalize_selection(header), state.own_compaction_flag(header), cap)
 
 
 def _run_model_label(header):
@@ -550,7 +554,7 @@ def build_leaderboard(state_paths, sort_key="quality", latest=False, common=Fals
     groups = []
     any_ref_match = False
     for gkey, group_runs in grouped.items():
-        suite, sha, norm_sel, own = gkey
+        suite, sha, norm_sel, own, cap = gkey
         g_runs = filter_latest(group_runs) if latest else group_runs
         max_req = max(len(r["results"]) for r in g_runs)
         min_req = min(len(r["results"]) for r in g_runs)
@@ -581,6 +585,7 @@ def build_leaderboard(state_paths, sort_key="quality", latest=False, common=Fals
             "preset": preset,
             "fixture": {"file": fx_file, "sha256": sha} if (fx_file or sha) else None,
             "selection": dict(selection_dict(norm_sel), own_compaction=True) if own else selection_dict(norm_sel),
+            "max_tokens": cap,
             "mode_requests": len(common_ids) if common else len(mode_ids),
             "max_requests": max_req,
             "min_requests": min_req,
@@ -614,7 +619,7 @@ def _group_heading(group):
     suite = group["suite"] or "unknown"
     preset_part = (" (%s)" % group["preset"]) if group["preset"] else ""
     if suite in presets.CASE_SUITES:
-        sel_str = suite
+        sel_str = "%s \u00b7 cap %d" % (suite, group["max_tokens"]) if group["max_tokens"] else suite
     else:
         sel_str = R.selection_text(group["selection"])
     if group["common_requests"] is not None:
@@ -983,6 +988,7 @@ def leaderboard_json(board, by_band=False, metric="decode"):
             "preset": group["preset"],
             "fixture": group["fixture"],
             "selection": group["selection"],
+            "max_tokens": group["max_tokens"],
             "mode_requests": group["mode_requests"],
             "max_requests": group["max_requests"],
             "min_requests": group["min_requests"],

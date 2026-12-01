@@ -5,6 +5,9 @@ and state formats, fixtures).
 
 ## [0.2.2] - 2026-11-30
 
+- `--leaderboard` keeps case-suite runs of another token cap in separate groups (a canary run at the 4096 cap of
+  0.2.1 and one at 8192 are no longer ranked together); the group title names the cap (`canary · cap 8192`) and the
+  JSON group carries `max_tokens`.
 - Canary suites: 10 harder cases per domain. `math` is now 30 cases (`MT21`-`MT30`: the longest GSM8K-Platinum
   solutions with a whole-number answer) and `reasoning` 30 (`RS21`-`RS30`: seven-object tracking and logical deduction,
   and multistep arithmetic from BIG-Bench Hard); `canary` is 60. `MT01`-`RS20` are unchanged (a test pins their

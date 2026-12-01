@@ -277,6 +277,25 @@ class HeaderWithoutSelectionMappingGrouping(unittest.TestCase):
             self.assertEqual(leaderboard.group_key(header), expected, sel)
 
 
+class CaseSuiteTokenCapGrouping(unittest.TestCase):
+    def test_canary_runs_of_another_token_cap_form_separate_groups(self):
+        """0.2.1 canary runs (4096 cap) and 0.2.2 runs (8192 cap) are not one comparable set; a replay run's key
+        carries no cap, and a header that records none groups under None."""
+        def canary(cap):
+            return {"suite": "canary", "request": {"max_tokens": cap}, "selection": {}}
+        self.assertNotEqual(leaderboard.group_key(canary(4096)), leaderboard.group_key(canary(8192)))
+        self.assertEqual(leaderboard.group_key(canary(8192)), leaderboard.group_key(canary(8192)))
+        self.assertEqual(leaderboard.group_key(canary(8192))[-1], 8192)
+        self.assertIsNone(leaderboard.group_key({"suite": "canary", "selection": {}})[-1])
+        replay = {"suite": "coding", "request": {"max_tokens": 4096}, "fixture": {"sha256": "a" * 64}}
+        self.assertIsNone(leaderboard.group_key(replay)[-1])
+
+    def test_group_heading_names_the_cap(self):
+        group = {"suite": "canary", "preset": None, "selection": {}, "common_requests": None, "min_requests": 60,
+                 "max_requests": 60, "rows": [{}] * 2, "max_tokens": 8192}
+        self.assertIn("canary \u00b7 cap 8192 (60 requests, 2 runs)", leaderboard._group_heading(group))
+
+
 class LeaderboardCommonAndTies(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
