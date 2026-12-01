@@ -455,7 +455,7 @@ class RefSetReport(unittest.TestCase):
 
     def report_runs(self, runs, min_runs=2):
         return ref_report.collect(self.fx, runs, vocabulary.Vocabulary.default(), min_runs,
-                                  build_checks.model_key, build_checks.broken)
+                                  state.model_key, build_checks.broken)
 
     def text(self, rep):
         """The printed report as text, for the lines that only exist once the numbers are said."""
@@ -613,8 +613,8 @@ class RefSetReport(unittest.TestCase):
         row = {r["file"]: r for r in rep["runs"]}["a.jsonl"]
         self.assertEqual((row["usable"], row["broken"], row["skipped"], row["not_run"]),
                          (len(self.cids) - 1, 1, 0, 0))
-        keys = sorted({build_checks.model_key("unsloth/Qwen3.8-27B-GGUF:Q8_0"),
-                       build_checks.model_key("unsloth/Qwen3.8-Flash-Next-GGUF")})
+        keys = sorted({state.model_key("unsloth/Qwen3.8-27B-GGUF:Q8_0"),
+                       state.model_key("unsloth/Qwen3.8-Flash-Next-GGUF")})
         self.assertTrue(build_checks.broken(schema))
         self.assertFalse(build_checks.broken(off))
         self.assertEqual(rep["turns"][0]["models"], keys)          # the off_pattern WARN answers its turn
@@ -778,7 +778,7 @@ class RefSetReport(unittest.TestCase):
         a = self.ref("ba.jsonl", "unsloth/Qwen3.8-27B-GGUF:Q8_0", cids)
         b = self.ref("bb.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", cids)
         rep = ref_report.collect(fx_path, build_checks.read_refs([a, b]), vocabulary.Vocabulary.default(), 2,
-                                 build_checks.model_key, build_checks.broken)
+                                 state.model_key, build_checks.broken)
         rows = {r["key"]: r for r in rep["turns"]}
         self.assertEqual(rows["S1/0/turn/0"]["band"], "0-32k")
         self.assertEqual(rows["main/0/turn/1"]["band"], "32-64k")
@@ -791,7 +791,7 @@ class RefSetReport(unittest.TestCase):
     def test_recording_model_in_references_is_disclosed(self):
         """The recording's own model answering its own turns is the weakest thing about a reference set, and the
         report has to say it; a set without it must not say it either."""
-        recorded = build_checks.model_key(synthetic_fixture()["model"])
+        recorded = state.model_key(synthetic_fixture()["model"])
         a = self.ref("a.jsonl", "unsloth/Recorded-Model-GGUF:Q8_0", self.cids)
         b = self.ref("b.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids)
         rep = self.report([a, b])
@@ -809,8 +809,8 @@ class RefSetReport(unittest.TestCase):
         """A vendor line written two ways — with the org as a name, with its version glued on — is one family, or a
         set that is really one family says nothing about diversity."""
         for key in ("meta-llama-3.1-70b", "llama3.3-70b", "llama-3.1-70b", "llama3-8b",
-                    build_checks.model_key("unsloth/Meta-Llama-3.1-8B"),
-                    build_checks.model_key("meta-ai/Meta-Llama-3.2-11B-Vision")):
+                    state.model_key("unsloth/Meta-Llama-3.1-8B"),
+                    state.model_key("meta-ai/Meta-Llama-3.2-11B-Vision")):
             self.assertEqual(ref_report.family(key), "llama", key)
         for key, fam in (("qwen3.8-27b", "qwen"), ("qwen3-8b", "qwen"), ("gpt-5.1-codex", "gpt"),
                          ("gemma2-9b", "gemma"), ("gpt-oss-20b", "gpt")):
@@ -1072,7 +1072,7 @@ class RefSetReport(unittest.TestCase):
     def test_readme_lines_disclose_the_recording_model(self):
         """The generated README block quotes "answers from two or more reference models"; when one of those models
         is the recording's own, the block has to say so, the way the report and README.md do."""
-        recorded = build_checks.model_key(synthetic_fixture()["model"])
+        recorded = state.model_key(synthetic_fixture()["model"])
         a = self.ref("ma.jsonl", "unsloth/Recorded-Model-GGUF:Q8_0", self.cids)
         b = self.ref("mb.jsonl", "unsloth/Qwen3.8-Flash-Next-GGUF", self.cids)
         text = "\n".join(ref_report.readme_lines(self.report([a, b])))

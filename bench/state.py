@@ -263,6 +263,29 @@ def model_label(model, model_info=None):
     return "%s \u00b7 %s" % (model, quant) if quant else model
 
 
+# Tokens at the end of a model id that name a format or a quantisation, not the model: whole words, then the shapes
+# of a quant (`ud`, `q8_k_xl`, `iq1_s`, `pq2_0`, `4bit`).
+_FORMAT_TAGS = {"gguf", "mlx", "gptq", "awq", "gsq", "rco", "dflash", "ud", "f16", "f32", "bf16", "fp16", "fp8"}
+_QUANT_SHAPE = re.compile(r"^(?:i?q|pq)\d\w*$|^\d+bit$")
+# A token that starts the part of an id that describes the build (a mixed-precision recipe, an engine), not the model.
+_BUILD_TAGS = ("mtplx", "mixed")
+
+
+def model_key(model_id):
+    """The model family behind a model id, lower case, without organisation, quant (after ':'), format and build tags:
+    'unsloth/Qwen3.8-27B-GGUF:Q8_0', 'mlx-community/Qwen3.8-27B-GPTQ-4bit' and 'qwen3.8-27b' all give 'qwen3.8-27b';
+    '...Qwen3.8-Flash-Next-GSQ-RCO-GGUF' and 'unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S' give 'qwen3.8-flash-next';
+    'mlx-community/flint-mixed-3-4bit' gives 'flint'. An unknown id gives its lowered name without the org."""
+    name = str(model_id or "?").strip().lower().rsplit("/", 1)[-1].split(":", 1)[0]
+    parts = name.split("-")
+    cuts = [parts.index(t) for t in _BUILD_TAGS if t in parts and parts.index(t) > 0]   # '-MTPLX-Optimized-Speed-FP16'
+    if cuts:
+        parts = parts[:min(cuts)]
+    while len(parts) > 1 and (parts[-1] in _FORMAT_TAGS or _QUANT_SHAPE.match(parts[-1])):
+        parts.pop()
+    return "-".join(parts) or "?"
+
+
 def model_file_slug(model, model_info=None):
     """Filesystem slug for the model: appends quant when not already in model id."""
     model, quant = model_and_quant(model, model_info)

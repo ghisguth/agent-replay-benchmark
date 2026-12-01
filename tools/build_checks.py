@@ -11,7 +11,7 @@ Usage: build_checks.py [--fixture NAME|FILE] [--checks FILE] [--min-runs N] [--r
   --min-runs  a first-step category is accepted at a turn only if at least N distinct MODELS took it there
               (default MIN_RUNS = 2; the recorded agent's own step is always accepted; FAILs and WARNs other than
               "off pattern" do not count as a run taking the step). A model is the model id without organisation,
-              quant and format tags (model_key()), so several quants or repeated runs of one model count once.
+              quant and format tags (state.model_key()), so several quants or repeated runs of one model count once.
   --report    print the reference-set report (tools/ref_report.py) and write nothing; a rebuild prints the same
               report after its summary line. --format tui|markdown|json picks how it looks; --write-readme (with
               --fixture, not with --report) also rewrites the numbers block of the refs README (fixtures/refs/
@@ -44,23 +44,6 @@ class ReportAfterWriteError(ValueError):
         super().__init__("%s (after %s was written)" % (cause, path))
         self.path = path
         self.cause = cause
-
-
-# Tokens at the end of a model id that name a quantisation or format, not the model.
-_TAGS = {"gguf", "mlx", "4bit", "8bit", "gptq", "awq", "fp16", "bf16", "gsq", "rco"}
-
-
-def model_key(model_id):
-    """The model behind a model id, lower case, without organisation, quant (after ':') and format tags:
-    'unsloth/Qwen3.8-27B-GGUF:Q8_0', 'mlx-community/Qwen3.8-27B-GPTQ-4bit' and 'qwen3.8-27b' all give 'qwen3.8-27b';
-    '...Qwen3.8-Flash-Next-GSQ-RCO-GGUF' and 'unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S' give 'qwen3.8-flash-next'."""
-    name = str(model_id or "?").strip().lower().rsplit("/", 1)[-1].split(":", 1)[0]
-    parts = name.split("-")
-    if "mtplx" in parts:   # '-MTPLX-Optimized-Speed-FP16': everything from the engine tag on
-        parts = parts[:parts.index("mtplx")]
-    while len(parts) > 1 and parts[-1] in _TAGS:
-        parts.pop()
-    return "-".join(parts) or "?"
 
 
 def broken(m):
@@ -260,7 +243,7 @@ def _build_all(fixture, ref_paths, min_runs=MIN_RUNS, vocab=None):
         if state.parallel_info(header):
             print("%s: skipped, not a reference: parallel load-mode run" % p, file=sys.stderr)
             continue
-        mk = model_key(header.get("model"))
+        mk = state.model_key(header.get("model"))
         for ek, m in _usable_results(blocks, fixture):
             if ek in accepted_by_key:
                 cat = grading.tool_category(grading.calls_from(m), vocab)
@@ -392,7 +375,7 @@ def _warn_unmapped(fixture, fixture_path, vocab, out_path):
 def family_notes(matched):
     """The sidecar's `accepted_notes`: one line when every reference model of a fixture is of one family, else [].
     Derived, so it goes away again when a reference of another family is added."""
-    warning = ref_report.family_warning(ref_report.reference_models(matched, model_key))
+    warning = ref_report.family_warning(ref_report.reference_models(matched, state.model_key))
     return [warning] if warning else []
 
 
@@ -402,7 +385,7 @@ def report_of(fixture_path, matched, min_runs, fixture=None, fixture_sha=None, v
     fixture = fixture if fixture is not None else replay.load_fixture(fixture_path)
     if vocab is None:
         vocab = vocabulary.Vocabulary.from_checks(fixture.get("checks") or replay.load_checks(fixture_path))
-    return ref_report.collect(fixture_path, matched, vocab, min_runs, model_key, broken,
+    return ref_report.collect(fixture_path, matched, vocab, min_runs, state.model_key, broken,
                               fixture=fixture, fixture_sha=fixture_sha or state.file_sha256(fixture_path))
 
 
@@ -453,7 +436,7 @@ def write_sidecar(fixture_path, matched, out_path, min_runs=MIN_RUNS, report_for
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(_format_checks_json(checks))
 
-    models = len({model_key(header.get("model")) for _, header, _ in matched})
+    models = len({state.model_key(header.get("model")) for _, header, _ in matched})
     summary = ("accepted steps for %d turns (compactions excluded) from %d reference runs of %d models, "
                "a step needs %d models -> %s" % (len(accepted), len(refs), models, min_runs, out_path))
     report.info(summary)

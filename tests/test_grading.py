@@ -606,7 +606,7 @@ class BuildChecks(unittest.TestCase):
 
 class ModelKey(unittest.TestCase):
     def test_quant_org_and_tags_are_dropped(self):
-        k = build_checks.model_key
+        k = state.model_key
         self.assertEqual(k("unsloth/Qwen3.8-27B-GGUF:Q8_0"), "qwen3.8-27b")
         self.assertEqual(k("unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M"), "qwen3.8-27b")
         self.assertEqual(k("mlx-community/Qwen3.8-27B-4bit"), "qwen3.8-27b")
@@ -620,6 +620,31 @@ class ModelKey(unittest.TestCase):
         self.assertEqual(k("mlx-community/Qwen3.6-35B-A3B-4bit"), "qwen3.6-35b-a3b")
         self.assertNotEqual(k("Qwen3.8-27B"), k("Qwen3.8-Flash-Next"))
         self.assertEqual(k(None), "?")
+
+    def test_the_family_of_every_spec_example(self):
+        examples = (
+            ("unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M", "qwen3.8-27b"), ("mlx-community/Qwen3.8-27B-4bit", "qwen3.8-27b"),
+            ("unsloth/Qwen3.8-27B-GGUF:UD-IQ1_S", "qwen3.8-27b"),
+            ("ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Q2_0", "qwen3.8-flash-next"),
+            ("unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S", "qwen3.8-flash-next"),
+            ("unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M", "inkling-2-mini"),
+            ("mlx-community/flint-mixed-3-4bit", "flint"), ("unsloth/flint-GGUF:UD-Q4_K_XL", "flint"),
+            ("prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0", "ternary-bonsai-2-27b"),
+            ("org/Some-Model-30B-GGUF-UD-Q8_K_XL", "some-model-30b"),
+            ("org/Some-Model-30B-dflash-bf16", "some-model-30b"), ("org/Some-Model-30B-IQ2_XXS", "some-model-30b"),
+            ("qwen3.8:27b-mlx-256k", "qwen3.8"),   # a tag the key keeps cutting at the colon
+            ("Brand-New-Model-7B", "brand-new-model-7b"), ("someorg/Weird_Name", "weird_name"))
+        for model, family in examples:
+            self.assertEqual(state.model_key(model), family, model)
+
+    def test_every_reference_run_keeps_its_model_key(self):
+        # the three reference models of fixtures/refs/README.txt, as the key gave them before it moved to bench
+        keys = {"qwen3.8-27b", "qwen3.8-flash-next", "inkling-2-mini"}
+        runs = utils.state_files(paths.REFS_DIR)
+        self.assertGreaterEqual(len(runs), 11)
+        for path in runs:
+            model = json.loads(state.read_state_text(path).split("\n", 1)[0]).get("model")
+            self.assertIn(state.model_key(model), keys, model)
 
 
 class EntryKeysAndShaTests(unittest.TestCase):
