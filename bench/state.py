@@ -271,14 +271,22 @@ _QUANT_SHAPE = re.compile(r"^(?:i?q|pq)\d\w*$|^\d+bit$|^(?:nv|mx)fp\d+$")
 _CONTEXT_SHAPE = re.compile(r"^\d+k$")   # a context tag after the base name ('-256k')
 # A token that starts the part of an id that describes the build (a mixed-precision recipe, an engine), not the model.
 _BUILD_TAGS = ("mtplx", "mixed")
+_SIZE_TAG = re.compile(r"^\d+(?:\.\d+)?b(?:-|$)")   # an Ollama tag that names a size ('27b-mlx-256k'), not a quant
 
 
 def model_key(model_id):
     """The model family behind a model id, lower case, without organisation, quant (after ':'), format and build tags:
     'unsloth/Qwen3.8-27B-GGUF:Q8_0', 'mlx-community/Qwen3.8-27B-GPTQ-4bit' and 'qwen3.8-27b' all give 'qwen3.8-27b';
     '...Qwen3.8-Flash-Next-GSQ-RCO-GGUF' and 'unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S' give 'qwen3.8-flash-next';
-    'mlx-community/flint-mixed-3-4bit' gives 'flint'. An unknown id gives its lowered name without the org."""
-    name = str(model_id or "?").strip().lower().rsplit("/", 1)[-1].split(":", 1)[0]
+    'mlx-community/flint-mixed-3-4bit' gives 'flint'. An unknown id gives its lowered name without the org.
+    A Hugging Face cache id (`mlx-community--Qwen3.8-27B-4bit`, org and name joined by `--`) keys like its path form;
+    an Ollama tag that starts with a size (`qwen3.8:27b-mlx-256k`) is part of the name, not a quant."""
+    name = str(model_id or "?").strip().lower()
+    if "/" not in name:
+        name = name.rsplit("--", 1)[-1]
+    name = name.rsplit("/", 1)[-1]
+    base, _, tag = name.partition(":")
+    name = "%s-%s" % (base, tag) if _SIZE_TAG.match(tag) else base
     parts = name.split("-")
     cuts = [parts.index(t) for t in _BUILD_TAGS if t in parts and parts.index(t) > 0]   # '-MTPLX-Optimized-Speed-FP16'
     if cuts:

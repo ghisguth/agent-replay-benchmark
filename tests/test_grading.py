@@ -628,6 +628,17 @@ class ModelKey(unittest.TestCase):
         self.assertEqual(k("org/Qwen3.8-27B-mlx-nvfp4"), "qwen3.8-27b")
         self.assertEqual(k("qwen3.8-27b-256k"), "qwen3.8-27b")
 
+    def test_a_hugging_face_cache_id_and_an_ollama_size_tag_key_like_their_plain_forms(self):
+        k = state.model_key
+        self.assertEqual(k("mlx-community--Qwen3.8-27B-4bit"), k("mlx-community/Qwen3.8-27B-4bit"))
+        self.assertEqual(k("mlx-community--Qwen3.8-27B-4bit"), "qwen3.8-27b")
+        self.assertEqual(k("qwen3.8:27b-mlx-256k"), "qwen3.8-27b")
+        self.assertEqual(k("qwen3.6:35b-a3b"), "qwen3.6-35b-a3b")
+        self.assertEqual(k("llama3.1:8b"), "llama3.1-8b")
+        self.assertEqual(k("unsloth/Qwen3.8-27B-GGUF:Q8_0"), "qwen3.8-27b")     # repo:QUANT keeps being a quant
+        self.assertEqual(k("unsloth/Foo-GGUF:Q4_K_M"), "foo")
+        self.assertEqual(k("qwen3.8:latest"), "qwen3.8")
+
     def test_the_family_of_every_spec_example(self):
         examples = (
             ("unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M", "qwen3.8-27b"), ("mlx-community/Qwen3.8-27B-4bit", "qwen3.8-27b"),
@@ -639,7 +650,7 @@ class ModelKey(unittest.TestCase):
             ("prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0", "ternary-bonsai-2-27b"),
             ("org/Some-Model-30B-GGUF-UD-Q8_K_XL", "some-model-30b"),
             ("org/Some-Model-30B-dflash-bf16", "some-model-30b"), ("org/Some-Model-30B-IQ2_XXS", "some-model-30b"),
-            ("qwen3.8:27b-mlx-256k", "qwen3.8"),   # a tag the key keeps cutting at the colon
+            ("qwen3.8:27b-mlx-256k", "qwen3.8-27b"),   # an Ollama size tag is part of the name, not a quant
             ("Brand-New-Model-7B", "brand-new-model-7b"), ("someorg/Weird_Name", "weird_name"))
         for model, family in examples:
             self.assertEqual(state.model_key(model), family, model)
