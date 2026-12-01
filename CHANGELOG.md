@@ -3,7 +3,7 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
-## [Unreleased]
+## [0.2.2] - 2026-11-30
 
 - Canary suites: 10 harder cases per domain. `math` is now 30 cases (`MT21`-`MT30`: the longest GSM8K-Platinum
   solutions with a whole-number answer) and `reasoning` 30 (`RS21`-`RS30`: seven-object tracking and logical deduction,
@@ -14,17 +14,23 @@ and state formats, fixtures).
 - The answer cap of every canary case is 8192 tokens (was 4096), whatever `--thinking` says, recorded in the header's
   `request`. 0.2.1 results at the 4096 cap are not comparable for cases that were cut off at it.
 - The hard tier has not been calibrated against real engines yet.
+- The canary reads an answer wrapped in one tag pair (`FINAL: <answer>False</answer>`), and a reply cut at the token
+  cap before any `FINAL:` line says `cut at N tokens before a FINAL line` instead of `no FINAL answer found`.
 - Token inflation against a baseline: a canary, math or reasoning run (live or `--state`) finds a shipped
   high-precision run of the same model family in the new `fixtures/baselines/` by itself and reports its output
   tokens against it: `Tok x` and `>1.5x` columns, a `tokens vs baseline: ...`
   line and a warning at a median of x1.20 or more than a quarter of the cases over x1.5. Information only: no
   verdict changes. `--no-baseline` turns the lookup off; a `--compare-state` file is the baseline instead, so
-  existing `--compare-state` canary runs gain the columns too. A baseline of another `--thinking` setting or token
-  cap is not picked. New: gate metric `token_ratio` (absolute rules), JSON `runs[].token_ratio` (`format` stays 1),
+  existing `--compare-state` canary runs gain the columns too. A baseline of another `--thinking` setting,
+  reasoning effort or token cap is not picked; a `--compare-state` one warns. New: gate metric `token_ratio`
+  (absolute rules), JSON `runs[].token_ratio` (`format` stays 1),
   `make add-baseline FILE=states/run.jsonl` (`tools/add_ref.py --baseline`), and the model family key
   (`state.model_key`) now also drops `UD-*`, `IQ*`/`PQ*` quants and `mixed-N` tags (`flint-mixed-3-4bit` is `flint`).
   Shipped baselines: Qwen3.8-27B and Inkling-2-Mini at UD-Q8_K_XL, Qwen3.8-Flash-Next at Q2_0 (not full precision, and
   the report says so).
+- New samples: the first `depth` run (Qwen3.8-Flash-Next UD-IQ1_S, thinking off), a Qwen3.8-27B UD-Q8_K_XL canary
+  run, and a Qwen3.8-27B canary quant ladder of seven runs (see `docs/results.md`): accuracy and tokens stay flat down
+  to UD-IQ2_XXS and fall off at UD-IQ1_M.
 
 ## [0.2.1] - 2026-11-30
 
