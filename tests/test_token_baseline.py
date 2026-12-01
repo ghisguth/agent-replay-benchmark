@@ -298,6 +298,14 @@ class Cli(Folder):
         _, out, _ = self.markdown(self.run_state(dict.fromkeys(IDS, 200), model="org/Foo-7B-GGUF:UD-IQ1_S"))
         self.assertIn("baseline is not full precision (Q2_0)", out)
 
+    def test_a_medium_run_against_a_not_sent_baseline_prints_and_exports_the_assumption(self):
+        self.baseline()
+        path = self.run_state(dict.fromkeys(IDS, 200), effort="medium")
+        _, out, _ = self.markdown(path)
+        self.assertIn("(sent no effort; server default assumed medium)", out)
+        _, out, _ = run_cli("--state", path, "--report-format", "json")
+        self.assertEqual(json.loads(out)["runs"][0]["token_ratio"]["baseline"]["assumed_effort"], "medium")
+
     def test_json_has_the_token_ratio_and_null_without_a_baseline(self):
         path = self.run_state(dict.fromkeys(IDS, 200))
         _, out, _ = run_cli("--state", path, "--report-format", "json")
@@ -306,12 +314,40 @@ class Cli(Folder):
                          (2.0, 2.0, 60, 60, 0))
         self.assertEqual(ratio["baseline"], {"model": BASE_MODEL, "file": "base.jsonl", "family": "foo-7b",
                                              "shipped": True, "full_precision": True,
-                                             "request_mismatch": []})
+                                             "request_mismatch": [], "assumed_effort": None})
         _, out, _ = run_cli("--state", path, "--report-format", "json", "--no-baseline")
         self.assertIsNone(json.loads(out)["runs"][0]["token_ratio"])
         _, out, _ = run_cli("--state", self.run_state(dict.fromkeys(IDS, 200), model="org/Quux-9B"),
                             "--report-format", "json")
         self.assertIsNone(json.loads(out)["runs"][0]["token_ratio"])
+
+    def test_json_canary_rows_are_the_terminal_rows_with_the_token_columns(self):
+        path = self.run_state(dict.fromkeys(IDS, 200), cut=())
+        _, out, _ = run_cli("--state", path, "--report-format", "json")
+        rows = json.loads(out)["runs"][0]["canary"]
+        self.assertEqual([r["category"] for r in rows], [label for _, _, label in canary_block.TIER_ROWS])
+        first = rows[0]
+        self.assertEqual((first["pass"], first["warn"], first["fail"], first["pass_pct"]), (0, 0, 20, 0.0))
+        self.assertEqual((first["token_ratio_median"], first["over_1_5"], first["token_cut"]), (2.0, 20, False))
+        self.assertEqual((first["ttft_p50_ms"], first["time_p50_ms"]), (100, 900))
+        self.assertTrue(first["ci_low"] == 0.0 and 0 < first["ci_high"] < 100)
+        self.assertTrue(json.loads(out)["runs"][0]["token_ratio"]["inflated"])
+        _, out, _ = run_cli("--state", path, "--report-format", "json", "--no-baseline")
+        row = json.loads(out)["runs"][0]["canary"][0]
+        self.assertEqual((row["token_ratio_median"], row["over_1_5"]), (None, 0))
+
+    def test_json_canary_of_a_state_without_the_hard_tier_has_its_two_base_rows(self):
+        base_ids = [i for i in IDS if canary.tier(i) == canary.TIER_BASE]
+        path = self.run_state(dict.fromkeys(base_ids, 200))
+        _, out, _ = run_cli("--state", path, "--report-format", "json", "--no-baseline")
+        rows = json.loads(out)["runs"][0]["canary"]
+        self.assertEqual([r["category"] for r in rows], ["Math base", "Reasoning base"])
+
+    def test_html_report_has_the_canary_tiers_and_the_token_view(self):
+        path = self.run_state(dict.fromkeys(IDS, 200))
+        _, out, _ = run_cli("--state", path, "--report-format", "html")
+        for text in ("Math base", "Math hard", "Reasoning hard", "tokens vs baseline: median x2.00", "token inflation"):
+            self.assertIn(text, out)
 
     def test_a_compare_state_that_asked_differently_stays_the_baseline_and_is_flagged(self):
         path = self.run_state(dict.fromkeys(IDS, 200))

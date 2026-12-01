@@ -34,6 +34,8 @@ and state formats, fixtures).
 - New samples: the first `depth` run (Qwen3.8-Flash-Next UD-IQ1_S, thinking off), a Qwen3.8-27B UD-Q8_K_XL canary
   run, and a Qwen3.8-27B canary quant ladder of seven runs (see `docs/results.md`): accuracy and tokens stay flat down
   to UD-IQ2_XXS and fall off at UD-IQ1_M.
+- The HTML report shows the canary tiers and the token view (baseline, median, p90, cases over x1.5, warning) of a
+  canary, math or reasoning run; the JSON report has them as `runs[].canary` (`format` stays 1).
 
 ## [0.2.1] - 2026-11-30
 

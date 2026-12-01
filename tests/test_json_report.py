@@ -97,7 +97,7 @@ class JsonReportSampleTests(unittest.TestCase):
 
         run = doc["runs"][0]
         self.assertEqual(set(run), {"run", "summary", "by_context", "depth_trends", "append", "recorded_context",
-                                    "warnings", "cases", "comparison", "token_ratio"})
+                                    "warnings", "cases", "comparison", "token_ratio", "canary"})
         self.assertIsNone(run["comparison"])
         self.assertIsNone(run["token_ratio"])      # a replay run has no token baseline
         meta = run["run"]

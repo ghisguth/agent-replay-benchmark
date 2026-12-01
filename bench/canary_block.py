@@ -15,6 +15,7 @@ baseline line, the summary and, when the run is inflated, a warning."""
 
 from . import fmt as F
 from . import results as R
+from . import stats as S
 from . import token_baseline
 from .cases import canary as cases
 from .report import Table
@@ -57,6 +58,33 @@ def _token_cells(rs, token_view):
     return ["%sx%.2f" % ("≥" if cut else "", median), str(over)]
 
 
+def _stats(all_rs):
+    """The figures of one row's results (graded ones only count): verdict counts, the PASS count `k` of `n` graded
+    and the median first-token and request times. One place for the terminal block and the JSON `canary` rows."""
+    rs = _graded(all_rs)
+    return {"rs": rs, "counts": R.verdict_counts(rs), "k": sum(1 for m in rs if m["eval_result"] == "PASS"),
+            "n": len(rs), "ttft_p50_ms": _p50(rs, "ttft_ms"), "time_p50_ms": _p50(rs, "total_ms")}
+
+
+def data(results, token_view=None):
+    """The `canary` rows of the JSON report (the rows `block` prints, without the baseline columns), or None when the
+    results hold no case of any row."""
+    out = []
+    for key, tier, label in TIER_ROWS:
+        all_rs = _of(results, key, tier)
+        if not all_rs:
+            continue
+        st = _stats(all_rs)
+        ci = S.wilson(st["k"], st["n"]) if st["n"] else None
+        median, over, cut = token_view.of([m.get("id") for m in all_rs]) if token_view else (None, 0, False)
+        out.append({"category": label, "pass": st["counts"]["PASS"], "warn": st["counts"]["WARN"],
+                    "fail": st["counts"]["FAIL"], "pass_pct": _pass_pct(st["rs"]),
+                    "ci_low": ci[0] if ci else None, "ci_high": ci[1] if ci else None,
+                    "ttft_p50_ms": st["ttft_p50_ms"], "time_p50_ms": st["time_p50_ms"],
+                    "token_ratio_median": median, "over_1_5": over, "token_cut": bool(cut)})
+    return out or None
+
+
 def block(results, base_results=None, token_view=None):
     """The table (then the token lines of a `token_view`), or None when the results hold no case of any row."""
     rows_in = [(label, _of(results, key, tier), _of(base_results, key, tier) if base_results else [])
@@ -74,14 +102,13 @@ def block(results, base_results=None, token_view=None):
         header += ["Tok x", ">1.5x"]
         aligns += ["r", "r"]
     for label, all_rs, brs in rows_in:
-        rs = _graded(all_rs)
-        counts = R.verdict_counts(rs)
-        k = counts["PASS"]
-        row = [label, "%d/%d/%d" % (k, counts["WARN"], counts["FAIL"]), R.share_cell(k, len(rs)),
-               F.ms(_p50(rs, "ttft_ms")), F.ms(_p50(rs, "total_ms"))]
+        st = _stats(all_rs)
+        counts = st["counts"]
+        row = [label, "%d/%d/%d" % (counts["PASS"], counts["WARN"], counts["FAIL"]), R.share_cell(st["k"], st["n"]),
+               F.ms(st["ttft_p50_ms"]), F.ms(st["time_p50_ms"])]
         if base_results:
             row += [R.share_cell(sum(1 for m in brs if m["eval_result"] == "PASS"), len(brs)),
-                    F.signed_pt(_pass_pct(rs), _pass_pct(brs))]
+                    F.signed_pt(_pass_pct(st["rs"]), _pass_pct(brs))]
         if token_view:
             row += _token_cells(all_rs, token_view)
         rows.append(row)

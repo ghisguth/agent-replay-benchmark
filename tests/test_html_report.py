@@ -170,6 +170,22 @@ class TestHtmlReport(unittest.TestCase):
         self.assertNotIn("<script src", out)
         self.assertNotIn("<link href", out)
 
+    def test_canary_table_renders_rows_and_nothing_without_them(self):
+        row = {"category": "Math base", "pass": 18, "warn": 0, "fail": 2, "pass_pct": 90.0, "ci_low": 70.0,
+               "ci_high": 97.0, "ttft_p50_ms": 400.0, "time_p50_ms": 9000.0, "token_ratio_median": 1.3,
+               "over_1_5": 4, "token_cut": True}
+        ratio = {"baseline": {"model": "org/Foo-7B", "shipped": True, "family": "foo-7b", "request_mismatch": []},
+                 "median": 1.3, "p90": 2.1, "over_1_5": 4, "pairs": 20, "cut": 1, "inflated": False}
+        out = html_report._canary_table_html({"canary": [row], "token_ratio": ratio})
+        for text in ("Math base", "18/0/2", "90.0% (70–97%)", "≥x1.30", "tokens vs baseline: median x1.30, p90 x2.10",
+                     "(1 cut, counted at the cap)", "baseline: Foo-7B (shipped, same family foo-7b)"):
+            self.assertIn(text, out)
+        self.assertNotIn("token inflation", out)
+        self.assertIn("token inflation", html_report._canary_table_html(
+            {"canary": [row], "token_ratio": dict(ratio, inflated=True)}))
+        self.assertNotIn("Tok x", html_report._canary_table_html({"canary": [row]}))
+        self.assertEqual(html_report._canary_table_html({"canary": None}), "")
+
     def test_compare_state_and_html_file_flag(self):
         with tempfile.TemporaryDirectory() as tmp:
             html_file = os.path.join(tmp, "report.html")

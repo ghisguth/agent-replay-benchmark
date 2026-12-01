@@ -323,12 +323,38 @@ the baseline's, case by case; a case cut at its cap counts at the cap.
 
 | Field | Type | Description |
 |---|---|---|
-| `baseline` | object | `{"model", "file", "family", "shipped", "full_precision", "request_mismatch"}`: the baseline's model id, its file name, the model family key, whether it is a shipped baseline (not a `--compare-state` file), whether its quant is 8 bits or wider, and how a `--compare-state` baseline asked differently from the run (`["reasoning_effort: high vs null", "max_tokens: 8192 vs 4096"]` over `thinking`, `max_tokens` and `reasoning_effort`, baseline vs run; `[]` when none, always for a shipped baseline) |
+| `baseline` | object | `{"model", "file", "family", "shipped", "full_precision", "request_mismatch", "assumed_effort"}`: the baseline's model id, its file name, the model family key, whether it is a shipped baseline (not a `--compare-state` file), whether its quant is 8 bits or wider, and how a `--compare-state` baseline asked differently from the run (`["reasoning_effort: high vs null", "max_tokens: 8192 vs 4096"]` over `thinking`, `max_tokens` and `reasoning_effort`, baseline vs run; `[]` when none, always for a shipped baseline), and `"medium"` in `assumed_effort` when a run that sent `reasoning_effort: "medium"` got a baseline that sent none (`null` otherwise) |
 | `median` | float | Median ratio |
 | `p90` | float | 90th percentile ratio |
 | `over_1_5` | integer | Cases whose ratio is over 1.5 (`0` when none) |
 | `pairs` | integer | Cases both runs answered |
 | `cut` | integer | Cases of this run cut at the token cap |
+| `inflated` | boolean | The run spends far more tokens than its baseline (the terminal's `token inflation` warning) |
+
+## `runs[].canary`
+
+`null` unless the run is a `canary`, `math` or `reasoning` suite run. Otherwise one row per tier row the Canary table
+shows, in its order (Math base, Math hard, Reasoning base, Reasoning hard); a row is left out when the run holds no
+case of that domain and tier, so a state from before the hard tier has two. Only graded cases count (a SKIP or an
+error measures nothing). No answer content.
+
+| Field | Type | Description |
+|---|---|---|
+| `category` | string | Row label (`Math base`, `Reasoning hard`, ...) |
+| `pass`, `warn`, `fail` | integer | Graded cases per verdict |
+| `pass_pct` | float \| null | PASS share in percent; `null` when no case of the row was graded |
+| `ci_low`, `ci_high` | float \| null | 95% Wilson interval of `pass_pct` in percent |
+| `ttft_p50_ms`, `time_p50_ms` | float \| null | Median time to first token and request time |
+| `token_ratio_median` | float \| null | Median output-token ratio of the row's cases against the baseline; `null` without `runs[].token_ratio` |
+| `over_1_5` | integer | Cases of the row over 1.5 times the baseline's tokens (`0` without a baseline) |
+| `token_cut` | boolean | A case of the row was cut at the token cap (the table prints `≥` before the ratio) |
+
+```json
+"canary": [
+  {"category": "Math base", "pass": 18, "warn": 0, "fail": 2, "pass_pct": 90.0, "ci_low": 69.9, "ci_high": 97.2,
+   "ttft_p50_ms": 412.0, "time_p50_ms": 38100.0, "token_ratio_median": 1.34, "over_1_5": 6, "token_cut": false}
+]
+```
 
 ## `runs[].warnings`
 

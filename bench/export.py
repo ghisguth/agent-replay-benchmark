@@ -4,7 +4,7 @@ import csv
 import json
 import os
 
-from . import compare, parallel, perf, token_baseline, utils
+from . import canary_block, compare, parallel, perf, token_baseline, utils
 from . import reference as ref
 from . import results as R
 from .utils import UserError
@@ -196,6 +196,8 @@ def run_data(target, entry, comparison=None, base_run=None, interrupted=False):
         "cases": cases,
         "comparison": cmp_obj,
         "token_ratio": token_baseline.data(entry.get("token_view")),
+        "canary": canary_block.data(entry["results"], entry.get("token_view"))
+        if canary_block.is_canary_suite(entry.get("suite")) else None,
     }
 
 

@@ -385,6 +385,43 @@ def _by_context_table_html(run_obj):
     )
 
 
+def _canary_table_html(run_obj):
+    """The canary tier rows (`runs[].canary`) and the token summary (`runs[].token_ratio`); "" without rows."""
+    rows_in = run_obj.get("canary") or ()
+    if not rows_in:
+        return ""
+    ratio = run_obj.get("token_ratio")
+    rows = []
+    for r in rows_in:
+        ci = ""
+        if r.get("ci_low") is not None:
+            ci = " (%.0f–%.0f%%)" % (r["ci_low"], r["ci_high"])
+        cells = [esc(r.get("category") or ""), esc("%s/%s/%s" % (r.get("pass"), r.get("warn"), r.get("fail"))),
+                 esc(_fmt_pct(r.get("pass_pct")) + ci), esc(_fmt_f(r.get("ttft_p50_ms"), " ms", 0)),
+                 esc(_fmt_f(r.get("time_p50_ms"), " ms", 0))]
+        if ratio:
+            med = r.get("token_ratio_median")
+            cells += [esc("—" if med is None else "%sx%.2f" % ("≥" if r.get("token_cut") else "", med)),
+                      esc(r.get("over_1_5") if med is not None else "—")]
+        rows.append("<tr><td>%s</td>%s</tr>" % (cells[0], "".join('<td class="num">%s</td>' % c for c in cells[1:])))
+    head = ["P/W/F", "PASS %", "TTFT p50", "Time p50"] + (["Tok x", "&gt;1.5x"] if ratio else [])
+    out = ('<h3>Canary</h3><table><thead><tr><th>Category</th>%s</tr></thead><tbody>%s</tbody></table>'
+           % ("".join('<th class="num">%s</th>' % h for h in head), "".join(rows)))
+    if ratio:
+        b = ratio.get("baseline") or {}
+        origin = "shipped, same family %s" % b.get("family") if b.get("shipped") else "--compare-state"
+        cut = " (%d cut, counted at the cap)" % ratio["cut"] if ratio.get("cut") else ""
+        out += "<p>%s</p>" % esc("baseline: %s (%s)" % ((b.get("model") or "").rsplit("/", 1)[-1], origin))
+        for text in b.get("request_mismatch") or ():
+            out += "<p>%s</p>" % esc("warning: baseline asked differently: " + text)
+        out += "<p>%s</p>" % esc("tokens vs baseline: median x%.2f, p90 x%.2f, %d/%d cases over x1.5%s"
+                                 % (ratio["median"], ratio["p90"], ratio["over_1_5"], ratio["pairs"], cut))
+        if ratio.get("inflated"):
+            out += "<p>%s</p>" % esc("token inflation: this run thinks much longer than its baseline (possible quant "
+                                     "or kernel damage)")
+    return out
+
+
 def _anomalies_table_html(run_obj):
     kinds = (run_obj.get("summary") or {}).get("anomaly_kinds") or ()
     anoms = [c for c in (run_obj.get("cases") or ()) if c.get("verdict") in ("WARN", "FAIL", "error")]
@@ -480,6 +517,7 @@ def render(doc):
             if len(runs) > 1:
                 body.append("<h2>%s</h2>" % esc(_run_label(r)))
             body.append(_metrics_table_html(r))
+            body.append(_canary_table_html(r))
             body.append(_by_context_table_html(r))
             body.append(_anomalies_table_html(r))
             body.append(_cases_details_html(r))

@@ -229,5 +229,6 @@ def data(tv):
     b = tv.baseline
     return {"baseline": {"model": b.model, "file": os.path.basename(b.path or "") or None, "family": b.family,
                          "shipped": b.shipped, "full_precision": b.full_precision,
-                         "request_mismatch": b.request_mismatch},
-            "median": tv.median, "p90": tv.p90, "over_1_5": tv.over, "pairs": tv.pairs, "cut": tv.cut}
+                         "request_mismatch": b.request_mismatch, "assumed_effort": b.assumed_effort},
+            "median": tv.median, "p90": tv.p90, "over_1_5": tv.over, "pairs": tv.pairs, "cut": tv.cut,
+            "inflated": tv.inflated}
