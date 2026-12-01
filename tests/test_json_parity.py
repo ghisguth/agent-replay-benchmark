@@ -262,7 +262,7 @@ class ParityTests(unittest.TestCase):
         self.assertEqual(unmapped(self.md, self.rn), [])
         self.assertEqual(set(self.rn), {
             "run", "summary", "by_context", "depth_trends", "append", "recorded_context", "warnings", "cases",
-            "comparison"})
+            "comparison", "token_ratio"})
 
     def test_an_item_without_a_path_fails(self):  # the parity check can fail: a new heading, column, row, line
         extra = (self.md.replace("### Metrics\n", "### Metrics\n\n### Brand new section\n", 1)

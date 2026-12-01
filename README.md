@@ -122,6 +122,12 @@ puzzles and multistep arithmetic); the report shows a row per domain and tier. E
 whatever `--thinking` says: 0.2.1 results at the 4096 cap are not comparable for cases that were cut off. See
 [docs/fixtures.md](docs/fixtures.md#math-reasoning-and-canary-suites).
 
+A canary, math or reasoning run also finds a shipped high-precision run of the same model family in
+`fixtures/baselines/` by itself and reports how many more output tokens it spends: `Tok x` and `>1.5x` columns, a
+`tokens vs baseline: median x1.36, ...` line and a warning past a median of x1.20 (information only, no verdict
+changes; `--gate token_ratio<=1.2` gates the median). `--no-baseline` turns the lookup off; a `--compare-state` file is
+still the baseline of the token view ([docs/comparing.md](docs/comparing.md#token-inflation-against-a-baseline)).
+
 ### Vision suite
 
 `--suite vision` sends eleven cases whose user message carries images. Five are PNGs drawn in pure Python: text to

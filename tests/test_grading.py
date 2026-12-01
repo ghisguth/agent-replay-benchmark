@@ -621,6 +621,13 @@ class ModelKey(unittest.TestCase):
         self.assertNotEqual(k("Qwen3.8-27B"), k("Qwen3.8-Flash-Next"))
         self.assertEqual(k(None), "?")
 
+    def test_float4_formats_and_context_tags_after_the_base_name_are_dropped(self):
+        k = state.model_key
+        self.assertEqual(k("qwen3.8-27b-mlx-256k-nvfp4"), "qwen3.8-27b")
+        self.assertEqual(k("org/Qwen3.8-27B-MXFP4"), "qwen3.8-27b")
+        self.assertEqual(k("org/Qwen3.8-27B-mlx-nvfp4"), "qwen3.8-27b")
+        self.assertEqual(k("qwen3.8-27b-256k"), "qwen3.8-27b")
+
     def test_the_family_of_every_spec_example(self):
         examples = (
             ("unsloth/Qwen3.8-27B-GGUF:UD-Q4_K_M", "qwen3.8-27b"), ("mlx-community/Qwen3.8-27B-4bit", "qwen3.8-27b"),

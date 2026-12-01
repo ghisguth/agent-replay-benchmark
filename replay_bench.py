@@ -440,6 +440,10 @@ def build_parser():
     g.add_argument("--all-anomalies", action="store_true", dest="all_anomalies",
                    help="List every WARN and FAIL request under the Anomalies by kind table\n"
                         "default: every FAIL, plus the first three requests of each WARN kind")
+    g.add_argument("--no-baseline", action="store_true", dest="no_baseline",
+                   help="Do not pick the shipped baseline of the run's model family for the token view of a "
+                        "case-suite run (canary, math, reasoning)\n"
+                        "default: pick it by itself; a --compare-state run is still the token view's baseline")
     g.add_argument("--no-mdcat", action="store_true", dest="no_mdcat",
                    help="Do not render markdown through mdcat/glow on a terminal\ndefault: mdcat when installed and stdout is a terminal")
     g.add_argument("--icons", action="store_true", dest="icons",
@@ -584,6 +588,9 @@ def _gate_rules(parser, args):
     for rule in gate_rules:
         if rule.relative and not args.compare_state:
             parser.error("gate rule %r is relative, so it needs --compare-state" % rule.text)
+        if rule.metric == "token_ratio" and rule.relative:
+            parser.error("gate rule %r: token_ratio is already a ratio, use an absolute rule like token_ratio<=1.2"
+                         % rule.text)
         if rule.metric in gate.GATE_REFERENCE_METRICS and not args.reference:
             parser.error("gate metric %s needs --reference" % rule.metric)
         if rule.significant and not (rule.relative and rule.metric in gate.GATE_RELATIVE_METRICS):
@@ -774,6 +781,7 @@ def _main(argv=None):
         run_note=args.run_note,
         server_version=args.server_version,
         rules=gate_rules,
+        no_baseline=args.no_baseline,
     )
     if gate_failed:
         sys.exit(gate.GATE_EXIT)

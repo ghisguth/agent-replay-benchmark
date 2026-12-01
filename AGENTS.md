@@ -16,15 +16,17 @@ these notes (layout, flags, grading, redaction, servers) is `docs/design.md`.
   `bench/cases/vision_assets.py`, built from gitignored `sources/vision/` by `tools/build_vision_assets.py`.
   `--preset NAME` names a set of suite and selection options (`bench/presets.py`).
 - `bench/`: runner, transport, state (JSONL), backend and discovery (server probes), telemetry, compare, reference,
-  noise, stats, report, perf, export, leaderboard, gate, depth; `bench/cases/` holds suites and grading
+  noise, stats, report, perf, export, leaderboard, gate, depth, token_baseline (case-suite token view against
+  `fixtures/baselines/`); `bench/cases/` holds suites and grading
   (`grading.py`, `compaction.py`, `context_checks.py`, `vocabulary.py`, `replay.py`, ...).
 - `tools/`: maintainer tools: results (`triage_states.py`, `add_ref.py`, `build_checks.py`, `replay_divergence.py`,
   `noise_floor.py`), testing (`mock_server.py`: llamacpp, splash, kapitsa, mtplx, ollama, lmstudio, omlx, mlx-dspark,
   mlx_lm, generic), capture and fixture build (`proxy.py`, `capture_fixture.py`, `omp_*.py`, `redaction.py`), and
   `check.py` behind `make check*`.
 - `fixtures/`: redacted replay fixtures (`*.json.gz`) with one `<fixture>.checks.json` sidecar each; `refs/` the
-  expected answers; `samples/` other runs, for comparison only. Both hold gzipped states (`*.jsonl.gz`, read like
-  plain ones; the wheel carries every ref and only the `quickstart` samples). `sources/` is gitignored scratch for raw
+  expected answers; `samples/` other runs, for comparison only; `baselines/` shipped high-precision case-suite runs
+  (`make add-baseline`; never graded). All hold gzipped states (`*.jsonl.gz`, read like plain ones; the wheel carries
+  every ref and baseline and only the `quickstart` samples). `sources/` is gitignored scratch for raw
   inputs.
 - `tests/`: offline unit tests, `tests/integration/` against the mock server, `tests/data/` recorded responses.
 - `docs/`: `methodology.md`, `results.md`, `comparing.md`, `states.md`, `fixtures.md`, `design.md`,
@@ -36,7 +38,7 @@ Flags are documented in `README.md` and `--help`; the ones that shape a run: `--
 `--save-reasoning`, `--state`, `--state-file`, `--no-save-state`, `--resume`, `--export-state` (with `-o`,
 `--no-device`, `--no-answers`), `--compare-state`, `--reference`,
 `--noise-floor`, `--gate`, `--leaderboard` (with `--sort`, `--latest`, `--common`, `--by-band`, `--metric`),
-`--report-format`, `--html`, `--export-cases`, `--all-anomalies`, `--list-fixtures`, `--discover`.
+`--report-format`, `--html`, `--export-cases`, `--all-anomalies`, `--no-baseline`, `--list-fixtures`, `--discover`.
 
 ## Rules
 - Small commits with plain messages (`replay: ...`, `fixture: ...`, `docs: ...`, `tools: ...`, `tests: ...`). Never

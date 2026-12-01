@@ -6,10 +6,16 @@ domain.
 Columns: P/W/F, PASS % with its 95% Wilson interval, and the median time to first token and request time. With
 `--compare-state` the baseline's PASS % and the change in percentage points are added. Only cases that were graded
 count (a SKIP or an error measures nothing). A row is left out when the results hold no case of its domain and tier
-(a state from before the hard tier has two rows); a row whose cases were all not graded is a row of dashes."""
+(a state from before the hard tier has two rows); a row whose cases were all not graded is a row of dashes.
+
+With a token baseline (token_baseline: the `--compare-state` run, else a shipped run of the same model family) two
+columns are added: `Tok x`, the median of the row's output-token ratios (`≥` in front when a case of the row was cut
+at the cap), and `>1.5x`, how many of its cases spent more than 1.5 times the baseline's tokens. Under the table the
+baseline line, the summary and, when the run is inflated, a warning."""
 
 from . import fmt as F
 from . import results as R
+from . import token_baseline
 from .cases import canary as cases
 from .report import Table
 
@@ -43,11 +49,19 @@ def is_canary_suite(suite):
     return suite in cases.CANARY_SUITES
 
 
-def block(results, base_results=None):
-    """The table, or None when the results hold no case of any row."""
+def _token_cells(rs, token_view):
+    """The `Tok x` and `>1.5x` cells of a row's cases."""
+    median, over, cut = token_view.of([m.get("id") for m in rs])
+    if median is None:
+        return [F.DASH, F.DASH]
+    return ["%sx%.2f" % ("≥" if cut else "", median), str(over)]
+
+
+def block(results, base_results=None, token_view=None):
+    """The table (then the token lines of a `token_view`), or None when the results hold no case of any row."""
     rows_in = [(label, _of(results, key, tier), _of(base_results, key, tier) if base_results else [])
                for key, tier, label in TIER_ROWS]
-    rows_in = [(label, _graded(rs), _graded(brs)) for label, rs, brs in rows_in if rs]
+    rows_in = [(label, rs, _graded(brs)) for label, rs, brs in rows_in if rs]
     if not rows_in:
         return None
     header = ["Category", "P/W/F", "PASS %", "TTFT p50", "Time p50"]
@@ -56,7 +70,11 @@ def block(results, base_results=None):
         header += ["Base PASS %", "Δ PASS"]
         aligns += ["r", "r"]
     rows = []
-    for label, rs, brs in rows_in:
+    if token_view:
+        header += ["Tok x", ">1.5x"]
+        aligns += ["r", "r"]
+    for label, all_rs, brs in rows_in:
+        rs = _graded(all_rs)
         counts = R.verdict_counts(rs)
         k = counts["PASS"]
         row = [label, "%d/%d/%d" % (k, counts["WARN"], counts["FAIL"]), R.share_cell(k, len(rs)),
@@ -64,5 +82,7 @@ def block(results, base_results=None):
         if base_results:
             row += [R.share_cell(sum(1 for m in brs if m["eval_result"] == "PASS"), len(brs)),
                     F.signed_pt(_pass_pct(rs), _pass_pct(brs))]
+        if token_view:
+            row += _token_cells(all_rs, token_view)
         rows.append(row)
-    return [Table(header, rows, aligns=aligns)]
+    return [Table(header, rows, aligns=aligns)] + (token_baseline.lines(token_view) if token_view else [])

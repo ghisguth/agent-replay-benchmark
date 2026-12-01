@@ -23,7 +23,7 @@ RESUME_MATCH = {  # change what is sent or how it is graded: a given value must 
 }
 RESUME_PRESENTATION = {  # how the report looks or how the server is reached: the given value wins
     "api_key", "ca_file", "insecure", "no_prompt_progress", "run_note", "report_format", "export_cases", "html_path",
-    "no_mdcat", "no_nerd_font", "icons", "server_version", "all_anomalies",
+    "no_mdcat", "no_nerd_font", "icons", "server_version", "all_anomalies", "no_baseline",
 }
 RESUME_INCOMPATIBLE = {
     "load_state", "state_file", "no_save_state", "compare_state", "reference", "match", "noise_floor",

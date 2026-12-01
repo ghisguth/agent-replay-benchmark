@@ -14,6 +14,17 @@ and state formats, fixtures).
 - The answer cap of every canary case is 8192 tokens (was 4096), whatever `--thinking` says, recorded in the header's
   `request`. 0.2.1 results at the 4096 cap are not comparable for cases that were cut off at it.
 - The hard tier has not been calibrated against real engines yet.
+- Token inflation against a baseline: a canary, math or reasoning run (live or `--state`) finds a shipped
+  high-precision run of the same model family in the new `fixtures/baselines/` by itself and reports its output
+  tokens against it: `Tok x` and `>1.5x` columns, a `tokens vs baseline: ...`
+  line and a warning at a median of x1.20 or more than a quarter of the cases over x1.5. Information only: no
+  verdict changes. `--no-baseline` turns the lookup off; a `--compare-state` file is the baseline instead, so
+  existing `--compare-state` canary runs gain the columns too. A baseline of another `--thinking` setting or token
+  cap is not picked. New: gate metric `token_ratio` (absolute rules), JSON `runs[].token_ratio` (`format` stays 1),
+  `make add-baseline FILE=states/run.jsonl` (`tools/add_ref.py --baseline`), and the model family key
+  (`state.model_key`) now also drops `UD-*`, `IQ*`/`PQ*` quants and `mixed-N` tags (`flint-mixed-3-4bit` is `flint`).
+  Shipped baselines: Qwen3.8-27B and Inkling-2-Mini at UD-Q8_K_XL, Qwen3.8-Flash-Next at Q2_0 (not full precision, and
+  the report says so).
 
 ## [0.2.1] - 2026-11-30
 

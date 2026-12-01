@@ -5,7 +5,7 @@ A baseline never changes a verdict and is never used for grading; refs/ (replay 
 runs, for comparison only) are separate folders.
 The family is the model id without org, :tag, format and quant words (bench.state.model_key); a baseline is skipped
 for a run of the same model id, and for a run with another thinking setting, reasoning effort or max_tokens cap
-(not sent matches only not sent). Capture baselines at the same effort as the runs they serve; the canary preset
+(not sent matches only not sent; a run that sent "medium" may use a baseline that sent none). Capture baselines at the same effort as the runs they serve; the canary preset
 sends none, so the shipped baselines record null.
 A baseline should be full precision (8-bit or wider). One that is not (the Q2_0 of qwen3.8-flash-next) is used all the
 same and the report says "baseline is not full precision (Q2_0)".

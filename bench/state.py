@@ -265,8 +265,10 @@ def model_label(model, model_info=None):
 
 # Tokens at the end of a model id that name a format or a quantisation, not the model: whole words, then the shapes
 # of a quant (`ud`, `q8_k_xl`, `iq1_s`, `pq2_0`, `4bit`).
-_FORMAT_TAGS = {"gguf", "mlx", "gptq", "awq", "gsq", "rco", "dflash", "ud", "f16", "f32", "bf16", "fp16", "fp8"}
-_QUANT_SHAPE = re.compile(r"^(?:i?q|pq)\d\w*$|^\d+bit$")
+_FORMAT_WORDS = {"gguf", "mlx", "gptq", "awq", "gsq", "rco", "dflash"}
+_FORMAT_TAGS = _FORMAT_WORDS | {"ud", "f16", "f32", "bf16", "fp16", "fp8"}
+_QUANT_SHAPE = re.compile(r"^(?:i?q|pq)\d\w*$|^\d+bit$|^(?:nv|mx)fp\d+$")
+_CONTEXT_SHAPE = re.compile(r"^\d+k$")   # a context tag after the base name ('-256k')
 # A token that starts the part of an id that describes the build (a mixed-precision recipe, an engine), not the model.
 _BUILD_TAGS = ("mtplx", "mixed")
 
@@ -281,9 +283,24 @@ def model_key(model_id):
     cuts = [parts.index(t) for t in _BUILD_TAGS if t in parts and parts.index(t) > 0]   # '-MTPLX-Optimized-Speed-FP16'
     if cuts:
         parts = parts[:min(cuts)]
-    while len(parts) > 1 and (parts[-1] in _FORMAT_TAGS or _QUANT_SHAPE.match(parts[-1])):
+    while len(parts) > 1 and (parts[-1] in _FORMAT_TAGS or _QUANT_SHAPE.match(parts[-1])
+                           or _CONTEXT_SHAPE.match(parts[-1])):
         parts.pop()
     return "-".join(parts) or "?"
+
+
+def model_quant(model_id):
+    """The quant a model id names: its `:tag` ('UD-Q8_K_XL'), else its trailing quant words ('4bit', 'IQ2_XXS'), else
+    None."""
+    name = str(model_id or "").strip().rsplit("/", 1)[-1]
+    if ":" in name:
+        return name.split(":", 1)[1] or None
+    parts, quant = name.split("-"), []
+    while len(parts) > 1 and (parts[-1].lower() in _FORMAT_TAGS or _QUANT_SHAPE.match(parts[-1].lower())):
+        tag = parts.pop()
+        if tag.lower() not in _FORMAT_WORDS:
+            quant.insert(0, tag)
+    return "-".join(quant) or None
 
 
 def model_file_slug(model, model_info=None):

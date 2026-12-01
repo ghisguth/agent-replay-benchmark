@@ -3,7 +3,7 @@
 import os
 import shlex
 
-from . import compare, export, html_report, manifest, noise, perf, report
+from . import compare, export, html_report, manifest, noise, perf, report, token_baseline
 from . import gate as gate_mod
 from . import reference as reference_mod
 from . import results as R
@@ -15,12 +15,19 @@ from .utils import CASE_SUITES_TEXT, UserError, add_new, is_case_suite
 
 
 def finish_target(out, target, ordered_targets, raw_results, base_run, has_stats, mdcat, interrupted=None,
-                   rules=None):
+                   rules=None, no_baseline=False):
     """A model's tables once its cases are done. Its baseline is the `--compare-state` run (`base_run`, a
     BaselineRun) if there is one, else, in a run of several models, the first model (unless this is it).
 
     With `rules` and a run that finished, the gate rules are evaluated for this model and the block returned for
-    `print_gate_blocks` to show at the end: `(label, lines, failed)`, or None when nothing was evaluated."""
+    `print_gate_blocks` to show at the end: `(label, lines, failed)`, or None when nothing was evaluated.
+
+    A case-suite run also gets its token view (token_baseline): against the `--compare-state` run, else against the
+    shipped baseline of its model family unless `no_baseline`. It is kept on the target, so the HTML report and the
+    JSON output see it too."""
+    results = raw_results.get(target["key"], {})
+    target["token_view"] = token_baseline.view(results, target.get("header"),
+                                               token_baseline.resolve(target, base_run, no_baseline))
     entries = compare.entries_from_run(ordered_targets, raw_results)
     i = ordered_targets.index(target)
     if base_run is not None:
@@ -32,7 +39,7 @@ def finish_target(out, target, ordered_targets, raw_results, base_run, has_stats
     comparison = Comparison(entries[i], base_e) if base_e else None
     gate = None
     if rules and not interrupted:
-        lines, failed = gate_mod.evaluate(rules, entries[i]["results"], comparison)
+        lines, failed = gate_mod.evaluate(rules, entries[i]["results"], comparison, target["token_view"])
         gate = (entries[i]["label"], lines, failed)
     out.target_done(target, entries[i], comparison, has_stats, mdcat, interrupted)
     return gate
@@ -198,10 +205,12 @@ def _judge_baseline(base_run, reference, floor, match, warned_floor):
 
 
 def display_state(load_state_path, target_test_ids=None, compare_state_path=None, mdcat=True, reference_path=None,
-                  match="step", noise_floor_path=None, export_cases_path=None, rules=None, html_path=None):
+                  match="step", noise_floor_path=None, export_cases_path=None, rules=None, html_path=None,
+                  no_baseline=False):
     """Show a saved run again (no server): each model block of the file as a finished run, compared case by case with
-    the --compare-state file when given. `target_test_ids` narrows a case-suite state (smoke, sanity, toolcall) to those
-    cases. With `reference_path` (--reference) the run and its baseline are both judged against that run by `match`."""
+    the --compare-state file when given (`no_baseline`: no shipped baseline for the token view). `target_test_ids`
+    narrows a case-suite state (smoke, sanity, toolcall) to those cases. With `reference_path` (--reference) the run
+    and its baseline are both judged against that run by `match`."""
     if noise_floor_path and not reference_path:
         raise UserError("--noise-floor needs --reference")
     raw_results, targets = load_state(load_state_path)
@@ -234,6 +243,7 @@ def display_state(load_state_path, target_test_ids=None, compare_state_path=None
             out.case_done(target, metrics, has_stats)
         end = target.get("end") or {}
         block = finish_target(out, target, targets, raw_results, base_run, has_stats, mdcat, rules=rules,
+                              no_baseline=no_baseline,
                               interrupted=(end.get("reason") or "interrupted") if end.get("interrupted") else None)
         if block:
             gate_blocks.append(block)

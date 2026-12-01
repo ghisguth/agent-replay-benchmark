@@ -24,11 +24,11 @@ from .state import decoded_model, model_label, own_compaction_flag, parallel_inf
 
 def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=None, path=None, note=None, server=None,
           preset=None, model_info=None, recorded_context=None, noise_floor=None, repeat=None,
-          cache_warm_start=False, accepted_ref_omitted=False, own_compaction=False, parallel=None):
-    """One comparison row from a target's raw results dict ({case id: metrics}) or list of results; `note` is the run note,
-    `server` the server's label (`Splash 1.6.0-m1`), `own_compaction` that it continued after the compaction on the
-    summary the model wrote (`--own-compaction`). The label is the model and its note; run_labels() makes labels of
-    runs of one model differ by what differs."""
+          cache_warm_start=False, accepted_ref_omitted=False, own_compaction=False, parallel=None, token_view=None):
+    """One comparison row from a target's raw results dict ({case id: metrics}) or list of results; `note` is the run
+    note, `server` the server's label (`Splash 1.6.0-m1`), `own_compaction` that it continued after the compaction on
+    the summary the model wrote (`--own-compaction`), `token_view` its token_baseline.TokenView. The label is the
+    model and its note; run_labels() makes labels of runs of one model differ by what differs."""
     if isinstance(results, list):
         res_dict = {r["id"]: r for r in results if isinstance(r, dict) and "id" in r}
     else:
@@ -42,7 +42,7 @@ def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=N
             "recorded_context": recorded_context, "noise_floor": noise_floor,
             "repeat": repeat, "repeat_label": rep_lbl, "cache_warm_start": bool(cache_warm_start),
             "accepted_ref_omitted": bool(accepted_ref_omitted), "own_compaction": bool(own_compaction),
-            "parallel": parallel}
+            "parallel": parallel, "token_view": token_view}
 
 
 def run_labels(entries):
@@ -90,6 +90,7 @@ def entries_from_run(ordered_targets, raw_results):
     return run_labels([_entry_of_header(t["backend"], t["name"], raw_results.get(t["key"], {}), t.get("header"),
                                         recorded_context=t.get("recorded_context"),
                                         noise_floor=t.get("noise_floor"),
+                                        token_view=t.get("token_view"),
                                         accepted_ref_omitted=bool(t.get("accepted_ref_omitted")))
                        for t in ordered_targets])
 
@@ -1069,9 +1070,9 @@ def _anomaly_blocks(res, bres):
     return out
 
 
-def _suite_blocks(suite, all_res, comparison):
+def _suite_blocks(suite, all_res, comparison, token_view=None):
     """The extra block of a suite that has one: the depth table, or the canary rows (domain and tier). The suite
-    decides, so a smoke run never grows either."""
+    decides, so a smoke run never grows either. The canary rows carry the token view when the run has one."""
     base = comparison.base["results"] if comparison else None
     out = []
     if depth_block.is_depth_suite(suite):
@@ -1079,7 +1080,7 @@ def _suite_blocks(suite, all_res, comparison):
         if block:
             out += ["### Depth"] + block
     if canary_block.is_canary_suite(suite):
-        block = canary_block.block(all_res, base)
+        block = canary_block.block(all_res, base, token_view)
         if block:
             out += ["### Canary"] + block
     return out
@@ -1097,7 +1098,7 @@ def run_blocks(e, comparison=None, cases=None, titles=True, interrupted=None):
     ref_stats = ref.stats(all_res, floor=floor)
     out = _result_head_blocks(e, all_res, ref_stats, titles, interrupted)
     out += _case_blocks(cases, cmp_note)
-    out += _suite_blocks(e.get("suite"), all_res, comparison)
+    out += _suite_blocks(e.get("suite"), all_res, comparison, e.get("token_view"))
     own_block = own_compaction_blocks(res, bres, all_results=all_res)
     if own_block:  # --own-compaction: the epoch that ran on the model's own summary, shown apart
         out += ["### Own compaction"] + own_block

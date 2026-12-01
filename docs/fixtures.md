@@ -48,8 +48,14 @@ report. `judge` keeps its expectations in the fixture itself and the case suites
 python3 replay_bench.py --state states/my_run.jsonl --compare-state coding-quickstart_t0.6_gguf
 ```
 
+- `fixtures/baselines/` (3 runs): shipped high-precision runs of a case suite, one per model family, that a canary,
+  math or reasoning run finds by itself for its token view (`docs/comparing.md`, Token inflation). They never change a
+  verdict and are not graded against; the wheel carries all of them. `fixtures/baselines/README.txt` says what a
+  baseline is and how to add one; the Flash-Next one is Q2_0, not full precision, and the report says so.
+
 A name given to `--state`, `--compare-state` or `--reference` is a path, a file name or a unique substring of one,
-searched in the states folder, `./states` (when it differs), `fixtures/refs/` and `fixtures/samples/`. An ambiguous
+searched in the states folder, `./states` (when it differs), `fixtures/refs/`, `fixtures/samples/` and
+`fixtures/baselines/`. An ambiguous
 name lists the matches, an unknown one suggests the closest names.
 
 A state records the fixture it ran on by name and sha256, never by path (paths are personal data). Shown again
@@ -213,7 +219,7 @@ the switch (recorded in the state header's `request`); 0.2.1 states were capped 
 comparable. Temperature defaults to 0. The canary suites add a table with a row for Math base, Math hard, Reasoning base
 and Reasoning hard (`--suite math` and `--suite reasoning` show the two rows of their domain, and a state from before
 the hard tier two rows) with P/W/F, PASS % and its Wilson interval, and with `--compare-state` the baseline and the
-change.
+change. A run of a lower quant also gets the token view against a shipped baseline (below).
 
 The questions are in `bench/cases/canary_data.py`, written by `tools/build_canary_data.py` from the upstream datasets
 (downloaded once, cached under `sources/canary/`, the same module byte for byte on every run); each case records its

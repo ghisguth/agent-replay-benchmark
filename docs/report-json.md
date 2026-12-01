@@ -315,6 +315,21 @@ The checks of the recorded answers (`context_checks.recorded_stats`: `edits`, `e
 the `recorded:` note of the Metrics table shows, `null` when the fixture has none. It describes the fixture, not this
 run's results.
 
+## `runs[].token_ratio`
+
+`null` for a run without a token baseline (no `--compare-state` file, no shipped baseline of its model family, or
+`--no-baseline`), or with no case both runs answered. Otherwise the output tokens (reasoning included) of the run over
+the baseline's, case by case; a case cut at its cap counts at the cap.
+
+| Field | Type | Description |
+|---|---|---|
+| `baseline` | object | `{"model", "file", "family", "shipped", "full_precision", "request_mismatch"}`: the baseline's model id, its file name, the model family key, whether it is a shipped baseline (not a `--compare-state` file), whether its quant is 8 bits or wider, and how a `--compare-state` baseline asked differently from the run (`["reasoning_effort: high vs null", "max_tokens: 8192 vs 4096"]` over `thinking`, `max_tokens` and `reasoning_effort`, baseline vs run; `[]` when none, always for a shipped baseline) |
+| `median` | float | Median ratio |
+| `p90` | float | 90th percentile ratio |
+| `over_1_5` | integer | Cases whose ratio is over 1.5 (`0` when none) |
+| `pairs` | integer | Cases both runs answered |
+| `cut` | integer | Cases of this run cut at the token cap |
+
 ## `runs[].warnings`
 
 What `--reference` said about judging this run, the text of the `warning:` lines on stderr without the prefix (`[]`

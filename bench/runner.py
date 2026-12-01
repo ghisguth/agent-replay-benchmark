@@ -685,7 +685,7 @@ def _run_target(ctx, tr, rules=None):
             out.case_done(target, shown, False)
     context_checks.attach_recorded(target, ctx.test_cases[0].get("fixture") if ctx.test_cases else None, results)
     gate_block = finish_target(out, target, ctx.targets, ctx.raw_results, tr.base_run, tr.has_stats, ctx.mdcat,
-                               rules=rules)
+                               rules=rules, no_baseline=ctx.no_baseline)
     if stop:  # after the tables: a line between two live rows would break the case table
         report.warn("%s: %s" % (suite, stop.replace("not sent: ", "the cases left are not sent: ", 1)))
     _warn_thinking_ignored(ctx, target, results)
@@ -870,7 +870,7 @@ def _stop_run(ctx, tr, interrupted, rules, active_target=None):
                 tr.target, ctx.test_cases[0].get("fixture") if ctx.test_cases else None,
                 ctx.raw_results.get(key))
             finish_target(ctx.out, tr.target, ctx.targets, ctx.raw_results, tr.base_run, tr.has_stats, ctx.mdcat,
-                          rules=rules, interrupted=interrupted)
+                          rules=rules, no_baseline=ctx.no_baseline, interrupted=interrupted)
         else:  # nothing shown for it yet
             ctx.targets.remove(tr.target)
             del ctx.raw_results[key]
@@ -959,7 +959,7 @@ def run_benchmark(mode, target_test_ids=None,
                   mdcat=True, replay=None, report_format="tui", prompt_progress=True, resume=None,
                   preset=None, run_note=None, server_version=None, reference_path=None, match="step",
                   noise_floor_path=None, export_cases_path=None, rules=None, max_context=None, depth_warm=False,
-                  html_path=None):
+                  html_path=None, no_baseline=False):
     """Run a suite. ``replay`` ({"fixture": path, "max_context", "no_subagents", "turns"}) selects the
     replay suite named by ``mode`` (e.g. "coding") instead of the smoke cases.
 
@@ -980,6 +980,9 @@ def run_benchmark(mode, target_test_ids=None,
     result is an error, are sent and appended to the same file after a `resume` record; the graded ones are not
     sent again. The report covers the loaded and the new results.
 
+    ``no_baseline`` (--no-baseline) leaves out the shipped baseline of the token view (token_baseline); a
+    `--compare-state` run is still the token view's baseline.
+
     ``rules`` (--gate) checks every finished model against the gate; the gate block comes after the run's final
     output, and the return says whether any rule failed (a `--state` run answers the same way)."""
 
@@ -988,7 +991,7 @@ def run_benchmark(mode, target_test_ids=None,
         return display_state(load_state_path, target_test_ids=target_test_ids, compare_state_path=compare_state_path,
                              mdcat=mdcat, reference_path=reference_path, match=match,
                              noise_floor_path=noise_floor_path, export_cases_path=export_cases_path, rules=rules,
-                             html_path=html_path)
+                             html_path=html_path, no_baseline=no_baseline)
 
     out = output()
     fixture_sha = state_mod.file_sha256(replay["fixture"]) if replay and os.path.exists(replay["fixture"]) else None
@@ -1039,7 +1042,7 @@ def run_benchmark(mode, target_test_ids=None,
         resume=resume_plan, target_resumes=mf_state["resumes"],
         manifest_path=mf_state["path"], manifest_data=mf_state["data"], manifest_run=mf_state["run"],
         planned_paths=mf_state["planned"], manifest_indices=mf_state["indices"],
-        baseline=baseline,
+        baseline=baseline, no_baseline=no_baseline,
         reference=reference, noise_floor=floor, infos={t["key"]: i for t, i in zip(targets, infos)},
         replay=replay, preset=preset, run_note=run_note, own_compaction=own_compaction,
         selection=selection, request_settings=request_settings, cmdline=cmdline, run_started=run_started,

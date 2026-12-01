@@ -253,6 +253,39 @@ them without `--sample`.
 
 ---
 
+## Token inflation against a baseline
+
+A damaged quant often still answers correctly but thinks for longer. A canary, math or reasoning run (live or `--state`)
+therefore compares its output tokens (reasoning included) with a baseline run of the same cases: the `--compare-state`
+file when given, else a shipped high-precision run of the same model family in `fixtures/baselines/`, found by itself.
+The family is the model id without org, `:tag`, format and quant words (`unsloth/Qwen3.8-27B-GGUF:UD-IQ1_S` and
+`mlx-community/Qwen3.8-27B-4bit` are both `qwen3.8-27b`). No baseline is picked when the run is the baseline's own
+model, when its `--thinking` setting, its token cap or its reasoning effort differ from the baseline's (a think-off run
+against a think-on baseline would read as deflation; an effort that was not sent matches only a baseline that sent none,
+temperature is ignored; the one exception is a run that sent `medium` with no `medium` baseline: it takes a baseline
+that sent none, since medium is the usual server default, and the baseline line says so), or when the family has none;
+`--no-baseline` turns the lookup off, and an explicit `--compare-state` is still the baseline of the token view, even
+when it asked differently: the baseline line is then followed by
+`warning: baseline asked differently: max_tokens: 4096 vs 8192` (baseline vs run, an unset value is `null`). The picked
+baseline never becomes the comparison of the Base and Δ columns or the Metrics table: those stay `--compare-state`
+features.
+
+The canary block gains two columns per row, `Tok x` (the median of the ratio run tokens ÷ baseline tokens over the cases
+both answered; a `≥` in front when a case of the row was cut at the cap, which counts at the cap) and `>1.5x` (cases
+over 1.5 times the baseline). Under it, the baseline line, the summary and, when the median is at least x1.20 or more
+than 25% of the cases are over x1.5, a warning:
+
+```
+baseline: Qwen3.8-27B-GGUF:UD-Q8_K_XL canary (shipped, same family qwen3.8-27b)
+tokens vs baseline: median x1.36, p90 x2.51, 26/60 cases over 1.5x (1 cut, counted at the cap)
+token inflation: this run thinks much longer than its baseline (possible quant or kernel damage)
+```
+
+A baseline whose quant is narrower than 8 bits adds `baseline is not full precision (Q2_0)` to the first line. It is
+information only: no verdict changes. `--gate token_ratio<=1.2` gates the median (absolute rules only; a run without a
+baseline has no value, so the rule fails unless it ends in `?`). Existing `--compare-state` canary runs gain the
+columns too. The JSON report has it as `runs[].token_ratio`.
+
 ## Using it in CI
 
 `--gate RULE` (repeatable, comma-separated) evaluates a run against its rules and prints a gate block, then exits with
@@ -281,7 +314,8 @@ The GitHub Actions snippet that starts a server, runs the quickstart preset agai
 Rules are `metric OP value`. Counts (`fail<=0`, `warn<=5`, `skip<=0`) compare the run's verdicts, shares
 (`pass_pct>=95`, `same_tools_pct>=40`, `in_line_pct>=95`, ...) the run's summary, and speed/cache figures
 (`decode_tps>=30`, `prefill_tps>=100`, `ttft_p50<=15`, `cache_pct>=90`, `cache_efficiency_pct>=95`) the run's absolute
-figures. Against a baseline a rule reads a change instead: `fail<=+0` counts FAILs, `pass_pct>=-2pt` and
+figures, and `token_ratio<=1.2` the median output-token ratio against the baseline (absolute only: it is already a
+ratio). Against a baseline a rule reads a change instead: `fail<=+0` counts FAILs, `pass_pct>=-2pt` and
 `cache_efficiency_pct>=-2pt` percentage points, and `decode_tps>=-5%`, `prefill_tps>=-5%`, `ttft_p50<=+10%`,
 `wall<=+10%` percent, so a rule and the Metrics table's Δ column read the same numbers. A relative change needs
 `--compare-state`; an agreement share
