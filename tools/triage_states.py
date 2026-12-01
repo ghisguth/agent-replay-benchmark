@@ -2,7 +2,8 @@
 
 Usage: triage_states.py [--all] [--reset] [--no-save] [--quiet-warn] [FILE ...]
   FILE ...      state files to look at (default: states/*.jsonl, never states/review/; a symlink into
-                fixtures/refs is a reference, one into fixtures/samples a sample: listed as 'ref' / 'sample', not triaged)
+                fixtures/refs is a reference, one into fixtures/samples a sample, one into fixtures/baselines a
+                baseline: listed as 'ref' / 'sample' / 'baseline', not triaged)
   --all         ignore the memory, show everything
   --reset       forget what was shown (delete states/.triage.json) and exit
   --no-save     dry run: do not update the memory
@@ -184,6 +185,7 @@ def main(argv=None):
     ap.add_argument("--states-dir", default=STATES_DIR, help=argparse.SUPPRESS)
     ap.add_argument("--refs-dir", default=os.path.join(ROOT, "fixtures", "refs"), help=argparse.SUPPRESS)
     ap.add_argument("--samples-dir", default=os.path.join(ROOT, "fixtures", "samples"), help=argparse.SUPPRESS)
+    ap.add_argument("--baselines-dir", default=os.path.join(ROOT, "fixtures", "baselines"), help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     configure(color_ok(sys.stdout))
     mem_path = os.path.join(args.states_dir, MEMORY_NAME)
@@ -198,7 +200,8 @@ def main(argv=None):
     memory = load_memory(mem_path)
     new_memory = dict(memory)
     unchanged = 0
-    linked = {os.path.realpath(args.refs_dir): "ref", os.path.realpath(args.samples_dir): "sample"}
+    linked = {os.path.realpath(args.refs_dir): "ref", os.path.realpath(args.samples_dir): "sample",
+              os.path.realpath(args.baselines_dir): "baseline"}
     for path in files:
         kind_of_link = linked.get(os.path.dirname(os.path.realpath(path))) if os.path.islink(path) else None
         if kind_of_link:

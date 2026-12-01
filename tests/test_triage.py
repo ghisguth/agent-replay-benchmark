@@ -159,6 +159,17 @@ class Triage(unittest.TestCase):
         self.assertIn("coding |", out)
         self.assertNotIn("@", out)
 
+    def test_a_symlink_into_baselines_is_listed_not_triaged(self):
+        base = os.path.join(self.dir, "baselines")
+        os.makedirs(base)
+        target = os.path.join(base, "b.jsonl")
+        self.write([header(), result("c1", "FAIL", "empty"), {"type": "end", "interrupted": False}], path=target)
+        link = os.path.join(self.dir, "link.jsonl")
+        os.symlink(target, link)
+        out = self.run_cli("--baselines-dir", base, files=[link])
+        self.assertIn("baseline  link.jsonl", out)
+        self.assertNotIn("FAIL c1", out)
+
 
 if __name__ == "__main__":
     unittest.main()
