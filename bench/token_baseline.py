@@ -1,8 +1,9 @@
 """The token view of a case-suite run: how many more output tokens it spends than a baseline run of the same cases.
 
-The baseline is the `--compare-state` run when one is given, else a shipped run of the same model family in
-fixtures/baselines/ (`find`; `--no-baseline` turns that off). Information only: it changes no verdict and never feeds
-the paired comparison tables.
+The baseline is the `--compare-state` run when one is given, else a shipped run of a matching model family in
+fixtures/baselines/ (`find`: the same family, else one that contains it, else a near or a weak match by the parts of
+the family key; `--no-baseline` turns that off). Information only: it changes no verdict and never feeds the paired
+comparison tables.
 
 A case's ratio is the run's output tokens (reasoning included) over the baseline's, over the cases both answered; a
 case cut at the token cap counts at its own run's cap. `view` returns the ratios and their summary, `lines` the
@@ -11,6 +12,7 @@ report lines, `data` the JSON object."""
 import json
 import os
 import re
+from collections import namedtuple
 
 from . import fmt as F
 from . import paths, state
@@ -24,6 +26,11 @@ OVER_RATIO = 1.5
 OVER_SHARE = 0.25
 FULL_BITS = 8             # a baseline quant narrower than this is "not full precision"
 _WIDE = re.compile(r"(?<![a-z\d])(?:bf|fp|f)(?:16|32)(?!\d)")
+TIERS = ("exact", "contains", "near", "weak")   # best first
+_SIZE = re.compile(r"^[ea]?\d+(?:\.\d+)?b$")           # 27b, e4b, a3b (an active-parameter size counts as a size)
+_VENDOR_VERSION = re.compile(r"^([a-z]+)(\d+(?:\.\d+)*)$")   # qwen3.8
+_NUMBER = re.compile(r"^\d+(?:\.\d+)*$")
+_NOISE = frozenset({"gguf", "it", "qat", "instruct"})   # words of a name that tell no family from another
 _BITS = re.compile(r"(?<![a-z\d])(?:i?q|pq)(\d+)|(\d+)bit|(?<![a-z\d])fp(8)(?!\d)|(?<![a-z\d])(?:nv|mx)fp(\d+)")
 
 
@@ -31,12 +38,18 @@ class TokenBaseline:
     """A baseline run for the token view: its `results` {case id: metrics}, state `header`, `path`, and whether it is
     `shipped` (found in fixtures/baselines/) or the `--compare-state` file. `request_mismatch` lists how a
     `--compare-state` baseline asked differently from the run (`request_mismatch`); empty for a shipped one.
-    `assumed_effort` is "medium" when a run that sent that effort was given a baseline that sent none, else None."""
+    `assumed_effort` is "medium" when a run that sent that effort was given a baseline that sent none, else None.
+    `match` is how the baseline was found (TIERS, or "compare-state"), `match_on` the parts the run shares with it
+    (empty for exact), `run_family` the run's own family key. `ambiguous` lists the families of a weak match that
+    several shipped baselines qualified for: no baseline then (no results)."""
 
-    def __init__(self, results, header, path, shipped, request_mismatch=(), assumed_effort=None):
+    def __init__(self, results, header, path, shipped, request_mismatch=(), assumed_effort=None,
+                 match="compare-state", match_on=(), run_family=None, ambiguous=()):
         self.results, self.header, self.path, self.shipped = results, header or {}, path, shipped
         self.request_mismatch = list(request_mismatch)
         self.assumed_effort = assumed_effort
+        self.match, self.match_on, self.run_family = match, list(match_on), run_family
+        self.ambiguous = list(ambiguous)
 
     @property
     def model(self):
@@ -103,32 +116,99 @@ def _same_request(a, b, assume_medium=False):
     return not request_mismatch(a, dict(b, request=rr))
 
 
-def find(model_id, suite, header, folder=None):
-    """The shipped baseline (a TokenBaseline) for a run of `model_id` in `suite` with this run `header`, or None:
-    the same model family and suite family, not the run's own model, and the same thinking switch, token cap and
-    reasoning effort (not sent matches only not sent; a run that sent "medium" falls back to a baseline that sent
-    none when no baseline sent "medium", and the TokenBaseline says so in `assumed_effort`).
-    Several matches: the exact suite first, then the newest. Only the headers of the files are read to choose."""
-    if suite not in canary.CANARY_SUITES:
+Family = namedtuple("Family", "vendor version sizes variants")
+
+
+def family_parts(key):
+    """The parts of a family key (`state.model_key`): `Family(vendor, version, sizes, variants)`.
+    The vendor is the letters of the first token that is letters glued to a version number, wherever it stands
+    (`qwen3.8` in `swift-1.5-qwen3.8-27b`), else the first token when it is all letters (`ternary`, `inkling`); the
+    version is that glued number, else a bare number right after the vendor (`inkling-2-mini`), else None, and any
+    other bare number is no part. Sizes are the `27b`, `e4b`, `a3b` tokens; variants the other words
+    (`flash`, `next`, `bonsai`, `swift`) without the vendor token and the noise words (`gguf`, `it`, `qat`,
+    `instruct`)."""
+    tokens = [t for t in str(key).split("-") if t]
+    sizes = frozenset(t for t in tokens if _SIZE.match(t))
+    rest = [t for t in tokens if t not in sizes]
+    at = next((i for i, t in enumerate(rest) if _VENDOR_VERSION.match(t)), None)
+    version = None
+    if at is not None:
+        vendor, version = _VENDOR_VERSION.match(rest[at]).groups()
+    elif rest and rest[0].isalpha():
+        at, vendor = 0, rest[0]
+        if len(rest) > 1 and _NUMBER.match(rest[1]):
+            version = rest[1]
+    else:
+        vendor = None
+    variants = frozenset(t for i, t in enumerate(rest) if i != at and not _NUMBER.match(t) and t not in _NOISE)
+    return Family(vendor, version, sizes, variants)
+
+
+def _tier(base, run):
+    """`(tier, shared parts)` of the baseline family `base` for the run family `run` (both Family), or None.
+    contains: the baseline's vendor, version, sizes and variants all occur in the run's name. near: the same
+    vendor with another or no version on either side, and a shared size or the baseline's variants. weak: another or
+    no vendor, and a shared size or the baseline's variants. The parts they share come back in the order vendor,
+    sizes, variants."""
+    sizes, variants = sorted(base.sizes & run.sizes), sorted(base.variants) if base.variants <= run.variants else []
+    same_vendor = base.vendor is not None and base.vendor == run.vendor
+    if same_vendor and base.version == run.version and base.sizes <= run.sizes and base.variants <= run.variants:
+        return "contains", []
+    if not sizes and not variants:
         return None
-    family, wanted = state.model_key(model_id), suite_family(suite)
-    exact, assumed = [], []
+    if same_vendor:
+        return ("near", [base.vendor] + sizes + variants) if base.version != run.version else None
+    return "weak", sizes + variants
+
+
+def _candidates(model_id, wanted, header, folder):
+    """The shipped baselines a run can use by request, as `{tier: {"exact": [...], "assumed": [...]}}`, each entry
+    `(same suite, started_at, path, family key, shared parts)`."""
+    run_family = state.model_key(model_id)
+    run_parts = family_parts(run_family)
+    tiers = {}
     for path in state_files(folder or paths.BASELINES_DIR):
         head = _header(path)
-        if (head is None or suite_family(head.get("suite")) != wanted or state.model_key(head.get("model")) != family
+        if (head is None or suite_family(head.get("suite")) != wanted
                 or str(head.get("model")).lower() == str(model_id).lower()):
             continue
-        entry = (same_suite(head.get("suite"), suite), head.get("started_at") or "", path)
+        family = state.model_key(head.get("model"))
+        found = ("exact", []) if family == run_family else _tier(family_parts(family), run_parts)
+        if found is None:
+            continue
+        entry = (same_suite(head.get("suite"), header.get("suite")), head.get("started_at") or "", path, family,
+                 found[1])
         if _same_request(head, header):
-            exact.append(entry)
+            tiers.setdefault(found[0], {"exact": [], "assumed": []})["exact"].append(entry)
         elif _same_request(head, header, assume_medium=True):
-            assumed.append(entry)
-    found = exact or assumed
-    if not found:
+            tiers.setdefault(found[0], {"exact": [], "assumed": []})["assumed"].append(entry)
+    return tiers
+
+
+def find(model_id, suite, header, folder=None):
+    """The shipped baseline (a TokenBaseline) for a run of `model_id` in `suite` with this run `header`, or None.
+    A baseline's family is matched in tiers (TIERS, `_tier`; the first tier with a candidate wins) and then must have
+    the same suite family, not be the run's own model, and the same thinking switch, token cap and reasoning effort
+    (not sent matches only not sent; a run that sent "medium" falls back to a baseline that sent none when no
+    baseline sent "medium", and the TokenBaseline says so in `assumed_effort`). Several matches in a tier: the
+    exact suite first, then the newest. A weak tier with more than one family gives no baseline: the TokenBaseline
+    has no results and lists them in `ambiguous`. Only the headers of the files are read to choose."""
+    if suite not in canary.CANARY_SUITES:
         return None
-    path = max(found)[2]
-    block = load_baseline(path).blocks()[0]
-    return TokenBaseline(block, block.header, path, True, assumed_effort=None if exact else "medium")
+    tiers = _candidates(model_id, suite_family(suite), dict(header, suite=suite), folder)
+    tier = next((t for t in TIERS if t in tiers), None)
+    if tier is None:
+        return None
+    pool = tiers[tier]
+    found = pool["exact"] or pool["assumed"]
+    run_family = state.model_key(model_id)
+    families = sorted({e[3] for e in pool["exact"] + pool["assumed"]})
+    if tier == "weak" and len(families) > 1:
+        return TokenBaseline({}, {}, None, True, match=tier, run_family=run_family, ambiguous=families)
+    entry = max(found)
+    block = load_baseline(entry[2]).blocks()[0]
+    return TokenBaseline(block, block.header, entry[2], True, assumed_effort=None if pool["exact"] else "medium",
+                         match=tier, match_on=entry[4], run_family=run_family)
 
 
 def resolve(target, base_run, no_baseline):
@@ -185,6 +265,8 @@ def view(results, header, baseline):
     """The TokenView of a run's `results` against `baseline`, or None without a baseline or without a paired case."""
     if baseline is None:
         return None
+    if baseline.ambiguous:
+        return TokenView(baseline, {})
     cap = ((header or {}).get("request") or {}).get("max_tokens")
     ratios = {}
     for case_id, metrics in results.items():
@@ -196,10 +278,23 @@ def view(results, header, baseline):
     return TokenView(baseline, ratios) if ratios else None
 
 
+def _origin(baseline):
+    """What the baseline line says about how the baseline was found, by tier."""
+    if not baseline.shipped:
+        return "--compare-state"
+    if baseline.match == "contains":
+        return "shipped, contains %s" % baseline.family
+    if baseline.match == "near":
+        return "shipped, near match %s ~ %s" % (baseline.run_family, baseline.family)
+    if baseline.match == "weak":
+        return "shipped, weak match on %s" % ", ".join(baseline.match_on)
+    return "shipped, same family %s" % baseline.family
+
+
 def _baseline_line(baseline):
     """`baseline: <model> <suite> (shipped, same family <key>)`, with the not-full-precision remark."""
     name = baseline.model.rsplit("/", 1)[-1]
-    origin = "shipped, same family %s" % baseline.family if baseline.shipped else "--compare-state"
+    origin = _origin(baseline)
     text = "baseline: %s %s (%s)" % (name, baseline.header.get("suite") or "", origin)
     if baseline.shipped and not baseline.full_precision:
         text += "; baseline is not full precision (%s)" % baseline.quant
@@ -210,6 +305,8 @@ def _baseline_line(baseline):
 
 def lines(tv):
     """The report lines of a TokenView: the baseline, the summary and, when it is inflated, the warning."""
+    if tv.baseline.ambiguous:
+        return [Line("no baseline: ambiguous weak match (%s)" % ", ".join(tv.baseline.ambiguous))]
     out = [_baseline_line(tv.baseline)]
     if tv.baseline.request_mismatch:
         out.append(Line("warning: baseline asked differently: " + ", ".join(tv.baseline.request_mismatch)))
@@ -223,12 +320,13 @@ def lines(tv):
 
 
 def data(tv):
-    """The `token_ratio` object of the JSON report: None without a view."""
-    if tv is None:
+    """The `token_ratio` object of the JSON report: None without a view or with an ambiguous weak match."""
+    if tv is None or tv.baseline.ambiguous:
         return None
     b = tv.baseline
     return {"baseline": {"model": b.model, "file": os.path.basename(b.path or "") or None, "family": b.family,
                          "shipped": b.shipped, "full_precision": b.full_precision,
-                         "request_mismatch": b.request_mismatch, "assumed_effort": b.assumed_effort},
+                         "request_mismatch": b.request_mismatch, "assumed_effort": b.assumed_effort,
+                         "match": b.match, "match_on": [] if b.match == "exact" else b.match_on},
             "median": tv.median, "p90": tv.p90, "over_1_5": tv.over, "pairs": tv.pairs, "cut": tv.cut,
             "inflated": tv.inflated}

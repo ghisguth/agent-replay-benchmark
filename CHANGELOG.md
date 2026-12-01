@@ -36,6 +36,13 @@ and state formats, fixtures).
   to UD-IQ2_XXS and fall off at UD-IQ1_M.
 - The HTML report shows the canary tiers and the token view (baseline, median, p90, cases over x1.5, warning) of a
   canary, math or reasoning run; the JSON report has them as `runs[].canary` (`format` stays 1).
+- The automatic baseline of the token view matches by tiers when no shipped baseline has the run's family: contains
+  (`ukisai/Swift-1.5-Qwen3.8-27b` finds `qwen3.8-27b`), near (same vendor, another version: `qwen3.6-27b` finds
+  `qwen3.8-27b`) and weak (only a size or the variant words in common: `Ternary-Bonsai-2-27B` finds `qwen3.8-27b`,
+  used only when one shipped family qualifies, else the report says `no baseline: ambiguous weak match (...)`). The
+  baseline line names the tier, and JSON `runs[].token_ratio.baseline` gains `match` and `match_on`. The model family
+  key reads a Hugging Face cache id (`mlx-community--Qwen3.8-27B-4bit`) and an Ollama size tag
+  (`qwen3.8:27b-mlx-256k`) as `qwen3.8-27b`.
 
 ## [0.2.1] - 2026-11-30
 

@@ -259,16 +259,31 @@ A damaged quant often still answers correctly but thinks for longer. A canary, m
 therefore compares its output tokens (reasoning included) with a baseline run of the same cases: the `--compare-state`
 file when given, else a shipped high-precision run of the same model family in `fixtures/baselines/`, found by itself.
 The family is the model id without org, `:tag`, format and quant words (`unsloth/Qwen3.8-27B-GGUF:UD-IQ1_S` and
-`mlx-community/Qwen3.8-27B-4bit` are both `qwen3.8-27b`). No baseline is picked when the run is the baseline's own
-model, when its `--thinking` setting, its token cap or its reasoning effort differ from the baseline's (a think-off run
-against a think-on baseline would read as deflation; an effort that was not sent matches only a baseline that sent none,
-temperature is ignored; the one exception is a run that sent `medium` with no `medium` baseline: it takes a baseline
-that sent none, since medium is the usual server default, and the baseline line says so), or when the family has none;
-`--no-baseline` turns the lookup off, and an explicit `--compare-state` is still the baseline of the token view, even
-when it asked differently: the baseline line is then followed by
-`warning: baseline asked differently: max_tokens: 4096 vs 8192` (baseline vs run, an unset value is `null`). The picked
-baseline never becomes the comparison of the Base and Δ columns or the Metrics table: those stay `--compare-state`
-features.
+`mlx-community/Qwen3.8-27B-4bit` are both `qwen3.8-27b`; so are the Hugging Face cache id
+`mlx-community--Qwen3.8-27B-4bit` and the Ollama tag `qwen3.8:27b-mlx-256k`). When no shipped baseline has the run's
+own family, the lookup tries looser matches by the parts of the family key (vendor, version, size tokens such as `27b`,
+and variant words such as `flash next`), best first, and the first tier with a candidate wins:
+
+| Tier | Rule | Example run -> baseline |
+|---|---|---|
+| exact | the same family key | `Qwen3.8-27B-4bit` -> `qwen3.8-27b` |
+| contains | the run's name holds every part of the baseline's family (the vendor with its version may stand anywhere) | `ukisai/Swift-1.5-Qwen3.8-27b` -> `qwen3.8-27b` |
+| near | the same vendor, another or no version, and a shared size or the baseline's variant words | `Qwen3.6-27B` -> `qwen3.8-27b` |
+| weak | another or no vendor, and a shared size or the baseline's variant words | `Ternary-Bonsai-2-27B` -> `qwen3.8-27b` |
+
+A weak match is used only when exactly one shipped family qualifies; with several the baseline line says
+`no baseline: ambiguous weak match (a, b)` and the run has no token view. A looser tier shows in the baseline line
+(`(shipped, contains qwen3.8-27b)`, `(shipped, near match qwen3.6-27b ~ qwen3.8-27b)`, `(shipped, weak match on 27b)`)
+and in JSON `runs[].token_ratio.baseline.match` and `match_on`. The request rules below apply at every tier. No
+baseline is picked when the run is the baseline's own model, when its `--thinking` setting, its token cap or its
+reasoning effort differ from the baseline's (a think-off run against a think-on baseline would read as deflation; an
+effort that was not sent matches only a baseline that sent none, temperature is ignored; the one exception is a run
+that sent `medium` with no `medium` baseline: it takes a baseline that sent none, since medium is the usual server
+default, and the baseline line says so), or when no family matches; `--no-baseline` turns the lookup off, and an
+explicit `--compare-state` is still the baseline of the token view, even when it asked differently: the baseline line
+is then followed by `warning: baseline asked differently: max_tokens: 4096 vs 8192` (baseline vs run, an unset value is
+`null`). The picked baseline never becomes the comparison of the Base and Δ columns or the Metrics table: those stay
+`--compare-state` features.
 
 The canary block gains two columns per row, `Tok x` (the median of the ratio run tokens ÷ baseline tokens over the cases
 both answered; a `≥` in front when a case of the row was cut at the cap, which counts at the cap) and `>1.5x` (cases

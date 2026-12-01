@@ -3,7 +3,12 @@ A run of a lower quant of the same family finds its baseline by itself and repor
 spends (the token view of the canary block, the `token_ratio` of the JSON report, the `token_ratio` gate metric).
 A baseline never changes a verdict and is never used for grading; refs/ (replay grading input) and samples/ (other
 runs, for comparison only) are separate folders.
-The family is the model id without org, :tag, format and quant words (bench.state.model_key); a baseline is skipped
+The family is the model id without org, :tag, format and quant words (bench.state.model_key). With no baseline of the
+run's own family, a looser match by the parts of the family key is tried (token_baseline.find): the run's name contains
+the baseline's family (Swift-1.5-Qwen3.8-27b -> qwen3.8-27b), the same vendor with another version (qwen3.6-27b ->
+qwen3.8-27b), or a weak match on a shared size or the variant words (Ternary-Bonsai-2-27B -> qwen3.8-27b), the weak
+one only while a single family here qualifies. Keep the families here distinct in size and variant words: a second
+27B family makes every weak 27B match ambiguous. A baseline is skipped
 for a run of the same model id, and for a run with another thinking setting, reasoning effort or max_tokens cap
 (not sent matches only not sent; a run that sent "medium" may use a baseline that sent none). Capture baselines at the same effort as the runs they serve; the canary preset
 sends none, so the shipped baselines record null.
