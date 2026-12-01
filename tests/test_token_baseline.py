@@ -434,6 +434,17 @@ class ShippedBaselines(unittest.TestCase):
         self.assertEqual(flash.quant, "Q2_0")
         self.assertIsNone(token_baseline.find("org/Unknown-1B", "canary", head))
 
+    def test_an_xhigh_run_of_another_27b_quant_picks_the_xhigh_baseline_and_the_baseline_itself_none(self):
+        head = header("unsloth/Qwen3.8-27B-GGUF:UD-IQ1_S", effort="xhigh")
+        got = token_baseline.find(head["model"], "canary", head)
+        self.assertEqual(got.header["request"]["reasoning_effort"], "xhigh")
+        self.assertEqual(got.model, "unsloth/Qwen3.8-27B-GGUF:UD-Q8_K_XL")
+        self.assertIn("_e-xhigh_", os.path.basename(got.path))
+        self.assertIsNone(token_baseline.find(got.model, "canary", header(got.model, effort="xhigh")))
+        low = token_baseline.find(head["model"], "canary", header(head["model"], effort="low"))
+        self.assertIn("_e-low_", os.path.basename(low.path))
+        self.assertIsNone(token_baseline.find(head["model"], "canary", header(head["model"], effort="high")))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,3 +13,5 @@ Runs here are stored gzipped (x.jsonl.gz, deterministic, written by tools/add_re
 Add a run with: make add-baseline FILE=states/x.jsonl   (tools/add_ref.py --baseline: scrubs host names, scans for
 personal data, copies the file here; a replay run is refused; --dry-run first shows what would be replaced).
 `--compare-state NAME` finds a file here by name like one in fixtures/refs or fixtures/samples.
+Reasoning-effort baselines (canary, Q8_K_XL): Qwen3.8-27B has low and xhigh; Inkling-2-Mini has low, high and xhigh,
+and a run with another effort finds none (the effort-less run of each model is the older file).
