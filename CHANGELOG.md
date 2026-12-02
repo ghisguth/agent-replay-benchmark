@@ -3,7 +3,7 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
-## [0.2.2] - 2026-11-30
+## [0.2.2] - 2026-12-01
 
 - `--leaderboard` keeps case-suite runs of another token cap in separate groups (a canary run at the 4096 cap of
   0.2.1 and one at 8192 are no longer ranked together); the group title names the cap (`canary · cap 8192`) and the
@@ -29,8 +29,8 @@ and state formats, fixtures).
   (absolute rules), JSON `runs[].token_ratio` (`format` stays 1),
   `make add-baseline FILE=states/run.jsonl` (`tools/add_ref.py --baseline`), and the model family key
   (`state.model_key`) now also drops `UD-*`, `IQ*`/`PQ*` quants and `mixed-N` tags (`flint-mixed-3-4bit` is `flint`).
-  Shipped baselines: Qwen3.8-27B and Inkling-2-Mini at UD-Q8_K_XL, Qwen3.8-Flash-Next at Q2_0 (not full precision, and
-  the report says so).
+  Shipped baselines, all full precision: Qwen3.8-27B, Inkling-2-Mini and Qwen3.6-35B-A3B at UD-Q8_K_XL, and
+  Qwen3.8-Flash-Next and flint at Q8_0.
 - New samples: the first `depth` run (Qwen3.8-Flash-Next UD-IQ1_S, thinking off), a Qwen3.8-27B UD-Q8_K_XL canary
   run, and a Qwen3.8-27B canary quant ladder of seven runs (see `docs/results.md`): accuracy and tokens stay flat down
   to UD-IQ2_XXS and fall off at UD-IQ1_M.
@@ -43,8 +43,8 @@ and state formats, fixtures).
   baseline line names the tier, and JSON `runs[].token_ratio.baseline` gains `match` and `match_on`. The model family
   key reads a Hugging Face cache id (`mlx-community--Qwen3.8-27B-4bit`) and an Ollama size tag
   (`qwen3.8:27b-mlx-256k`) as `qwen3.8-27b`.
-- Added canary baselines for Qwen3.6-35B-A3B (UD-Q8_K_XL) and flint (Q8_0), and `coding-large` samples of both
-  (temperature 0, no subagents, 131072 context).
+- Added `coding-large` samples of Qwen3.6-35B-A3B (UD-Q8_K_XL) and flint (Q8_0) (temperature 0, no subagents,
+  131072 context).
 
 ## [0.2.1] - 2026-11-30
 
