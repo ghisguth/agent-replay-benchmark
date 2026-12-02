@@ -431,8 +431,9 @@ class ShippedBaselines(unittest.TestCase):
         self.assertIsNone(token_baseline.find(got.model, "canary", header(got.model)))      # the baseline itself
         flash = token_baseline.find("unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ1_S", "canary", head)
         self.assertEqual(flash.family, "qwen3.8-flash-next")
-        self.assertFalse(flash.full_precision)
-        self.assertEqual(flash.quant, "Q2_0")
+        self.assertTrue(flash.full_precision)
+        self.assertEqual(flash.quant, "Q8_0")
+        self.assertEqual(flash.model, "unsloth/Qwen3.8-Flash-Next-GGUF:Q8_0")
         self.assertIsNone(token_baseline.find("org/Unknown-1B", "canary", head))
 
     def test_an_xhigh_run_of_another_27b_quant_picks_the_xhigh_baseline_and_the_baseline_itself_none(self):

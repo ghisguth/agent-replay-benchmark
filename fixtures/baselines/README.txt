@@ -12,12 +12,12 @@ one only while a single family here qualifies. Keep the families here distinct i
 for a run of the same model id, and for a run with another thinking setting, reasoning effort or max_tokens cap
 (not sent matches only not sent; a run that sent "medium" may use a baseline that sent none). Capture baselines at the same effort as the runs they serve; the canary preset
 sends none, so the shipped baselines record null.
-A baseline should be full precision (8-bit or wider). One that is not (the Q2_0 of qwen3.8-flash-next) is used all the
-same and the report says "baseline is not full precision (Q2_0)".
+A baseline should be full precision (8-bit or wider). One that is not is used all the same and the
+report says "baseline is not full precision (<quant>)".
 Runs here are stored gzipped (x.jsonl.gz, deterministic, written by tools/add_ref.py); the wheel carries them all.
 Add a run with: make add-baseline FILE=states/x.jsonl   (tools/add_ref.py --baseline: scrubs host names, scans for
 personal data, copies the file here; a replay run is refused; --dry-run first shows what would be replaced).
 `--compare-state NAME` finds a file here by name like one in fixtures/refs or fixtures/samples.
 Reasoning-effort baselines (canary, Q8_K_XL): Qwen3.8-27B has low and xhigh; Inkling-2-Mini has low, high and xhigh,
 and a run with another effort finds none (the effort-less run of each model is the older file).
-Effort-less canary baselines also exist for Qwen3.6-35B-A3B (UD-Q8_K_XL), flint (Q8_0) and Qwen3.8-Flash-Next (Q2_0).
+Effort-less canary baselines also exist for Qwen3.6-35B-A3B (UD-Q8_K_XL), flint (Q8_0) and Qwen3.8-Flash-Next (Q8_0).

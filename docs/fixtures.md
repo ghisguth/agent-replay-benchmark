@@ -54,8 +54,7 @@ python3 replay_bench.py --state states/my_run.jsonl --compare-state coding-quick
 - `fixtures/baselines/` (10 runs): shipped high-precision runs of a case suite, one per model family (and reasoning
   effort), that a canary, math or reasoning run finds by itself for its token view (`docs/comparing.md`, Token
   inflation). They never change a verdict and are not graded against; the wheel carries all of them.
-  `fixtures/baselines/README.txt` says what a baseline is and how to add one; the Flash-Next one is Q2_0, not
-  full precision, and the report says so.
+  `fixtures/baselines/README.txt` says what a baseline is and how to add one; all of them are full precision.
 
 A name given to `--state`, `--compare-state` or `--reference` is a path, a file name or a unique substring of one,
 searched in the states folder, `./states` (when it differs), `fixtures/refs/`, `fixtures/samples/` and
