@@ -43,6 +43,8 @@ and state formats, fixtures).
   baseline line names the tier, and JSON `runs[].token_ratio.baseline` gains `match` and `match_on`. The model family
   key reads a Hugging Face cache id (`mlx-community--Qwen3.8-27B-4bit`) and an Ollama size tag
   (`qwen3.8:27b-mlx-256k`) as `qwen3.8-27b`.
+- Added canary baselines for Qwen3.6-35B-A3B (UD-Q8_K_XL) and flint (Q8_0), and `coding-large` samples of both
+  (temperature 0, no subagents, 131072 context).
 
 ## [0.2.1] - 2026-11-30
 
