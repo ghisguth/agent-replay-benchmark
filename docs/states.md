@@ -55,6 +55,10 @@ python3 replay_bench.py --resume states/20260401_120000_run.json
 ```
 - Cases that already completed with a valid grade are not re-sent.
 - Re-executes any failed or uncompleted requests.
+- A SKIP (the prompt did not fit the server's context) counts as done, so a resume keeps it. `--resend-skipped` sends
+  those cases again, for instance after restarting the server with more context, and nothing else: the graded cases
+  after them are not re-sent, and a case that still does not fit is a SKIP again. It is an option of that invocation
+  only, and not with `--own-compaction`.
 - Multi-model runs write a small run manifest (`<states>/<stamp>_run.json`, or `<stem>.manifest.json` next to
   `--state-file`) with one entry per (model, pass) naming the state file it writes and its status (`pending`,
   `running`, `done`, `interrupted`, `failed`). Resuming the manifest loads finished models without re-sending them,

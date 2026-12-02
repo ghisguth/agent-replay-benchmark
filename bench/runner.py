@@ -197,11 +197,12 @@ def _interrupt_guard():
         signal.signal(signal.SIGINT, previous)
 
 
-def _resume_plan(path, mode, replay, targets, test_cases, force_done=False):
+def _resume_plan(path, mode, replay, targets, test_cases, force_done=False, resend_skipped=False):
     """Checks of --resume against the live target, before anything is sent. {"path", "loaded": {id: metrics} of the
     graded results of the selection, "todo": ids still to send (no result, or an error)}. A UserError when the run
     cannot continue: several targets, another model, suite or fixture. Differences in server, commit or context
-    size are one warning line each on stderr."""
+    size are one warning line each on stderr. `resend_skipped` (--resend-skipped) puts the stored SKIP results into
+    `todo` as well, whatever else was kept; a `force_done` plan then holds only those."""
     header, results, resumes = state_mod.load_resume(path)
     if len(targets) != 1:
         raise UserError("--resume continues one model: the selection resolved to %d (check --endpoint / --model)"
@@ -231,11 +232,13 @@ def _resume_plan(path, mode, replay, targets, test_cases, force_done=False):
     if header.get("backend") != target["backend"]:
         report.warn("--resume: endpoint differs: %s before, %s now" % (header.get("backend"), target["backend"]))
     ids = {tc["id"] for tc in test_cases}
+    skipped = ({i for i, m in results.items() if i in ids and m.get("eval_result") == "SKIP"}
+               if resend_skipped else set())
     if force_done:
-        loaded = {i: m for i, m in results.items() if i in ids}
-        todo = set()
+        loaded = {i: m for i, m in results.items() if i in ids and i not in skipped}
+        todo = set(skipped)
     else:
-        loaded = {i: m for i, m in results.items() if i in ids and "error" not in m}
+        loaded = {i: m for i, m in results.items() if i in ids and "error" not in m and i not in skipped}
         todo = {tc["id"] for tc in test_cases if tc["id"] not in loaded}
         if replay is not None and replay.get("own_compaction") and test_cases:
             # the requests an errored compaction halted are sent with it: it is decided again, and so are they
@@ -243,8 +246,9 @@ def _resume_plan(path, mode, replay, targets, test_cases, force_done=False):
             todo |= halted
             loaded = {i: m for i, m in loaded.items() if i not in halted}
             results = {i: m for i, m in results.items() if i not in halted}  # a halted compaction is decided anew too
-    print("resuming %s: %d of %d cases done, %d to run" % (report.rel_path(path), len(loaded), len(test_cases), len(todo)),
-          file=sys.stderr, flush=True)
+    resent = " (%d re-sent SKIP)" % len(skipped) if skipped else ""
+    print("resuming %s: %d of %d cases done, %d to run%s"
+          % (report.rel_path(path), len(loaded), len(test_cases), len(todo), resent), file=sys.stderr, flush=True)
     return {"path": path, "loaded": loaded, "todo": todo, "stored": results}
 
 
@@ -258,7 +262,7 @@ def _match_manifest_target(entry, pool):
     return None
 
 
-def _manifest_resume_plan(mf_path, mode, replay, targets, test_cases):
+def _manifest_resume_plan(mf_path, mode, replay, targets, test_cases, resend_skipped=False):
     """Match a run manifest's entries (one per model and pass) against discovered targets and build per-entry resume
     plans: `(entry index, target, pass index or None, state path, plan)`. The passes of a model share its target.
     A missing file is normal for a `pending` entry; for any other status it is one warning, and a `done` entry is
@@ -285,7 +289,8 @@ def _manifest_resume_plan(mf_path, mode, replay, targets, test_cases):
         if status == "pending":
             pass
         elif os.path.isfile(sp):
-            plan = _resume_plan(sp, mode, replay, [target], test_cases, force_done=status == "done")
+            plan = _resume_plan(sp, mode, replay, [target], test_cases, force_done=status == "done",
+                                resend_skipped=resend_skipped)
         else:
             what = "%s%s" % (entry["model"], " pass %d" % pass_index if pass_index else "")
             if status == "done":
@@ -879,13 +884,14 @@ def _stop_run(ctx, tr, interrupted, rules, active_target=None):
 
 
 def _init_manifest(resume, save_state, targets, mode, replay, test_cases, states_dir, state_file, run_started,
-                   cmdline, request_settings, selection, preset, run_note, own_compaction, parallel_cfg, seed, repeat):
+                   cmdline, request_settings, selection, preset, run_note, own_compaction, parallel_cfg, seed, repeat,
+                   resend_skipped=False):
     """Initialize manifest and resume plans. Returns `(targets, resume_plan, mf_state)`; `mf_state["repeat"]` is the
     number of passes of the run (a resumed manifest says how many it had)."""
     mf_state = {"path": None, "data": None, "run": None, "planned": {}, "indices": {}, "resumes": None,
                 "repeat": repeat}
     if resume and manifest.is_manifest(resume):
-        mf_data, matched = _manifest_resume_plan(resume, mode, replay, targets, test_cases)
+        mf_data, matched = _manifest_resume_plan(resume, mode, replay, targets, test_cases, resend_skipped)
         mf_repeat = max((t.get("repeat") or {}).get("of", 1) for t in mf_data["targets"])
         keys = [_pass_key(t, p, mf_repeat) for _, t, p, _, _ in matched]
         mf_state.update(
@@ -896,7 +902,7 @@ def _init_manifest(resume, save_state, targets, mode, replay, test_cases, states
         )
         return list({id(t): t for _, t, _, _, _ in matched}.values()), None, mf_state
     if resume:
-        return targets, _resume_plan(resume, mode, replay, targets, test_cases), mf_state
+        return targets, _resume_plan(resume, mode, replay, targets, test_cases, resend_skipped=resend_skipped), mf_state
     if not save_state:
         return targets, None, mf_state
     multi = len(targets) > 1
@@ -959,7 +965,7 @@ def run_benchmark(mode, target_test_ids=None,
                   mdcat=True, replay=None, report_format="tui", prompt_progress=True, resume=None,
                   preset=None, run_note=None, server_version=None, reference_path=None, match="step",
                   noise_floor_path=None, export_cases_path=None, rules=None, max_context=None, depth_warm=False,
-                  html_path=None, no_baseline=False):
+                  html_path=None, no_baseline=False, resend_skipped=False):
     """Run a suite. ``replay`` ({"fixture": path, "max_context", "no_subagents", "turns"}) selects the
     replay suite named by ``mode`` (e.g. "coding") instead of the smoke cases.
 
@@ -978,7 +984,8 @@ def run_benchmark(mode, target_test_ids=None,
 
     ``resume`` (a single-model state file, --resume) continues that run: the cases without a result, or whose last
     result is an error, are sent and appended to the same file after a `resume` record; the graded ones are not
-    sent again. The report covers the loaded and the new results.
+    sent again. `resend_skipped` (--resend-skipped) sends the cases stored as SKIP as well.
+    The report covers the loaded and the new results.
 
     ``no_baseline`` (--no-baseline) leaves out the shipped baseline of the token view (token_baseline); a
     `--compare-state` run is still the token view's baseline.
@@ -1028,7 +1035,8 @@ def run_benchmark(mode, target_test_ids=None,
     eff_states_dir = states_dir or paths.default_states_dir()
     targets, resume_plan, mf_state = _init_manifest(
         resume, save_state, targets, mode, replay, test_cases, eff_states_dir, state_file, run_started,
-        cmdline, request_settings, selection, preset, run_note, own_compaction, parallel_cfg, seed, repeat)
+        cmdline, request_settings, selection, preset, run_note, own_compaction, parallel_cfg, seed, repeat,
+        resend_skipped)
     repeat = mf_state["repeat"]
     infos = [R.run_info(mode, t, request_settings, selection, selection_summary, run_note, preset) for t in targets]
     if repeat > 1:

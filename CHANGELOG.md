@@ -3,6 +3,11 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
+## [Unreleased]
+
+- New `--resend-skipped` (with `--resume`): sends the cases stored as SKIP again, for instance after restarting the
+  server with more context, and leaves every other graded case alone. Not with `--own-compaction`.
+
 ## [0.2.3] - 2026-12-01
 
 - New reference run: Qwen3.8-Flash-Next Q8_0 on `coding-large` (conv-3, 131072 context, no subagents; 55 PASS, 3 WARN

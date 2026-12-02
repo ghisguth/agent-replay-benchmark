@@ -35,8 +35,8 @@ these notes (layout, flags, grading, redaction, servers) is `docs/design.md`.
 Flags are documented in `README.md` and `--help`; the ones that shape a run: `--suite`, `--preset`, `--fixture`,
 `--endpoint`, `--model`, `--first-model`, `--api-key`, `--turns`, `--max-context`, `--no-subagents`, `--depth-warm`,
 `--thinking`, `--temperature`, `--seed`, `--repeat`, `--parallel`, `--parallel-streams`, `--own-compaction`,
-`--save-reasoning`, `--state`, `--state-file`, `--no-save-state`, `--resume`, `--export-state` (with `-o`,
-`--no-device`, `--no-answers`), `--compare-state`, `--reference`,
+`--save-reasoning`, `--state`, `--state-file`, `--no-save-state`, `--resume` (with `--resend-skipped`),
+`--export-state` (with `-o`, `--no-device`, `--no-answers`), `--compare-state`, `--reference`,
 `--noise-floor`, `--gate`, `--leaderboard` (with `--sort`, `--latest`, `--common`, `--by-band`, `--metric`),
 `--report-format`, `--html`, `--export-cases`, `--all-anomalies`, `--no-baseline`, `--list-fixtures`, `--discover`.
 
@@ -91,8 +91,9 @@ Detail and reasons for each are in `docs/design.md`.
   run interleaved in the recorded order so prefix-cache behaviour matches the real run. One send per case; for drift
   compare two saved states or use `--repeat N` (separate state files `_r1`, `_r2`, ...; `--seed N` is not combined
   with `--resume`, `--state` or `--dry-run`).
-- **State.** `--resume FILE` re-sends only missing or failed cases; `--save-reasoning` stores reasoning text, never
-  stored otherwise (the transport keeps only repetition numbers). Regrading finds the fixture in `--fixture`,
+- **State.** `--resume FILE` re-sends only missing or failed cases (`--resend-skipped` also the SKIPs);
+  `--save-reasoning` stores reasoning text, never stored otherwise (the transport keeps only repetition numbers).
+  Regrading finds the fixture in `--fixture`,
   `fixtures/`, the state file's folder, then the current directory: none found keeps the stored verdicts, a sha256
   mismatch says changed, and a `--fixture` that is not the run's is refused. A live run may cover several models,
   each saved to its own file, with a run manifest (`<stamp>_run.json` or `<stem>.manifest.json`, index only: deleting
