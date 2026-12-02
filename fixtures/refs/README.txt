@@ -29,7 +29,7 @@ family twice.
 "in line with reference models" can fail on 224 of 469 turns: on the rest the recording took a `look` step, and `look`
 is accepted everywhere.
 
-4 of 11 runs cover the whole fixture (`full`); the rest stop at a context limit, so they never reach the subagent
+4 of 12 runs cover the whole fixture (`full`); the rest stop at a context limit, so they never reach the subagent
 turns or the 141 turns after the compaction.
 
 ### End of the reference set numbers

@@ -803,7 +803,7 @@ class LeaderboardShippedStates(unittest.TestCase):
         self.assertEqual(doc["format"], 1)
         self.assertGreaterEqual(len(doc["groups"]), 3)
         total_runs = sum(len(g["runs"]) for g in doc["groups"])
-        self.assertEqual(total_runs, 67)   # 64 + the Qwen3.6-35B-A3B and flint coding-large samples + Flash-Next Q8_0
+        self.assertEqual(total_runs, 68)   # 64 + the Qwen3.6-35B-A3B and flint samples + Flash-Next Q8_0 x2
         for g in doc["groups"]:
             for r in g["runs"]:
                 self.assertIn("summary", r)
