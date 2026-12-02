@@ -54,7 +54,8 @@ help: ## Show this help
 ##@ 🛠️ Setup
 bootstrap: ## Create .venv and install the package with dev extras (needs network)
 	@[ -d $(VENV) ] || python3 -m venv $(VENV)
-	$(VENV)/bin/pip install -e '.[dev]'
+	$(VENV)/bin/python -m pip install --upgrade 'pip>=21.3'
+	$(VENV)/bin/python -m pip install -e '.[dev]'
 
 clean: ## Remove __pycache__ and coverage data
 	find . -name __pycache__ -type d -not -path './$(VENV)/*' -prune -exec rm -rf {} +

@@ -293,10 +293,15 @@ class SidecarAndRealFixtureTests(unittest.TestCase):
                 m = b["results"].get("R157_main_c0")
                 if m is not None:
                     checked_refs += 1
+                    self.assertGreaterEqual(m["compaction"]["found"] / m["compaction"]["required"], 0.80, p)
+                    if "Flash-Next-GGUF-Q8_0_coding-full" in p:
+                        # the one shipped run whose summary names two paths the prompt does not hold: a WARN
+                        self.assertEqual(m["eval_result"], "WARN", p)
+                        self.assertEqual(len(m["compaction"]["invented"]), 2, p)
+                        continue
                     self.assertEqual(m["eval_result"], "PASS", p)
                     self.assertEqual(m["compaction"]["invented"], [], p)
-                    self.assertGreaterEqual(m["compaction"]["found"] / m["compaction"]["required"], 0.80, p)
-        self.assertEqual(checked_refs, 4)
+        self.assertEqual(checked_refs, 7)
 
         flint_path = os.path.join(
             ROOT, "fixtures", "samples",
@@ -305,7 +310,7 @@ class SidecarAndRealFixtureTests(unittest.TestCase):
         flint_m = state.read_blocks(flint_path)[0]["results"]["R157_main_c0"]
         self.assertEqual(flint_m["eval_result"], "PASS")
         self.assertEqual(flint_m["compaction"]["found"], 46)
-        self.assertEqual(flint_m["compaction"]["required"], 60)
+        self.assertEqual(flint_m["compaction"]["required"], 56)
         self.assertEqual(flint_m["compaction"]["invented"], [])
 
 

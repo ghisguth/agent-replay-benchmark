@@ -3,6 +3,58 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
+## [0.2.4] - 2026-12-04
+
+- New `--resend-skipped` (with `--resume`): sends the cases stored as SKIP again, for instance after restarting the
+  server with more context, and leaves every other graded case alone. Not with `--own-compaction`.
+- Baseline matching by family, for the token view of a canary, math or reasoning run:
+  - A baseline of another model version is never a near match: `near` needs one side to name no version
+    (`Qwen-27B`, `Ornith-122B`), so `Qwen3.6-27B` no longer finds the `qwen3.8-27b` baseline, and Qwen3.6-35B-A3B and
+    Qwen4-35B-A3B no longer find each other.
+  - New tier `partial`, between `contains` and `near`: a run that names only some of a baseline's sizes
+    (`Qwen4-35B` for `qwen4-35b-a3b`) finds the baseline of its own version before another version's near match.
+  - New tier `vendor`, between `near` and `weak`: a run that names no model size (`Ornith`, `Ornith-1.5`) finds the
+    shipped baseline of its vendor when only one family of that vendor is shipped.
+  - A near or weak match with several families of one vendor takes the vendor's highest version (`Qwen-35B` and `35B`
+    find `qwen4-35b-a3b`).
+  - JSON `runs[].token_ratio.baseline.match` can now be `"partial"` or `"vendor"` (`format` stays 1).
+- An oMLX `oQ` quant tag (`oQ2`, `oQ3e`, `oQ4`, `oQ8`) is the quant, not part of the model family:
+  `mlx-community/Qwen4-35B-A3B-oQ3e-mtp` is family `qwen4-35b-a3b-mtp` with quant `oQ3e`, and its canary run finds the
+  Qwen4-35B-A3B baseline (tier `contains`).
+- `make bootstrap` upgrades pip inside `.venv` before the editable install.
+- References: `fixtures/refs/` holds 16 runs (was 12), 7 of them `coding-full` (was 4), of 5 models (was 3) from 3
+  families (was 2): Qwen3.8-27B, Qwen3.8-Flash-Next, Inkling-2-Mini and the new Qwen4-35B-A3B and Ornith-1.5-122B.
+  `fixtures/conv-3.checks.json` is rebuilt from them:
+  - Qwen4-35B-A3B UD-Q8_K_XL on `coding-large` (conv-3, 58 requests: 58 PASS) and `coding-full` (470 requests: 466
+    PASS, 4 WARN, 0 FAIL; the compaction keeps 50 of 56 facts, none invented). It is a model of its own, voting apart
+    from `qwen3.8-27b` and the others; the second run adds turns, not a model.
+  - Ornith-1.5-122B UD-IQ3_XXS on `coding-full` (470 requests: 448 PASS, 21 WARN, 1 FAIL; the compaction keeps 48 of
+    56 facts). It is the first reference of a third family: the turns whose reference answers all come from one
+    family fall from 411 to 9. A reference FAIL or broken WARN never widens a step.
+  - Qwen3.8-Flash-Next Q8_0 on `coding-full` (470 requests: 455 PASS, 15 WARN, 0 FAIL; 262144 context, temperature
+    not sent). It is the recording's own model, so it adds turns, not a model.
+  - Effect on grading, measured by regrading the 78 state files shipped in v0.2.3 (references, baselines and samples)
+    with both trees: 38 verdicts go from WARN to PASS (a second model took a step the recording did not) and 9 reasons
+    change; no PASS becomes WARN and no FAIL appears or disappears. The turns that accept more than the recording's
+    own step rise from 58 to 98 of 469. The compaction facts fall from 60 to 56 (`count` facts 12 to 7), so shipped
+    compaction runs now score against 56 facts.
+- Canary baselines (`fixtures/baselines/` holds 15 runs, was 10): Qwen4-35B-A3B UD-Q8_K_XL, no effort sent (60/60
+  PASS, the model's default, high) and at reasoning effort low, high and xhigh (60/60 PASS each), so a Qwen4 run that
+  sent an effort finds the baseline of that effort; output tokens: low 14,298, default 18,694, high 18,857, xhigh
+  18,823. Ornith-1.5-122B UD-IQ3_XXS (60/60 PASS, no effort sent), which is not full precision, so the report says so;
+  the UD-Q2_K_XL run is kept as a sample. No shipped run's baseline changes.
+- New samples (`fixtures/samples/` holds 67 runs, was 56), for comparison only:
+  - Qwen4-35B-A3B on `coding-large`: unsloth MLX 4bit on an M2 Max 64GB (58 requests: 56 PASS, 2 WARN, 0 FAIL; decode
+    79 tok/s p50, about 18% above the UD-Q8_K_XL reference on the same server) and on a 32 GB MacBook Air (57 PASS,
+    1 WARN, 0 FAIL); oQ3e-mtp on the M2 Max (58 PASS) and on the Air (55 PASS, 3 WARN, 0 FAIL: decode about 57% and
+    prefill about 76% below the M2 Max); mlx-community 4bit on the M2 Max (55 PASS, 3 WARN, 0 FAIL; decode 86 tok/s
+    p50, the fastest of the Qwen4 quants on that server).
+  - Qwen4-35B-A3B on `canary` (MLX 4bit on the Air, 60/60 PASS) and `vision` (UD-Q8_K_XL, 11/11 PASS).
+  - Ornith-1.5-122B on `coding-large`: UD-Q2_K_XL (57 PASS, 1 WARN, 0 FAIL) and UD-IQ3_XXS (56 PASS, 2 WARN, 0 FAIL),
+    and UD-Q2_K_XL on `canary` (60/60 PASS).
+  - Qwen3.8-Flash-Next Q8_0 on `vision` (11/11 PASS), the full-precision comparison for the low-quant Flash-Next
+    vision samples (IQ1_S, Q2_0) through `--compare-state`.
+
 ## [0.2.3] - 2026-12-01
 
 - New reference run: Qwen3.8-Flash-Next Q8_0 on `coding-large` (conv-3, 131072 context, no subagents; 55 PASS, 3 WARN

@@ -621,6 +621,18 @@ class ModelKey(unittest.TestCase):
         self.assertNotEqual(k("Qwen3.8-27B"), k("Qwen3.8-Flash-Next"))
         self.assertEqual(k(None), "?")
 
+    def test_an_oq_quant_tag_is_the_quant_not_part_of_the_family(self):
+        for tag in ("oQ2", "oQ3e", "oQ4", "oQ8"):
+            for name in ("mlx-community/Qwen4-35B-A3B-%s", "Qwen4-35B-A3B-%s"):
+                self.assertEqual(state.model_key(name % tag), "qwen4-35b-a3b", tag)
+                self.assertEqual(state.model_quant(name % tag), tag)
+                self.assertEqual(state.model_key((name % tag) + "-mtp"), "qwen4-35b-a3b-mtp", tag)
+                self.assertEqual(state.model_quant((name % tag) + "-mtp"), tag)
+        self.assertEqual(state.model_key("mlx-community/Qwen4-35B-A3B-oQ3e-mtp"), "qwen4-35b-a3b-mtp")
+        # a token of its own, never a substring of a word
+        self.assertEqual(state.model_key("org/Foo-7B-ooq3-x"), "foo-7b-ooq3-x")
+        self.assertIsNone(state.model_quant("org/Foo-7B-ooq3-x"))
+
     def test_float4_formats_and_context_tags_after_the_base_name_are_dropped(self):
         k = state.model_key
         self.assertEqual(k("qwen3.8-27b-mlx-256k-nvfp4"), "qwen3.8-27b")
@@ -656,8 +668,8 @@ class ModelKey(unittest.TestCase):
             self.assertEqual(state.model_key(model), family, model)
 
     def test_every_reference_run_keeps_its_model_key(self):
-        # the three reference models of fixtures/refs/README.txt, as the key gave them before it moved to bench
-        keys = {"qwen3.8-27b", "qwen3.8-flash-next", "inkling-2-mini"}
+        # the five reference models of fixtures/refs/README.txt, as the key gave them before it moved to bench
+        keys = {"qwen3.8-27b", "qwen3.8-flash-next", "inkling-2-mini", "ornith-1.5-122b", "qwen4-35b-a3b"}
         runs = utils.state_files(paths.REFS_DIR)
         self.assertGreaterEqual(len(runs), 11)
         for path in runs:

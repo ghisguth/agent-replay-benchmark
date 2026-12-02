@@ -3,7 +3,9 @@
 Layout, rules and design decisions are in [AGENTS.md](AGENTS.md); read it first.
 
 - Run `make test lint integration` before sending a change. All three run offline (the integration tests use
-  `tools/mock_server.py` on 127.0.0.1). `make bootstrap` sets up a `.venv` with ruff.
+  `tools/mock_server.py` on 127.0.0.1). `make bootstrap` sets up a `.venv` with ruff. It first upgrades pip inside
+  `.venv` (an old system pip cannot do the editable install of a `pyproject.toml`-only project). There is no
+  `requirements.txt`; the dependencies are in `pyproject.toml`.
 - A new test goes in the test file named after the module it exercises (`bench/results.py` is tested in
   `tests/test_results.py`); create that file when it is missing. `make coverage` runs both suites under coverage.py
   (the `dev` extra) and prints a per-module table with the missing lines; there is no threshold.

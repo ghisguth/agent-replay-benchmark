@@ -371,6 +371,9 @@ def build_parser():
                    help="Continue an interrupted run from its state file\n"
                         "not with: --state, --state-file, --no-save-state, --compare-state, --reference, "
                         "--dry-run, --list\n(see docs/states.md)")
+    g.add_argument("--resend-skipped", action="store_true", dest="resend_skipped",
+                   help="Send the SKIP cases of the resumed run again (after raising the server's context); every "
+                        "other graded case stays as it is\nwith: --resume\nnot with: --own-compaction")
     g.add_argument("--export-state", metavar="NAME", dest="export_state", default=None,
                    help="Write a scrubbed copy of a saved state file for sharing (NAME resolves like --state); "
                         "replaces host names, shortens argv paths, strips home/user paths and scans for PII\n"
@@ -687,6 +690,8 @@ def _main(argv=None):
     args = parser.parse_args(argv)
     auth.set_api_key(args.api_key)
     resume = None
+    if args.resend_skipped and not args.resume:
+        parser.error("--resend-skipped needs --resume")
     if args.resume:
         args, resume = apply_resume(parser, args, argv)
     report.set_nerd_font(True if args.icons else (False if args.no_nerd_font else None))
@@ -773,6 +778,7 @@ def _main(argv=None):
         replay=replay,
         max_context=args.max_context if args.max_context is not UNSET else None,
         depth_warm=args.depth_warm,
+        resend_skipped=args.resend_skipped,
         preset=preset,
         report_format=args.report_format,
         export_cases_path=args.export_cases,

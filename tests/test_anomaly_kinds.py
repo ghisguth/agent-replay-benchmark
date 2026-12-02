@@ -338,21 +338,23 @@ class Shipped(unittest.TestCase):
             self.assertIn("0-32k", kinds_header)          # the shallow bands stay...
             self.assertIn("96-128k", kinds_header)        # ... 96-128k keeps its place at this width ...
             self.assertNotIn("128-160k", kinds_header)    # ... and the deeper ones give way ...
-            self.assertIn("3 band and stream columns shown on wider terminals: 128-160k, 160-192k, 192-224k",
+            self.assertIn("2 band and stream columns shown on wider terminals: 128-160k, 160-192k",
                           section)                        # ... with the note naming them
             self.assertNotIn("compaction", kinds_header)  # no compaction anomaly: no column, at any width
             md = report.blocks_markdown(compare.run_blocks(entry))
         with mock.patch.object(report, "term_limit", return_value=200):
             wide = self._anomaly_section(ANSI.sub("", report.blocks_tui(compare.run_blocks(entry))))
         self.assertNotIn("wider terminals", wide)  # everything fits here, so nothing to say
-        self.assertIn("192-224k", wide)
+        self.assertIn("160-192k", wide)
         self.assertNotIn("wider terminals", md)    # markdown has no width limit, so no column is ever dropped
         header = [ln for ln in md.splitlines() if ln.startswith("| Kind ")][0]
-        for band in R.anomaly_kinds(list(res.values()))["bands"]:
-            self.assertIn(band, header)
+        kinds = R.anomaly_kinds(list(res.values()))
+        for band in kinds["bands"]:
+            if any(row["bands"][band] for row in kinds["rows"]):    # a band without an anomaly has no column
+                self.assertIn(band, header)
         self.assertRegex(md, r"read unknown key 'limit' \(omp drops it\) +\| +11 \|")
         self.assertIn("2 more kinds of problem not shown.", md)
-        self.assertIn("… and 43 more (schema 24 · off_pattern 16 · edit_no_match 5)", md)
+        self.assertIn("… and 33 more (schema 24 · off_pattern 6 · edit_no_match 5)", md)
 
     def test_reference_differences_group_by_kind_within_120_columns(self):
         res = list(self.results.values())

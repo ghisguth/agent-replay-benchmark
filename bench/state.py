@@ -268,6 +268,7 @@ def model_label(model, model_info=None):
 _FORMAT_WORDS = {"gguf", "mlx", "gptq", "awq", "gsq", "rco", "dflash"}
 _FORMAT_TAGS = _FORMAT_WORDS | {"ud", "f16", "f32", "bf16", "fp16", "fp8"}
 _QUANT_SHAPE = re.compile(r"^(?:i?q|pq)\d\w*$|^\d+bit$|^(?:nv|mx)fp\d+$")
+_OQ_SHAPE = re.compile(r"^oq\d[a-z]?$")   # an oMLX quant token anywhere after the name ('-oQ3e-mtp'), not a word part
 _CONTEXT_SHAPE = re.compile(r"^\d+k$")   # a context tag after the base name ('-256k')
 # A token that starts the part of an id that describes the build (a mixed-precision recipe, an engine), not the model.
 _BUILD_TAGS = ("mtplx", "mixed")
@@ -291,6 +292,7 @@ def model_key(model_id):
     cuts = [parts.index(t) for t in _BUILD_TAGS if t in parts and parts.index(t) > 0]   # '-MTPLX-Optimized-Speed-FP16'
     if cuts:
         parts = parts[:min(cuts)]
+    parts = parts[:1] + [p for p in parts[1:] if not _OQ_SHAPE.match(p)]
     while len(parts) > 1 and (parts[-1] in _FORMAT_TAGS or _QUANT_SHAPE.match(parts[-1])
                            or _CONTEXT_SHAPE.match(parts[-1])):
         parts.pop()
@@ -298,17 +300,19 @@ def model_key(model_id):
 
 
 def model_quant(model_id):
-    """The quant a model id names: its `:tag` ('UD-Q8_K_XL'), else its trailing quant words ('4bit', 'IQ2_XXS'), else
-    None."""
+    """The quant a model id names: its `:tag` ('UD-Q8_K_XL'), else its trailing quant words ('4bit', 'IQ2_XXS'), an oMLX
+    `oQ3e` token anywhere after the name, else None."""
     name = str(model_id or "").strip().rsplit("/", 1)[-1]
     if ":" in name:
         return name.split(":", 1)[1] or None
     parts, quant = name.split("-"), []
+    oq = [p for p in parts[1:] if _OQ_SHAPE.match(p.lower())]
+    parts = parts[:1] + [p for p in parts[1:] if p not in oq]
     while len(parts) > 1 and (parts[-1].lower() in _FORMAT_TAGS or _QUANT_SHAPE.match(parts[-1].lower())):
         tag = parts.pop()
         if tag.lower() not in _FORMAT_WORDS:
             quant.insert(0, tag)
-    return "-".join(quant) or None
+    return "-".join(oq + quant) or None
 
 
 def model_file_slug(model, model_info=None):

@@ -71,10 +71,11 @@ Agreement figures compare a model's response against a yardstick. Each has a dif
    (`qwen3.8-flash-next`). Differences observed here may not carry over to other languages, agents, or task shapes.
 3. **The recording is not ground truth.** It is one working trajectory; the recorded model also made mistakes and took
    detours.
-4. **A small, single-family reference set.** The shipped reference set is two models of one family (`Qwen3.8-27B` and
-   `Qwen3.8-Flash-Next`, both `qwen`), and the second is the recording's own model. All 469 graded turns draw their
-   reference answers from that one family (468 have usable answers from two or more reference models; only 4 of 10
-   shipped reference runs cover `full`). Accepted steps therefore reflect how that family works.
+4. **A small reference set.** The shipped reference set is five models of three families (`Qwen3.8-27B`,
+   `Qwen3.8-Flash-Next` and `Qwen4-35B-A3B`, all `qwen`; `Inkling-2-Mini`; `Ornith-1.5-122B`), and one of them
+   (`Qwen3.8-Flash-Next`) is the recording's own model. All 469 graded turns have usable answers from two or more
+   reference models, but 9 draw them all from one family, and only 7 of 16 shipped reference runs cover `full`.
+   Accepted steps therefore still reflect mostly how the `qwen` family works.
 5. **Sample sizes.** The default `large` preset has 58 requests. Every share prints a 95% Wilson score interval; at 50%
    over 58 requests the margin is roughly ±12–13 percentage points (38–62%), so small differences between runs are
    usually within sampling noise.

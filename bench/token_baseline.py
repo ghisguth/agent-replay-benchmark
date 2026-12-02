@@ -26,7 +26,7 @@ OVER_RATIO = 1.5
 OVER_SHARE = 0.25
 FULL_BITS = 8             # a baseline quant narrower than this is "not full precision"
 _WIDE = re.compile(r"(?<![a-z\d])(?:bf|fp|f)(?:16|32)(?!\d)")
-TIERS = ("exact", "contains", "near", "weak")   # best first
+TIERS = ("exact", "contains", "partial", "near", "vendor", "weak")   # best first
 _SIZE = re.compile(r"^[ea]?\d+(?:\.\d+)?b$")           # 27b, e4b, a3b (an active-parameter size counts as a size)
 _VENDOR_VERSION = re.compile(r"^([a-z]+)(\d+(?:\.\d+)*)$")   # qwen3.8
 _NUMBER = re.compile(r"^\d+(?:\.\d+)*$")
@@ -146,19 +146,45 @@ def family_parts(key):
 
 def _tier(base, run):
     """`(tier, shared parts)` of the baseline family `base` for the run family `run` (both Family), or None.
-    contains: the baseline's vendor, version, sizes and variants all occur in the run's name. near: the same
-    vendor with another or no version on either side, and a shared size or the baseline's variants. weak: another or
-    no vendor, and a shared size or the baseline's variants. The parts they share come back in the order vendor,
-    sizes, variants."""
+    contains: the baseline's vendor, version, sizes and variants all occur in the run's name. partial: the same
+    vendor and version, the run's sizes a non-empty subset of the baseline's and its variants a subset too (`35b` of
+    `35b-a3b`), so the run's own version beats another version's near match. near: the same
+    vendor, one side naming no version (two different versions are two models: no match), and a shared size or the
+    baseline's variants. vendor: the same
+    vendor, the same version or one side without, a run that names no size, and the same variants as the
+    baseline or none. weak: another or no vendor, and a shared size or the baseline's variants. The
+    parts they share come back in the order vendor, sizes, variants."""
     sizes, variants = sorted(base.sizes & run.sizes), sorted(base.variants) if base.variants <= run.variants else []
     same_vendor = base.vendor is not None and base.vendor == run.vendor
     if same_vendor and base.version == run.version and base.sizes <= run.sizes and base.variants <= run.variants:
         return "contains", []
+    if (same_vendor and base.version == run.version and run.sizes and run.sizes <= base.sizes
+            and run.variants <= base.variants):
+        return "partial", [base.vendor] + sorted(run.sizes) + sorted(run.variants)
+    if same_vendor:
+        if (sizes or variants) and base.version != run.version and None in (base.version, run.version):
+            return "near", [base.vendor] + sizes + variants
+        if (not run.sizes and (base.variants == run.variants or not run.variants)
+                and (base.version == run.version or None in (base.version, run.version))):
+            return "vendor", [base.vendor] + ([base.version] if base.version and base.version == run.version else [])
+        return None
     if not sizes and not variants:
         return None
-    if same_vendor:
-        return ("near", [base.vendor] + sizes + variants) if base.version != run.version else None
     return "weak", sizes + variants
+
+
+def _newest_family(families):
+    """The one family among `families` that carries its vendor's strictly highest version, or None: the families
+    must share a vendor, all have a version, and exactly one holds the highest."""
+    parts = {f: family_parts(f) for f in families}
+    if len({p.vendor for p in parts.values()}) != 1 or None in {p.vendor for p in parts.values()}:
+        return None
+    if any(p.version is None for p in parts.values()):
+        return None
+    versions = {f: tuple(int(n) for n in p.version.split(".")) for f, p in parts.items()}
+    top = max(versions.values())
+    best = [f for f, v in versions.items() if v == top]
+    return best[0] if len(best) == 1 else None
 
 
 def _candidates(model_id, wanted, header, folder):
@@ -191,8 +217,11 @@ def find(model_id, suite, header, folder=None):
     the same suite family, not be the run's own model, and the same thinking switch, token cap and reasoning effort
     (not sent matches only not sent; a run that sent "medium" falls back to a baseline that sent none when no
     baseline sent "medium", and the TokenBaseline says so in `assumed_effort`). Several matches in a tier: the
-    exact suite first, then the newest. A weak tier with more than one family gives no baseline: the TokenBaseline
-    has no results and lists them in `ambiguous`. Only the headers of the files are read to choose."""
+    exact suite first, then the newest. A vendor or weak tier with more than one family gives no baseline: the
+    TokenBaseline has no results and lists them in `ambiguous`, except a weak tier whose families share a vendor and
+    where exactly one holds the vendor's highest version (`35B` finds `qwen4-35b-a3b`, not `qwen3.6-35b-a3b-mtp`);
+    a near tier with several families of the vendor takes that family too, else the exact suite and the newest.
+    Only the headers of the files are read to choose."""
     if suite not in canary.CANARY_SUITES:
         return None
     tiers = _candidates(model_id, suite_family(suite), dict(header, suite=suite), folder)
@@ -200,10 +229,14 @@ def find(model_id, suite, header, folder=None):
     if tier is None:
         return None
     pool = tiers[tier]
-    found = pool["exact"] or pool["assumed"]
     run_family = state.model_key(model_id)
     families = sorted({e[3] for e in pool["exact"] + pool["assumed"]})
-    if tier == "weak" and len(families) > 1:
+    newest = _newest_family(families) if tier in ("near", "weak") and len(families) > 1 else None
+    if newest:
+        pool = {k: [e for e in v if e[3] == newest] for k, v in pool.items()}
+        families = [newest]
+    found = pool["exact"] or pool["assumed"]
+    if tier in ("vendor", "weak") and len(families) > 1:
         return TokenBaseline({}, {}, None, True, match=tier, run_family=run_family, ambiguous=families)
     entry = max(found)
     block = load_baseline(entry[2]).blocks()[0]
@@ -284,8 +317,12 @@ def _origin(baseline):
         return "--compare-state"
     if baseline.match == "contains":
         return "shipped, contains %s" % baseline.family
+    if baseline.match == "partial":
+        return "shipped, partial match %s ~ %s" % (baseline.run_family, baseline.family)
     if baseline.match == "near":
         return "shipped, near match %s ~ %s" % (baseline.run_family, baseline.family)
+    if baseline.match == "vendor":
+        return "shipped, vendor match %s ~ %s" % (baseline.run_family, baseline.family)
     if baseline.match == "weak":
         return "shipped, weak match on %s" % ", ".join(baseline.match_on)
     return "shipped, same family %s" % baseline.family
@@ -306,7 +343,7 @@ def _baseline_line(baseline):
 def lines(tv):
     """The report lines of a TokenView: the baseline, the summary and, when it is inflated, the warning."""
     if tv.baseline.ambiguous:
-        return [Line("no baseline: ambiguous weak match (%s)" % ", ".join(tv.baseline.ambiguous))]
+        return [Line("no baseline: ambiguous %s match (%s)" % (tv.baseline.match, ", ".join(tv.baseline.ambiguous)))]
     out = [_baseline_line(tv.baseline)]
     if tv.baseline.request_mismatch:
         out.append(Line("warning: baseline asked differently: " + ", ".join(tv.baseline.request_mismatch)))

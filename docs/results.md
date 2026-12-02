@@ -105,8 +105,9 @@ names:
 - **`in line with reference models`**: Percentage of turns where the model's first action matches an accepted action
   category (`look`, `wait`, `change`, `delegate`, `plan`, `<text>`).
   - *The two-model rule*: An action category is accepted for a given turn if the original recording took that kind of
-    step, or at least two distinct reference models did (Qwen3.8-27B and Qwen3.8-Flash-Next: several quants or runs of
-    one model count once). `look` (reading, searching, inspecting) is always accepted.
+    step, or at least two distinct reference models did (Qwen3.8-27B, Qwen3.8-Flash-Next, Qwen4-35B-A3B,
+    Inkling-2-Mini and Ornith-1.5-122B: several quants or runs of one model count once). `look` (reading, searching,
+    inspecting) is always accepted.
 - **`Accepted tool %`**: Percentage of tool-calling turns whose first tool name appears in the sidecar's
   `accepted_targets` for that turn (collected from the recording and any usable reference run, `min = 1` run;
   informational only, no `WARN`).
@@ -115,16 +116,18 @@ names:
   for `read`/`write`/`edit`, equal or subset/superset program set for `bash`, or equal/parent/child directory for
   `grep`/`find`/`glob`/`ls`. Omitted when viewing one of the reference runs listed in the sidecar.
 
-**How strong is the reference set**: The shipped set is **2 models** (Qwen3.8-27B and Qwen3.8-Flash-Next, plus quants
-and repeated runs of them), **one family**; the recording is of the second of the two, so a two-model agreement is one
-family's habit counted twice. **468 of the 469** graded turns have usable answers from two or more reference models, and
-the check can fail on **224** of them: on the other 245 the recording took a `look` step, and `look` is accepted
-everywhere. `python3 tools/build_checks.py --report` prints the whole set — the runs behind the sidecar, coverage by
-stream group and context band, what the references add to the recording (`57` turns accept more than the recording's own
-step, `412` accept exactly one), where the reference models differ from the recording (`12%` and `13%` of the turns each
-run answered, counted run by run, and `10%` between a run of one model and a run of the other), and the diversity
-warning. A rebuild prints the same report and stores the warning in the sidecar as `accepted_notes`; `--format markdown`
-and `--format json` give the same numbers as a document. See `fixtures/refs/README.txt`.
+**How strong is the reference set**: The shipped set is **5 models** (Qwen3.8-27B, Qwen3.8-Flash-Next, Qwen4-35B-A3B,
+Inkling-2-Mini and Ornith-1.5-122B, plus quants and repeated runs of them) of **3 families**; the recording is of
+Qwen3.8-Flash-Next, so a two-model agreement there can count the recording agreeing with itself, and on **9** turns all
+the reference answers come from one family. **469 of the 469** graded turns have usable answers from two or more
+reference models, and the check can fail on **224** of them: on the other 245 the recording took a `look` step, and
+`look` is accepted everywhere. `python3 tools/build_checks.py --report` prints the whole set — the runs behind the
+sidecar, coverage by stream group and context band, what the references add to the recording (`98` turns accept more
+than the recording's own step, `371` accept exactly one), where the reference models differ from the recording (`12%` to
+`16%` of the turns each model answered, counted run by run, and `9%` to `19%` between a run of one model and a run of
+another), and the diversity warning. A rebuild prints the same report and stores the warning in the sidecar as
+`accepted_notes`; `--format markdown` and `--format json` give the same numbers as a document. See
+`fixtures/refs/README.txt`.
 
 ### Reading the numbers
 

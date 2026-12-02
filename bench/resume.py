@@ -24,6 +24,7 @@ RESUME_MATCH = {  # change what is sent or how it is graded: a given value must 
 RESUME_PRESENTATION = {  # how the report looks or how the server is reached: the given value wins
     "api_key", "ca_file", "insecure", "no_prompt_progress", "run_note", "report_format", "export_cases", "html_path",
     "no_mdcat", "no_nerd_font", "icons", "server_version", "all_anomalies", "no_baseline",
+    "resend_skipped",  # this invocation only: the header's argv is what a later --resume reads
 }
 RESUME_INCOMPATIBLE = {
     "load_state", "state_file", "no_save_state", "compare_state", "reference", "match", "noise_floor",
@@ -245,6 +246,8 @@ def apply_resume(parser, args, argv, resolve_state=resolve_state):
     if diffs:
         raise UserError("--resume: options differ from the recorded run in %s:\n  %s\n(start a new run to change them)"
                         % (path, "\n  ".join(diffs)))
+    if merged.resend_skipped and merged.own_compaction:
+        raise UserError("--resend-skipped does not work with --own-compaction: a SKIP compaction is final")
     for d in ("state_file", "no_save_state", "compare_state", "load_state", "resume", "reference", "match",
               "noise_floor", "repeat"):
         setattr(merged, d, None if d != "no_save_state" else False)

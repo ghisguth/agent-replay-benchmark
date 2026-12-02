@@ -685,6 +685,105 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(len(srv.requests()) - before, 6 - len(graded))
         self.assertEqual(of_type(recs, "end")[-1]["cases"], 6)
 
+    def finished_run(self, srv, name, *extra):
+        """A complete six-case coding run on the mock: its state file path and the case ids in order."""
+        state = self.path(name)
+        self.run_ok(srv, *REPLAY, "--state-file", state, *extra)
+        return state, [r["id"] for r in of_type(read_state(state), "result")]
+
+    def rewrite_results(self, state, skip=(), error=()):
+        """Turn the stored results of the given ids into SKIP (context too small) or error results."""
+        out = []
+        for rec in read_state(state):
+            new = rec
+            if rec.get("type") == "result" and rec["id"] in skip:
+                new = {"type": "result", "id": rec["id"], "eval_result": "SKIP", "notes": [], "text": "",
+                       "fail_reason": "prompt 217681 + 4096 reserve > ctx 221169", "prompt_tokens": 0}
+            elif rec.get("type") == "result" and rec["id"] in error:
+                new = dict(rec, error="connection reset", eval_result="FAIL")
+            out.append(new)
+        with open(state, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in out))
+
+    def test_resume_keeps_skipped_cases_unless_resend_skipped(self):  # passes-at-base: guards the unchanged default
+        srv = self.server()
+        state, ids = self.finished_run(srv, "skips.jsonl")
+        self.rewrite_results(state, skip=ids[1:3], error=ids[3:4])
+        before = len(srv.requests())
+        r = cli("--resume", state, "--endpoint", srv.url)
+        self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1500:])
+        self.assertEqual(len(srv.requests()) - before, 1)  # the error only
+        self.assertIn("5 of 6 cases done, 1 to run", r.stderr)
+        final = {x["id"]: x for x in of_type(read_state(state), "result")}
+        self.assertEqual([final[i]["eval_result"] for i in ids[1:3]], ["SKIP", "SKIP"])
+
+    def test_resend_skipped_sends_the_skips_and_errors_in_order_and_not_the_later_cases(self):
+        srv = self.server()
+        state, ids = self.finished_run(srv, "resend.jsonl")
+        self.rewrite_results(state, skip=ids[1:3], error=ids[3:4])
+        later = [x for x in of_type(read_state(state), "result") if x["id"] in ids[4:]]
+        before = len(srv.requests())
+        r = cli("--resume", state, "--resend-skipped", "--endpoint", srv.url)
+        self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1500:])
+        self.assertEqual(len(srv.requests()) - before, 3)
+        self.assertIn("3 of 6 cases done, 3 to run (2 re-sent SKIP)", r.stderr)
+        recs = read_state(state)
+        results = of_type(recs, "result")
+        self.assertEqual([x["id"] for x in results[-3:]], ids[1:4])  # the recorded order, appended after the resume
+        final = {x["id"]: x for x in results}  # the last line of an id wins
+        for i in ids[1:4]:
+            self.assertNotIn(final[i]["eval_result"], ("SKIP", None), final[i])
+            self.assertFalse(final[i].get("error"))
+        self.assertEqual([final[x["id"]] for x in later], later)  # not sent again
+        self.assertEqual(of_type(recs, "end")[-1]["cases"], 6)
+        shown = cli("--state", state)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertNotIn("SKIP", shown.stdout.split("Comparison")[0].replace("0 SKIP", ""))
+        self.assertTrue(of_type(recs, "resume")[-1]["argv"])
+        header = of_type(recs, "run")[0]
+        self.assertNotIn("--resend-skipped", header["argv"])  # a run-time option of that invocation only
+        again = cli("--resume", state, "--endpoint", srv.url)  # a later plain --resume goes on as before
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(len(srv.requests()) - before, 3)
+
+    def test_resend_skipped_needs_resume(self):
+        r = cli("--resend-skipped", "--suite", "smoke")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--resend-skipped needs --resume", r.stderr)
+
+    def test_resend_skipped_is_refused_with_own_compaction(self):
+        srv = self.server()
+        state, _ = self.finished_run(srv, "own.jsonl")
+        recs = read_state(state)  # a run recorded as an own-compaction one (the mock selection holds no compaction)
+        recs[0]["argv"] = recs[0]["argv"] + ["--own-compaction"]
+        with open(state, "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(x) + "\n" for x in recs))
+        r = cli("--resume", state, "--resend-skipped", "--endpoint", srv.url)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--resend-skipped does not work with --own-compaction", r.stderr)
+
+    def test_resend_skipped_reopens_a_done_manifest_entry_for_its_skips_only(self):
+        s1 = self.server(flavor="llamacpp")
+        s2 = self.server(flavor="generic")
+        base = self.path("two.jsonl")
+        self.run_ok(s1, *REPLAY, "--endpoint", s2.url, "--state-file", base)
+        manifest = self.path("two.manifest.json")
+        with open(manifest, encoding="utf-8") as f:
+            mf = json.load(f)
+        self.assertEqual([t["status"] for t in mf["targets"]], ["done", "done"])
+        state_b = self.path(mf["targets"][1]["state_file"])
+        ids = [x["id"] for x in of_type(read_state(state_b), "result")]
+        self.rewrite_results(state_b, skip=ids[2:4])
+        b1, b2 = len(s1.requests()), len(s2.requests())
+        r = cli("--resume", manifest, "--resend-skipped", "--endpoint", s1.url, "--endpoint", s2.url)
+        self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1500:])
+        self.assertEqual(len(s1.requests()), b1)  # a done entry without SKIPs stays as it is
+        self.assertEqual(len(s2.requests()) - b2, 2)
+        final = {x["id"]: x for x in of_type(read_state(state_b), "result")}
+        self.assertNotIn("SKIP", {final[i]["eval_result"] for i in ids})
+        with open(manifest, encoding="utf-8") as f:
+            self.assertEqual([t["status"] for t in json.load(f)["targets"]], ["done", "done"])
+
     @POSIX_ONLY
     def test_resume_multi_model_manifest(self):
         s1 = self.server(flavor="llamacpp", delay=0.05)

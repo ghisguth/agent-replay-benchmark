@@ -12,17 +12,18 @@
 - What an installed copy (`pipx install`) carries: the fixtures, the sidecar, every reference run and the `quickstart`
   samples (one per engine, 5 requests each). The `large` and `full` samples are in the git checkout only
   (`https://github.com/ghisguth/agent-replay-benchmark/tree/main/fixtures/samples`); naming one there says so.
-- `fixtures/refs/` (10 runs, see [`fixtures/refs/README.txt`](../fixtures/refs/README.txt)): the expected answers,
-  runs of high-fidelity models (Qwen3.8-27B at
-  UD-Q8_K_XL, Q8_0 and mlx 4bit, Qwen3.8-Flash-Next at GSQ-RCO and UD-IQ1_S, on llama.cpp and Splash; the UD-Q8_K_XL and
-  Q8_0 `large` runs at temperature 0, with thinking and with `--thinking off`, are the yardstick for `--reference`).
-  Steps are counted per distinct model, not per
-  run.
-- `fixtures/samples/` (55 runs): shipped runs to compare with, never used for grading. They include the quickstart run
+- `fixtures/refs/` (16 runs, see [`fixtures/refs/README.txt`](../fixtures/refs/README.txt)): the expected answers, runs
+  of high-fidelity models (Qwen3.8-27B at UD-Q8_K_XL, Q8_0 and mlx 4bit, Qwen3.8-Flash-Next at GSQ-RCO and UD-IQ1_S and
+  Q8_0, Qwen4-35B-A3B at UD-Q8_K_XL, Inkling-2-Mini at UD-Q8_K_XL, Ornith-1.5-122B at UD-IQ3_XXS, on llama.cpp and
+  Splash; the UD-Q8_K_XL and Q8_0 `large` runs at temperature 0, with thinking and with `--thinking off`, are the
+  yardstick for `--reference`). Steps are counted per distinct model, not per run.
+- `fixtures/samples/` (67 runs): shipped runs to compare with, never used for grading. They include the quickstart run
   of every supported engine on an M2 Max 64GB with Qwen3.8-27B, larger runs of several models and quants, the
   temperature-0 `large` runs of the 4-bit Qwen3.8-27B quants (UD-Q4_K_M, Q4_0, mlx 4bit, GPTQ; with thinking and with
   `--thinking off`) to judge with `--reference`, and a second UD-Q8_K_XL run of each, identical to the reference.
   The canary quant ladder of Qwen3.8-27B (Q4_0 down to UD-IQ1_S) is there too, see `docs/results.md`.
+  Qwen4-35B-A3B (MLX 4bit and oQ3e-mtp on an M2 Max and a 32 GB MacBook Air) and Ornith-1.5-122B (UD-Q2_K_XL and
+  UD-IQ3_XXS) `coding-large` runs are there too.
   Qwen3.6-35B-A3B (UD-Q8_K_XL) and flint (Q8_0) each have a temperature-0 `coding-large` run too (no subagents,
   131072 context), samples only, not references.
 - `docs/capture-traces.md`: how to capture a session and build a fixture (needs raw session sources).
@@ -51,10 +52,11 @@ report. `judge` keeps its expectations in the fixture itself and the case suites
 python3 replay_bench.py --state states/my_run.jsonl --compare-state coding-quickstart_t0.6_gguf
 ```
 
-- `fixtures/baselines/` (10 runs): shipped high-precision runs of a case suite, one per model family (and reasoning
+- `fixtures/baselines/` (15 runs): shipped high-precision runs of a case suite, one per model family (and reasoning
   effort), that a canary, math or reasoning run finds by itself for its token view (`docs/comparing.md`, Token
   inflation). They never change a verdict and are not graded against; the wheel carries all of them.
-  `fixtures/baselines/README.txt` says what a baseline is and how to add one; all of them are full precision.
+  `fixtures/baselines/README.txt` says what a baseline is and how to add one; all of them are full precision except
+  Ornith-1.5-122B (UD-IQ3_XXS).
 
 A name given to `--state`, `--compare-state` or `--reference` is a path, a file name or a unique substring of one,
 searched in the states folder, `./states` (when it differs), `fixtures/refs/`, `fixtures/samples/` and

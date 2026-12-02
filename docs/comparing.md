@@ -268,14 +268,21 @@ and variant words such as `flash next`), best first, and the first tier with a c
 |---|---|---|
 | exact | the same family key | `Qwen3.8-27B-4bit` -> `qwen3.8-27b` |
 | contains | the run's name holds every part of the baseline's family (the vendor with its version may stand anywhere) | `ukisai/Swift-1.5-Qwen3.8-27b` -> `qwen3.8-27b` |
-| near | the same vendor, another or no version, and a shared size or the baseline's variant words | `Qwen3.6-27B` -> `qwen3.8-27b` |
+| partial | the same vendor and version, and a run that names only some of the baseline's sizes (`35b` of `35b-a3b`), so the run's own version beats another version | `Qwen4-35B` -> `qwen4-35b-a3b` (not `qwen3.6-35b-a3b-mtp`) |
+| near | the same vendor, one side naming no version (two different versions are two models and never match), and a shared size or the baseline's variant words | `Qwen-27B` -> `qwen3.8-27b` |
+| vendor | the same vendor, the same version or one side without, and a run that names no size | `Ornith-1.5` -> `ornith-1.5-122b` |
 | weak | another or no vendor, and a shared size or the baseline's variant words | `Ternary-Bonsai-2-27B` -> `qwen3.8-27b` |
 
-A weak match is used only when exactly one shipped family qualifies; with several the baseline line says
-`no baseline: ambiguous weak match (a, b)` and the run has no token view. A looser tier shows in the baseline line
-(`(shipped, contains qwen3.8-27b)`, `(shipped, near match qwen3.6-27b ~ qwen3.8-27b)`, `(shipped, weak match on 27b)`)
-and in JSON `runs[].token_ratio.baseline.match` and `match_on`. The request rules below apply at every tier. No
-baseline is picked when the run is the baseline's own model, when its `--thinking` setting, its token cap or its
+A vendor or weak match is used only when exactly one shipped family qualifies (a weak match whose families share a
+vendor also takes the one family that holds that vendor's highest version: `35B` finds `qwen4-35b-a3b` over
+`qwen3.6-35b-a3b-mtp`, and so does a near match: `Qwen-35B`); with several the baseline line says
+`no baseline: ambiguous weak match (a, b)` (`vendor` for a vendor match) and the run has no token view. A looser
+tier shows in the baseline line (`(shipped, contains qwen3.8-27b)`,
+`(shipped, partial match qwen4-35b ~ qwen4-35b-a3b)`, `(shipped, near match qwen-27b ~ qwen3.8-27b)`,
+`(shipped, vendor match ornith-1.5 ~ ornith-1.5-122b)`,
+`(shipped, weak match on 27b)`) and in JSON
+`runs[].token_ratio.baseline.match` and `match_on`. The request rules below apply at every tier.
+No baseline is picked when the run is the baseline's own model, when its `--thinking` setting, its token cap or its
 reasoning effort differ from the baseline's (a think-off run against a think-on baseline would read as deflation; an
 effort that was not sent matches only a baseline that sent none, temperature is ignored; the one exception is a run
 that sent `medium` with no `medium` baseline: it takes a baseline that sent none, since medium is the usual server

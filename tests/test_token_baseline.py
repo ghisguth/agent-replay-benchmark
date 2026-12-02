@@ -447,6 +447,14 @@ class ShippedBaselines(unittest.TestCase):
         self.assertIn("_e-low_", os.path.basename(low.path))
         self.assertIsNone(token_baseline.find(head["model"], "canary", header(head["model"], effort="high")))
 
+    def test_a_partial_qwen_name_finds_its_own_version_and_a_bare_size_the_newest(self):
+        for model, shipped in (("org/Qwen4-35B", "unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL"),
+                               ("org/35B", "unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL"),
+                               ("org/Qwen3.6-35B", "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q8_K_XL")):
+            got = token_baseline.find(model, "canary", header(model))
+            self.assertEqual(got.model, shipped, model)
+
+
 
 QWEN = "unsloth/Qwen3.8-27B-GGUF:UD-Q8_K_XL"
 FLASH = "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Q2_0"
@@ -474,7 +482,7 @@ class FamilyParts(unittest.TestCase):
 
 
 class Tiers(Folder):
-    """Which shipped family a run finds: exact, contains, near, weak, in that order."""
+    """Which shipped family a run finds: exact, contains, near, vendor, weak, in that order."""
 
     def found(self, model, **request):
         head = header(model, **request)
@@ -491,10 +499,12 @@ class Tiers(Folder):
     def test_the_five_user_examples(self):
         self.families(QWEN, FLASH, INKLING)
         self.assertEqual(self.pick("org/Qwen3.8-27B-4bit"), ("qwen3.8-27b", "exact", []))
-        self.assertEqual(self.pick("org/Qwen3.6-27B-4bit"), ("qwen3.8-27b", "near", ["qwen", "27b"]))
+        self.assertIsNone(self.pick("org/Qwen3.6-27B-4bit"))        # another version is another model
+        self.assertEqual(self.pick("org/Qwen-27B-4bit"), ("qwen3.8-27b", "near", ["qwen", "27b"]))
         self.assertEqual(self.pick("prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0"), ("qwen3.8-27b", "weak", ["27b"]))
-        self.assertEqual(self.pick("org/Qwen3.7-Flash-Next-GGUF"), ("qwen3.8-flash-next", "near", ["qwen", "flash",
-                                                                                                    "next"]))
+        self.assertIsNone(self.pick("org/Qwen3.7-Flash-Next-GGUF"))
+        self.assertEqual(self.pick("org/Qwen-Flash-Next-GGUF"), ("qwen3.8-flash-next", "near", ["qwen", "flash",
+                                                                                                 "next"]))
         self.assertEqual(self.pick("org/Foo-Flash-Next-GGUF"), ("qwen3.8-flash-next", "weak", ["flash", "next"]))
 
     def test_a_name_with_extra_parts_that_holds_the_whole_family_is_a_contains_match(self):
@@ -505,19 +515,20 @@ class Tiers(Folder):
 
     def test_a_contains_match_needs_the_version_too(self):
         self.families(QWEN)
-        self.assertEqual(self.pick("ukisai/Swift-1.5-Qwen3.6-27b")[1], "near")
+        self.assertIsNone(self.pick("ukisai/Swift-1.5-Qwen3.6-27b"))
 
     def test_inkling_matches_nothing_but_its_own_family(self):
         self.families(QWEN, FLASH, INKLING)
         self.assertEqual(self.pick("org/Inkling-2-Mini-4bit"), ("inkling-2-mini", "exact", []))
-        self.assertEqual(self.pick("org/Inkling-3-Mini-4bit"), ("inkling-2-mini", "near", ["inkling", "mini"]))
+        self.assertIsNone(self.pick("org/Inkling-3-Mini-4bit"))
+        self.assertEqual(self.pick("org/Inkling-Mini-4bit"), ("inkling-2-mini", "near", ["inkling", "mini"]))
         self.assertIsNone(self.found("org/Mini-Thing-1B"))
         self.assertIsNone(self.found("org/Qwen3.8-35B-A3B"))        # same vendor and version, no shared part
 
     def test_the_best_tier_wins(self):
-        self.families("org/Swift-Qwen3.8-27B", QWEN, "org/Qwen3.6-27B", "org/Bar-27B")
+        self.families("org/Swift-Qwen3.8-27B", QWEN, "org/Qwen-27B", "org/Bar-27B")
         run = "org/Swift-Qwen3.8-27B-4bit"
-        for expected in (("swift-qwen3.8-27b", "exact"), ("qwen3.8-27b", "contains"), ("qwen3.6-27b", "near"),
+        for expected in (("swift-qwen3.8-27b", "exact"), ("qwen3.8-27b", "contains"), ("qwen-27b", "near"),
                          ("bar-27b", "weak")):
             self.assertEqual(self.pick(run)[:2], expected)
             os.remove(os.path.join(self.baselines, sorted(os.listdir(self.baselines))[0]))
@@ -532,12 +543,12 @@ class Tiers(Folder):
 
     def test_the_request_rules_apply_at_every_tier(self):
         self.baseline(model="org/Qwen3.8-27B", thinking="on")
-        self.assertIsNone(self.found("org/Qwen3.6-27B"))
-        self.assertEqual(self.found("org/Qwen3.6-27B", thinking="on").match, "near")
+        self.assertIsNone(self.found("org/Qwen-27B"))
+        self.assertEqual(self.found("org/Qwen-27B", thinking="on").match, "near")
 
     def test_the_label_names_the_tier(self):
         self.families(QWEN)
-        for model, text in (("org/Qwen3.6-27B", "(shipped, near match qwen3.6-27b ~ qwen3.8-27b)"),
+        for model, text in (("org/Qwen-27B", "(shipped, near match qwen-27b ~ qwen3.8-27b)"),
                             ("org/Bar-27B", "(shipped, weak match on 27b)"),
                             ("org/Swift-Qwen3.8-27B", "(shipped, contains qwen3.8-27b)"),
                             ("org/Qwen3.8-27B-4bit", "(shipped, same family qwen3.8-27b)")):
@@ -547,8 +558,8 @@ class Tiers(Folder):
 
     def test_json_names_the_match_and_what_it_shares(self):
         self.families(QWEN)
-        got = self.found("org/Qwen3.6-27B")
-        tv = token_baseline.view(dict.fromkeys(IDS, {"tokens": 200}), header("org/Qwen3.6-27B"), got)
+        got = self.found("org/Qwen-27B")
+        tv = token_baseline.view(dict.fromkeys(IDS, {"tokens": 200}), header("org/Qwen-27B"), got)
         b = token_baseline.data(tv)["baseline"]
         self.assertEqual((b["match"], b["match_on"]), ("near", ["qwen", "27b"]))
         exact = token_baseline.data(token_baseline.view(dict.fromkeys(IDS, {"tokens": 200}), header(QWEN),
@@ -556,7 +567,137 @@ class Tiers(Folder):
         self.assertEqual((exact["match"], exact["match_on"]), ("exact", []))
 
 
+class VendorTier(Folder):
+    """A run that names no size finds the one shipped family of its vendor: `ornith` -> `ornith-1.5-122b`."""
+
+    ORNITH = "unsloth/Ornith-1.5-122B-GGUF:UD-IQ3_XXS"
+
+    def pick(self, model):
+        got = token_baseline.find(model, "canary", header(model), folder=self.baselines)
+        return (got.family, got.match, got.match_on) if got else None
+
+    def families(self, *models):
+        for i, model in enumerate(models):
+            self.baseline(name="b%d.jsonl" % i, model=model)
+
+    def test_the_six_ways_to_name_the_ornith_family_find_it(self):
+        self.families(self.ORNITH, QWEN)
+        for model, tier in (("Ornith-1.5-122B", "exact"), ("Ornith-122B", "near"), ("Foo-1.5-122B", "weak"),
+                            ("1.5-122B", "weak"), ("Foo-122B", "weak"), ("Ornith-1.5", "vendor"), ("Ornith", "vendor")):
+            self.assertEqual(self.pick("org/" + model + "-GGUF")[:2], ("ornith-1.5-122b", tier), model)
+
+    def test_the_vendor_tier_says_what_it_shares(self):
+        self.families(self.ORNITH)
+        self.assertEqual(self.pick("org/Ornith-1.5"), ("ornith-1.5-122b", "vendor", ["ornith", "1.5"]))
+        self.assertEqual(self.pick("org/Ornith"), ("ornith-1.5-122b", "vendor", ["ornith"]))
+        self.assertIsNone(self.pick("org/Ornith-2"))        # two versions that differ are no vendor match
+
+    def test_a_version_alone_or_another_size_is_no_vendor_match(self):  # passes-at-base: guards today's rules keep
+        self.families(self.ORNITH, QWEN)
+        self.assertIsNone(self.pick("org/Bar-1.5-7B"))
+        self.assertIsNone(self.pick("org/Ornith-1.5-35B"))
+        self.assertIsNone(self.pick("org/Qwen3.8-Flash-Next-GGUF"))     # another family's variants: not this vendor's
+        self.assertEqual(self.pick("org/Swift-1.5-Qwen3.8-27b"), ("qwen3.8-27b", "contains", []))
+
+    def test_a_vendor_with_two_families_is_ambiguous_and_gives_no_baseline(self):
+        self.families(QWEN, FLASH, INKLING)
+        for model in ("org/Qwen3.8", "org/Qwen"):
+            got = token_baseline.find(model, "canary", header(model), folder=self.baselines)
+            self.assertEqual((got.match, got.results, got.ambiguous),
+                             ("vendor", {}, ["qwen3.8-27b", "qwen3.8-flash-next"]))
+        tv = token_baseline.view({"RS01": {"tokens": 5}}, header("x"), got)
+        self.assertEqual(token_baseline.lines(tv),
+                         ["no baseline: ambiguous vendor match (qwen3.8-27b, qwen3.8-flash-next)"])
+
+    def test_the_label_names_the_vendor_match(self):
+        self.families(self.ORNITH)
+        got = token_baseline.find("org/Ornith-1.5", "canary", header("org/Ornith-1.5"), folder=self.baselines)
+        tv = token_baseline.view({"RS01": {"tokens": 5}}, header("org/Ornith-1.5"), got)
+        self.assertIn("(shipped, vendor match ornith-1.5 ~ ornith-1.5-122b)", token_baseline.lines(tv)[0])
+
+
+class PartialSizes(Folder):
+    """A run that names some of a family's sizes finds its own version first: `Qwen4-35B` -> `qwen4-35b-a3b`."""
+
+    Q4 = "unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL"
+    Q36 = "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q8_K_XL"
+
+    def pick(self, model):
+        got = token_baseline.find(model, "canary", header(model), folder=self.baselines)
+        if got is None:
+            return None
+        return (got.family, got.match) if not got.ambiguous else ("ambiguous", got.match, got.ambiguous)
+
+    def test_a_subset_of_the_sizes_prefers_the_runs_own_version_over_another_one(self):
+        for i, model in enumerate((self.Q36, self.Q4)):
+            self.baseline(name="b%d.jsonl" % i, model=model)
+        for model, family in (("org/Qwen4-35B", "qwen4-35b-a3b"), ("org/qwen-4-35b", "qwen4-35b-a3b"),
+                              ("org/Qwen3.6-35B", "qwen3.6-35b-a3b-mtp"),
+                              ("org/Qwen3.6-35B-A3B", "qwen3.6-35b-a3b-mtp")):
+            self.assertEqual(self.pick(model), (family, "partial"), model)
+
+    def test_the_newest_version_of_a_vendor_wins_a_weak_match_only_when_one_family_has_it(self):
+        for i, model in enumerate((self.Q36, self.Q4)):
+            self.baseline(name="b%d.jsonl" % i, model=model)
+        for model in ("org/35B", "org/35B-A3B"):
+            self.assertEqual(self.pick(model), ("qwen4-35b-a3b", "weak"), model)
+        self.baseline(name="b2.jsonl", model="unsloth/Qwen4-35B-GGUF:Q8_0")
+        self.assertEqual(self.pick("org/35B")[0], "ambiguous")
+        self.baseline(name="b3.jsonl", model="org/Other-35B-GGUF:Q8_0")
+        self.assertEqual(self.pick("org/35B")[0], "ambiguous")
+
+    def test_the_vendor_tier_the_exact_ids_and_the_other_rows_stay(self):  # passes-at-base: guards today's rules keep
+        for i, model in enumerate((self.Q36, self.Q4, QWEN, FLASH)):
+            self.baseline(name="b%d.jsonl" % i, model=model)
+        self.assertEqual(self.pick("unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL"), ("qwen4-35b-a3b", "exact"))
+        self.assertEqual(self.pick("unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q4_K_XL"), ("qwen3.6-35b-a3b-mtp", "exact"))
+        self.assertEqual(self.pick("org/Qwen4"), ("qwen4-35b-a3b", "vendor"))
+        self.assertEqual(self.pick("org/Qwen3.6"), ("qwen3.6-35b-a3b-mtp", "vendor"))
+        self.assertEqual(self.pick("org/Qwen-35B"), ("qwen4-35b-a3b", "near"))
+        self.assertEqual(self.pick("org/Qwen3.8")[0], "ambiguous")
+        self.assertEqual(self.pick("org/Qwen")[0], "ambiguous")
+        self.assertIsNone(self.pick("org/Bar-1.5-7B"))
+
+    def test_another_version_is_never_a_near_match_and_a_versionless_name_takes_the_newest(self):
+        for i, model in enumerate((self.Q36, self.Q4, QWEN)):
+            self.baseline(name="b%d.jsonl" % i, model=model)
+        self.assertIsNone(self.pick("org/Qwen3.5-27B"))     # was near qwen3.8-27b
+        self.assertEqual(self.pick("org/Qwen-35B"), ("qwen4-35b-a3b", "near"))
+        self.assertEqual(self.pick("org/Qwen-27B"), ("qwen3.8-27b", "near"))
+        self.assertIsNone(self.pick("org/Qwen3.7-35B-A3B"))
+        os.remove(os.path.join(self.baselines, "b1.jsonl"))
+        self.assertEqual(self.pick("org/Qwen-35B"), ("qwen3.6-35b-a3b-mtp", "near"))
+
+    def test_the_two_35b_baselines_do_not_find_each_other(self):
+        self.baseline(name="b0.jsonl", model=self.Q36)
+        self.assertIsNone(self.pick(self.Q4))
+        os.remove(os.path.join(self.baselines, "b0.jsonl"))
+        self.baseline(name="b1.jsonl", model=self.Q4)
+        self.assertIsNone(self.pick(self.Q36))
+
+    def test_the_label_and_the_json_name_the_partial_match(self):
+        self.baseline(model=self.Q4)
+        got = token_baseline.find("org/Qwen4-35B", "canary", header("org/Qwen4-35B"), folder=self.baselines)
+        tv = token_baseline.view(dict.fromkeys(IDS, {"tokens": 200}), header("org/Qwen4-35B"), got)
+        self.assertIn("(shipped, partial match qwen4-35b ~ qwen4-35b-a3b)", token_baseline.lines(tv)[0])
+        b = token_baseline.data(tv)["baseline"]
+        self.assertEqual((b["match"], b["match_on"]), ("partial", ["qwen", "35b"]))
+
+
 class ShippedTiers(unittest.TestCase):
+    def test_the_two_shipped_35b_baselines_do_not_resolve_to_each_other(self):
+        for model in ("unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q8_K_XL", "unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL"):
+            self.assertIsNone(token_baseline.find(model, "canary", header(model)), model)
+        self.assertIsNone(token_baseline.find("org/Qwen3.5-27B", "canary", header("org/Qwen3.5-27B")))
+        got = token_baseline.find("org/Qwen-35B", "canary", header("org/Qwen-35B"))
+        self.assertEqual((got.family, got.match), ("qwen4-35b-a3b", "near"))
+        got = token_baseline.find("org/Ornith-122B", "canary", header("org/Ornith-122B"))
+        self.assertEqual((got.family, got.match), ("ornith-1.5-122b", "near"))
+
+    def test_ornith_without_a_size_finds_the_shipped_ornith_baseline_as_a_vendor_match(self):
+        got = token_baseline.find("org/Ornith-1.5", "canary", header("org/Ornith-1.5"))
+        self.assertEqual((got.family, got.match, got.match_on), ("ornith-1.5-122b", "vendor", ["ornith", "1.5"]))
+
     def test_a_cap_8192_bonsai_header_finds_the_27b_baseline_as_a_weak_match_and_a_cap_4096_one_none(self):
         model = "prism-ml/Ternary-Bonsai-2-27B-gguf:PQ2_0"
         got = token_baseline.find(model, "canary", header(model))
