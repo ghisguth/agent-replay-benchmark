@@ -3,6 +3,14 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
+## [0.2.3] - 2026-12-01
+
+- New reference run: Qwen3.8-Flash-Next Q8_0 on `coding-large` (conv-3, 131072 context, no subagents; 55 PASS, 3 WARN
+  off pattern, 0 FAIL). `fixtures/refs/` now holds 12 runs and `fixtures/conv-3.checks.json` is rebuilt from them.
+- Effect on grading: a single turn changes verdict. `R033_main_e0_t032` accepts a `plan` first step now (a
+  `todo` call after the recorded `bash`), so one shipped Qwen3.8-27B Q8_0 run moves from WARN off pattern to PASS. The
+  reason text of five other shipped runs now lists `look/plan` as the reference steps. No FAIL appears or disappears.
+
 ## [0.2.2] - 2026-12-01
 
 - `--leaderboard` keeps case-suite runs of another token cap in separate groups (a canary run at the 4096 cap of
