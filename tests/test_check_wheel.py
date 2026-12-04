@@ -72,7 +72,7 @@ class CheckWheel(unittest.TestCase):
         files = {k: v for k, v in GOOD.items() if k != VISION_ASSETS[2]}
         self.assertEqual(check_wheel.problems(self.wheel(files)), ["missing " + VISION_ASSETS[2]])
         self.assertEqual([n for n in check_wheel.REQUIRED if "vision_assets" in n], VISION_ASSETS)
-        self.assertEqual(check_wheel.MAX_BYTES, 5_500_000)
+        self.assertEqual(check_wheel.MAX_BYTES, 7_000_000)
 
     def test_forbidden_top_level_dirs(self):
         files = dict(GOOD, **{"tests/test_x.py": "", "docs/a.md": "", "tools/t.py": ""})

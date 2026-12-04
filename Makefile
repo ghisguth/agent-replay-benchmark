@@ -99,7 +99,7 @@ check-release: ## Before shipping: check-task from main, no fixups, version, the
 	$(PYTHON) tools/check.py release $(if $(EXPECT_CHANGES),--expect-changes $(EXPECT_CHANGES)) $(if $(V),-v)
 	sh tools/ci_docker.sh $(CI_PYTHONS)
 
-check-docker: ## The Linux CI container job on HEAD, in Docker: lint, unit, integration, ASCII console, install
+check-docker: ## The Linux CI container job on HEAD, in Docker: lint, unit, integration, ASCII console, wheel check, install
 ##  CI_PYTHONS='3.9 3.13'  (python:<v>-slim images)  a fresh clone of HEAD: commit first, uncommitted work is left out
 	sh tools/ci_docker.sh $(CI_PYTHONS)
 

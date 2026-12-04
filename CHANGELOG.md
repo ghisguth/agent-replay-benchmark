@@ -3,6 +3,13 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
+## [0.2.5] - 2026-12-04
+
+- The release build of 0.2.4 failed on the wheel size guard: `tools/check_wheel.py` now allows 7 MB (the wheel is
+  5.8 MB; it ships every reference run and baseline). The Docker release job (`tools/ci_container.sh install`) now
+  builds the wheel and checks it with `check_wheel.py` before installing it. No change to the package content, grading
+  or formats.
+
 ## [0.2.4] - 2026-12-04
 
 - New `--resend-skipped` (with `--resume`): sends the cases stored as SKIP again, for instance after restarting the

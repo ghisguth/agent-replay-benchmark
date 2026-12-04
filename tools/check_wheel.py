@@ -15,9 +15,10 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from bench.cases.vision_assets import PINS
 
-# the wheel is about 4.6 MB: 2.8 MB before the vision suite's real images (1.8 MB of PNG and JPEG that do not
-# compress), and 3.8 MB before only the quickstart samples shipped
-MAX_BYTES = 5_500_000
+# the wheel is about 5.8 MB: 1.8 MB of vision images (PNG and JPEG that do not compress), 2.1 MB of reference runs,
+# 0.3 MB of baselines and 0.03 MB of samples, the rest code, fixtures and checks; every ref and baseline ships, so it
+# grows with them (it was 4.6 MB before 0.2.4 added three coding-full references and five canary baselines)
+MAX_BYTES = 7_000_000
 
 REQUIRED = ("bench/fixtures/conv-3.json.gz", "bench/fixtures/judge.json.gz", "bench/fixtures/conv-3.checks.json",
             "replay_bench.py") + tuple("bench/cases/vision_assets/" + name for name in sorted(PINS))

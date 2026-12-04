@@ -47,8 +47,11 @@ ascii() {
 }
 
 install() {
-    step "Install and dry run"
-    pip install --quiet --disable-pip-version-check .
+    step "Wheel check, install and dry run"
+    dist=$(mktemp -d)
+    pip wheel --quiet --disable-pip-version-check --no-deps -w "$dist" .
+    python tools/check_wheel.py "$dist"/*.whl
+    pip install --quiet --disable-pip-version-check "$dist"/*.whl
     (cd /tmp && replay-bench --dry-run --preset quickstart)
 }
 

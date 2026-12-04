@@ -176,9 +176,10 @@ is grandfathered and new code must be clean):
 - `make check-task` (minutes, before a task is done): `check`, all tests with zero failures (also under the system
   Python 3.9 when present), integration, a clean tree after the tests, new tests failing at BASE, verdict, reason
   and JSON invariants against BASE (`EXPECT_CHANGES=verdicts,reasons,json,cases` to allow them), and the autosquash.
-- `make check-docker` (about 10 minutes, needs Docker): the Linux CI container job on a fresh clone of HEAD in the
-  same `python:3.9-slim` and `python:3.13-slim` images; CI and it both run `tools/ci_container.sh`. Part of
-  `make check-release`; a task never runs it (by hand it is fine). macOS and Windows have no local run.
+- `make check-docker` (about 10 minutes, needs Docker): the Linux CI container job on a fresh clone of HEAD (lint, unit,
+  integration, ASCII console, wheel check, install) in the same `python:3.9-slim` and `python:3.13-slim` images; CI and
+  it both run `tools/ci_container.sh`. Part of `make check-release`; a task never runs it (by hand it is fine). macOS
+  and Windows have no local run.
 - `make check-release` (before shipping): `check-task` from `main`, no fixups left, versions, then the Docker CI job.
 There are no warnings: a finding fails or is an INFO note, and an old problem on a line you touch is yours. A
 `# noqa: CODE` needs a reason after the code; a test that passes at BASE needs `# passes-at-base: <reason>`; a

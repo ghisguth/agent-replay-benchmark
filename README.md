@@ -219,10 +219,10 @@ block and client-side timing. Per-server pages, `--discover`, authentication, an
   `depth`, and `tools/`.
 - [Supported servers](docs/servers/README.md): per-server pages, `--discover`, authentication, and TLS.
 - [JSON report schema](docs/report-json.md) and [capturing new fixtures](docs/capture-traces.md).
-- Release notes: [0.2.4](docs/release-notes/0.2.4.md), [0.2.3](docs/release-notes/0.2.3.md),
-  [0.2.2](docs/release-notes/0.2.2.md), [0.2.1](docs/release-notes/0.2.1.md), [0.2.0](docs/release-notes/0.2.0.md),
-  [0.1.1](docs/release-notes/0.1.1.md), [0.1.0](docs/release-notes/0.1.0.md); every change is in
-  [CHANGELOG.md](CHANGELOG.md).
+- Release notes: [0.2.5](docs/release-notes/0.2.5.md), [0.2.4](docs/release-notes/0.2.4.md),
+  [0.2.3](docs/release-notes/0.2.3.md), [0.2.2](docs/release-notes/0.2.2.md), [0.2.1](docs/release-notes/0.2.1.md),
+  [0.2.0](docs/release-notes/0.2.0.md), [0.1.1](docs/release-notes/0.1.1.md), [0.1.0](docs/release-notes/0.1.0.md);
+  every change is in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
