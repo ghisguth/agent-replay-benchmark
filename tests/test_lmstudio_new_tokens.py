@@ -86,6 +86,19 @@ class DraftAcceptance(unittest.TestCase):
         self.assertIn("Draft acceptance", labels)
         self.assertNotIn("Draft acceptance", [row[0] for row in compare._client_rows(compare.stats([res(1, 1000)]))])
 
+    def test_llamacpp_timings_draft_counts(self):
+        t = {"prompt_n": 100, "predicted_n": 7, "draft_n": 88, "draft_n_accepted": 67}
+        self.assertEqual(R.draft_counts(res(1, 1000, timings=t)), (88, 67))
+        self.assertIsNone(R.draft_counts(res(1, 1000, timings=dict(t, draft_n=0, draft_n_accepted=0))))
+        self.assertEqual(R.draft_counts(res(1, 1000, timings={"draft_n": 5})), (5, 0))
+        self.assertIsNone(R.draft_counts(res(1, 1000, timings={"draft_n": "x"})))
+        self.assertIsNone(R.draft_counts(res(1, 1000, timings="x")))
+        both = res(1, 1000, timings=t, metrics={"speculation": {"drafted_tokens": 49, "accepted_draft_tokens": 21}})
+        self.assertEqual(R.draft_counts(both), (49, 21))
+        rs = [res(i, 1000, timings=t) for i in (1, 2)]
+        self.assertAlmostEqual(compare.stats(rs)["draft_acc"], 100 * 67 / 88)
+        self.assertAlmostEqual(perf.context_stats(rs)["draft_acc"], 100 * 67 / 88)
+
 
 if __name__ == "__main__":
     unittest.main()

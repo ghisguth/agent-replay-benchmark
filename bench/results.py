@@ -755,12 +755,21 @@ def speculation_stats(results):
 
 
 def draft_counts(r):
-    """(drafted_tokens, accepted_draft_tokens) of a result from metrics.speculation, or None without a drafted count."""
+    """(drafted_tokens, accepted_draft_tokens) of a result, or None without a drafted count.
+
+    Read from metrics.speculation (Splash, LM Studio) first; else from timings.draft_n and draft_n_accepted
+    (llama.cpp, MTPLX). Values that are not integers count as absent."""
     m = r.get("metrics")
     sp = m.get("speculation") if isinstance(m, dict) else None
-    if not isinstance(sp, dict) or not (sp.get("drafted_tokens") or 0) > 0:
-        return None
-    return sp["drafted_tokens"], sp.get("accepted_draft_tokens") or 0
+    for src, drafted_key, accepted_key in ((sp, "drafted_tokens", "accepted_draft_tokens"),
+                                           (r.get("timings"), "draft_n", "draft_n_accepted")):
+        if not isinstance(src, dict):
+            continue
+        drafted, accepted = src.get(drafted_key), src.get(accepted_key)
+        if isinstance(drafted, int) and not isinstance(drafted, bool) and drafted > 0:
+            ok = isinstance(accepted, int) and not isinstance(accepted, bool)
+            return drafted, accepted if ok else 0
+    return None
 
 
 def stream_group(r):

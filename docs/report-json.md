@@ -207,7 +207,7 @@ All non-SKIP requests (`wall_s`, `ttft_*`, `e2e_*`, `client_tps`, `e2e_tps` excl
 | `native_dec_p50` | float \| null | tok/s | Median native decode speed |
 | `native_dec_p75` | float \| null | tok/s | 75th-percentile native decode speed |
 | `native_pre_p50` | float \| null | tok/s | Median native prefill speed |
-| `draft_acc` | float \| null | percent (0–100) | Draft acceptance (`accepted / drafted * 100`) |
+| `draft_acc` | float \| null | percent (0–100) | Draft acceptance (`accepted / drafted * 100`) from `metrics.speculation` (Splash, LM Studio) or `timings.draft_n` / `draft_n_accepted` (llama.cpp, MTPLX) |
 
 ### `runs[].summary.anomaly_kinds`
 

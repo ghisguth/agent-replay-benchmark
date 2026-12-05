@@ -6,7 +6,8 @@ The version shown is the build number, the model file name comes from `model_pat
 
 ## Telemetry read
 - `timings` in the last SSE chunk: `prompt_ms`, `prompt_n`, `predicted_n`, `prompt_per_second`,
-  `predicted_per_second`, and `cache_n` (cached prompt tokens) where the build sends it.
+  `predicted_per_second`, and `cache_n` (cached prompt tokens) where the build sends it. With speculative decoding
+  `draft_n` and `draft_n_accepted` feed `Draft acceptance`.
 - `prompt_progress` chunks while the prompt is prefilled.
 - OpenAI `usage` for the token counts (with `cache_n` or `cached_tokens` feeding `Cache efficiency` and cache-miss
   detection).

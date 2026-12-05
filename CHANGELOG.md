@@ -5,6 +5,8 @@ and state formats, fixtures).
 
 ## [Unreleased]
 
+- Draft acceptance is now shown for llama.cpp (and MTPLX) runs, read from `timings.draft_n` and `draft_n_accepted`;
+  stored states regrade with no change.
 - Five more `coding-large` sample runs (conv-3): Qwen4-35B-A3B UD-IQ1_S (58 PASS, 0 WARN, 0 FAIL), UD-Q4_K_XL
   (57/1/0) and UD-Q8_K_XL on llama.cpp (57/0/1, one runaway answer; the same quant as the Splash reference),
   mlx-community 3bit (37/21/0, invented tool arguments and repeated thinking, kept as a negative example),
