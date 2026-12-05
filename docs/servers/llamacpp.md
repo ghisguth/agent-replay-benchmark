@@ -16,6 +16,17 @@ The version shown is the build number, the model file name comes from `model_pat
 Yes. The benchmark adds `"return_progress": true` to streaming requests. A server that answers HTTP 400 gets the request
 again without it, and progress is off for the rest of the run. `--no-prompt-progress` turns it off.
 
+## Token counts
+Exact prompt counts: `POST /v1/chat/completions/input_tokens` with the request payload minus
+`stream`/`stream_options` answers `{"input_tokens": 5986, "object": "response.input_tokens"}` — recorded
+2026-12-05 against llama.cpp b12881-779b413a6 in router mode serving unsloth/gemma-4-E4B-it-qat (depth case
+`DP_008K_P90`), and equal to the `prompt_tokens` the same server reported for the live depth request. It is the
+second route `bench/backend.count_prompt_tokens` tries (after Splash's `/count_tokens`, which llama.cpp answers
+404). The root `/apply-template` + `/tokenize` pair also counts here, but in router mode both bodies need the
+payload's `model` (400 `model name is missing from the request` without it), and with `add_special: false` the
+count is one token short of the exact route (5985 vs 5986: the BOS token), so the exact route comes first. The
+recorded bodies are in `tests/data/llamacpp_*`.
+
 ## Useful server flags
 - `-m FILE.gguf`: the model. `-ngl 99`: offload all layers to the GPU.
 - `-c N` (`--ctx-size`): the context for all slots together. With `-np N` slots each gets `N / np`, so use `-np 1`
