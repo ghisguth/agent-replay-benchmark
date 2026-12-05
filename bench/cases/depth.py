@@ -1,9 +1,9 @@
-"""Depth cases (--suite depth): generated needle-at-depth prompts at six nominal sizes, graded by validators alone
+"""Depth cases (--suite depth): generated needle-at-depth prompts at eleven nominal sizes, graded by validators alone
 (no judge model), the same grading as smoke, sanity and toolcall (smoke.evaluate_response).
 
 A case is a large generated operations log with one line carrying a code, planted at 10%, 50% or 90% of the text,
-and one question asking for that code. Sizes: 8k, 16k, 32k, 64k, 128k, 192k tokens (k = 1024). Ids `DP_008K_P10`
-… `DP_192K_P90`; `--depth-warm` adds the probe family `DW_...`, the same text with a different question, to measure
+and one question asking for that code. Sizes: 8k, 16k, 32k, 64k, 128k, 192k, 256k, 384k, 512k, 768k and 1M tokens
+(k = 1024). Ids `DP_008K_P10` … `DP_1024K_P90`; `--depth-warm` adds the probe family `DW_...`, the same text with
 the cached time-to-first-token at that depth.
 
 The sizes are nominal. The standard library has no tokenizer, so a prompt is sized by characters at
@@ -14,8 +14,9 @@ reported.
 The case keeps its thinking-off answer cap (MAX_OUTPUT_TOKENS); what a run sends and reserves is `answer_budget`
 (thinking on sends 4096), applied by the runner, so the memoised case never holds a run's setting.
 
-Cases are built on demand (`build_case`): the 192k case is about 700 KB of text and the whole family about 4 MB, so
-none of it may exist at import. The registry (bench/cases/__init__.py) keeps the memo.
+Cases are built on demand (`build_case`): the 192k case is about 700 KB of text and 1M is about 3 MB, so none of it
+may exist at import, and a case over MEMO_MAX_PROMPT_CHARS is generated, returned and dropped instead of kept. The
+registry (bench/cases/__init__.py) keeps the memo.
 
 Every case starts with a case-unique opening line and is generated from a seed derived from its own id, so two
 cases of the same size share no prefix: the suite measures cold prefill, and a shared prefix would let the server's
@@ -72,11 +73,13 @@ def prefill_seconds(tokens):
     return max(MIN_PREFILL_SECONDS, math.ceil(tokens * PREFILL_SAFETY / PREFILL_FLOOR_TOK_S))
 
 
-SIZES = (8192, 16384, 32768, 65536, 131072, 196608)  # nominal prompt tokens, k = 1024
+BASE_SIZES = (8192, 16384, 32768, 65536, 131072, 196608)  # the default depth run's six sizes, 18 cases
+SIZES = BASE_SIZES + (262144, 393216, 524288, 786432,
+                      1048576)  # + the large tier up to 1M (the depth-1m presets); nominal prompt tokens, k = 1024
 POSITIONS = (10, 50, 90)  # where the needle line sits, as a fraction of the text
 
 COLD_CODE, WARM_CODE = "DP", "DW"  # the id prefixes: DP_008K_P10, and its cached probe DW_008K_P10
-ID_RE = re.compile(r"^(DP|DW)_(\d{3})K_P(\d{2})$")
+ID_RE = re.compile(r"^(DP|DW)_(\d{3,4})K_P(\d{2})$")  # 1024K is four digits; every shipped id is three
 
 # The suite's key (bench/presets.SUITES, CASE_SUITES): what a state header records and what the report block looks for.
 SUITE = "depth"
@@ -91,7 +94,7 @@ SYSTEM = ("You read operations logs. Answer with exactly what is asked for and n
 COLD_QUESTION = "\n\nWhich handover code appears in the log above? Answer with the code and nothing else."
 WARM_QUESTION = "\n\nRead the log above once more and repeat only the handover code it contains, on a line of its own."
 
-# One opening line per case (18 of them): the first line of every prompt differs, so consecutive cases cannot share a
+# One opening line per case (33 of them): the first line of every prompt differs, so consecutive cases cannot share a
 # cached prefix. Sentence-level variety on purpose; a number at the end would still share a cached prefix.
 OPENINGS = (
     "Day-shift operations log of the Northgate ferry yard, week 12, as filed for the harbour office.",
@@ -112,6 +115,21 @@ OPENINGS = (
     "Marlow Gate customs shed entry book, with the inspection marks and the release notes.",
     "Pikefield grain intake ledger, moisture readings and the rejected lots included.",
     "Sable Crossing bridge inspection notes, span by span, with the surveyor's remarks.",
+    "Verity Quay ferry office duty log, tide by tide, with the mooring notes.",
+    "Grimsby Fold warehouse dispatch book, one page per departure, signatures included.",
+    "Oakmoor clinic supply register, cold chain items and the temperature checks.",
+    "Bramford canal lock keeper's book, passages, waits and the gate repairs.",
+    "Wexley Hollow farm store account book, seed, feed and the deliveries signed for.",
+    "Duntarvan mine surface ledger, shifts, haulage and the incident notes at the back.",
+    "Northgate cold store temperature rounds, every hour of the week, initials required.",
+    "Kestrel Bay fish market auction sheet, lots, weights and the unsold lines kept.",
+    "Larkspur Yard brake and signal test book, weekly, with the failed items listed.",
+    "Tidewater returns desk log, what came back, why, and where it was sent.",
+    "Ashvale substation switching sheet, operations in order, with the permits noted.",
+    "Cobalt Field packing hall daily sheet, lines, output and the rejects by reason.",
+    "Rillington fuel depot gauging book, tanks, dips and the deliveries reconciled.",
+    "Marrow Lane records centre accession list, boxes, dates and the condition notes.",
+    "Seabank water bus timetable book, amendments, cancellations and the staff notes.",
 )
 
 # Fictional vocabulary for the haystack: numbers, names and places in log-line shapes, filled from the case's own
@@ -148,8 +166,9 @@ CODE_RE = re.compile(r"\b[A-Z]{3,10}-\d{4}-[A-Z]{3,10}\b")
 
 
 def size_label(size):
-    """The nominal size the report calls a case by: 65536 -> '64k'."""
-    return "%dk" % (size // 1024)
+    """The nominal size the report calls a case by: 65536 -> '64k', 1048576 -> '1M'."""
+    k = size // 1024
+    return "%dM" % (k // 1024) if k >= 1024 and k % 1024 == 0 else "%dk" % k
 
 
 def target_chars(size):
@@ -300,9 +319,9 @@ def is_warm_id(tid):
 
 
 def case_ids(warm=False):
-    """All the ids of the family (or both families, cold then its probe, in run order)."""
+    """All the ids of the default (base tier) family, or both families, cold then its probe, in run order."""
     out = []
-    for size in SIZES:
+    for size in BASE_SIZES:
         for position in POSITIONS:
             out.append(case_id(size, position))
             if warm:
@@ -317,6 +336,11 @@ def case_count(warm=False):
 
 _MEMO = {}
 
+# The memo keeps a case for the life of the process and a run sends every case once, so a case whose prompt is longer
+# than this is generated, returned and dropped instead of kept: the large tier is 3 MB of text at 1M nominal and a
+# whole family of them would pile up in a regrade for no second use. The base tier (about 700 KB at 192k) is kept.
+MEMO_MAX_PROMPT_CHARS = 1 << 20
+
 
 def built():
     """The cases built so far, by id: empty until something asks for a case (the memo, for tests and introspection)."""
@@ -324,9 +348,9 @@ def built():
 
 
 def build_case(tid):
-    """The case dict of a depth id, generated on demand and memoised: `smoke.build_messages` finds the text in
-    `prompt`, so nothing is built until the request is sent, and only for the case being sent. None for an id this
-    suite does not have."""
+    """The case dict of a depth id, generated on demand: `smoke.build_messages` finds the text in `prompt`, so nothing
+    is built until the request is sent, and only for the case being sent. Memoised, unless it is longer than
+    MEMO_MAX_PROMPT_CHARS (see the constant). None for an id this suite does not have."""
     case = _MEMO.get(tid)
     if case is not None:
         return case
@@ -339,7 +363,7 @@ def build_case(tid):
     text, code, _ = generate(cold, size, position)
     label = size_label(size)
     prompt = "\n".join((opening, text, (WARM_QUESTION if warm else COLD_QUESTION)))
-    case = _MEMO[tid] = {
+    case = {
         "id": tid,
         "type": "Depth recall (nominal %s)" % label,
         "system": SYSTEM,
@@ -356,6 +380,8 @@ def build_case(tid):
         "cold_prefill": not warm,
         "validator": _validator(code, label, position),
     }
+    if len(prompt) <= MEMO_MAX_PROMPT_CHARS:
+        _MEMO[tid] = case
     return case
 
 
@@ -426,7 +452,7 @@ def regrade(results):
     """Grade the stored results of a depth state again with the case's own validator, as the live run did (results of
     other cases, errors and SKIPs keep their verdicts). `results` {case id: metrics} is changed in place, and the
     warm-prefill flag is applied again, so a cold case's note and WARN survive it. Only the ids in the state are
-    built, which for a whole family is about 4 MB of text."""
+    built, one at a time, and a large case is not kept (MEMO_MAX_PROMPT_CHARS)."""
     for cid, m in results.items():
         if m.get("error") or m.get("eval_result") == "SKIP":
             continue

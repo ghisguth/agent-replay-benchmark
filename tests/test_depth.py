@@ -38,7 +38,7 @@ class Naming(unittest.TestCase):
         self.assertEqual(depth.case_count(warm=True), 36)
 
     def test_unknown_ids_are_not_mine(self):
-        for bad in ("DP_064K_P77", "DP_256K_P50", "XX_008K_P10", "TC01_GIT_COMMIT", "", None):
+        for bad in ("DP_064K_P77", "DP_2048K_P50", "XX_008K_P10", "TC01_GIT_COMMIT", "", None):
             self.assertIsNone(depth.parse_case_id(bad), bad)
             self.assertFalse(depth.is_case_id(bad), bad)
         self.assertTrue(depth.is_case_id("DW_008K_P10"))
@@ -76,11 +76,11 @@ class Generation(unittest.TestCase):
                 tid = depth.case_id(size, position)
                 openings.add(depth.build_case(tid)["prompt"][:200])
         self.assertEqual(len(openings), len(SMALL) * len(depth.POSITIONS))
-        self.assertEqual(len(depth.OPENINGS), 18)
-        self.assertEqual(len(set(depth.OPENINGS)), 18)
+        self.assertEqual(len(depth.OPENINGS), 33)
+        self.assertEqual(len(set(depth.OPENINGS)), 33)
         # the other sizes open with the other sentences, so no two cases in the suite start alike
         first = [o[:200] for o in depth.OPENINGS]
-        self.assertEqual(len(set(first)), 18)
+        self.assertEqual(len(set(first)), 33)
 
     def test_size_is_under_the_nominal_and_within_margin(self):
         for size in SMALL:
@@ -646,6 +646,48 @@ class PrefillBudget(unittest.TestCase):
 
     def test_the_answer_clock_is_the_thinking_off_one(self):
         self.assertEqual(depth.ANSWER_SECONDS, 120)
+
+
+class LargeTier(unittest.TestCase):
+    """The sizes beyond the base six, up to 1M nominal: they parse, label and build, the default selection stays the
+    18 base ids, and the memo does not pile megabytes of text into the process."""
+
+    def test_sizes_grow_to_eleven_and_the_default_selection_stays_eighteen(self):
+        self.assertEqual(depth.BASE_SIZES, (8192, 16384, 32768, 65536, 131072, 196608))
+        self.assertEqual(depth.SIZES[:6], depth.BASE_SIZES)
+        self.assertEqual(len(depth.SIZES), 11)
+        self.assertEqual(len(depth.case_ids()), 18)
+        self.assertEqual(depth.case_count(), 18)
+        self.assertEqual(len(depth.case_ids(warm=True)), 36)
+
+    def test_four_digit_sizes_parse_and_unknown_sizes_do_not(self):
+        self.assertEqual(depth.parse_case_id("DP_1024K_P50"), (1048576, 50, False))
+        self.assertEqual(depth.parse_case_id("DW_0256K_P10"), (262144, 10, True))
+        for size in depth.SIZES:
+            self.assertEqual(depth.parse_case_id(depth.case_id(size, 50))[0], size, depth.size_label(size))
+        for bad in ("DP_2048K_P50", "DP_000K_P50", "DP_1025K_P50"):
+            self.assertIsNone(depth.parse_case_id(bad), bad)
+
+    def test_size_label_calls_a_megabyte_one_m(self):
+        self.assertEqual(depth.size_label(1048576), "1M")
+        self.assertEqual(depth.size_label(196608), "192k")
+        self.assertEqual(depth.size_label(8192), "8k")
+
+    def test_only_cases_up_to_one_mib_are_memoised(self):
+        # `generate` is stubbed at the real character counts: the memo rule is about the prompt's length, and a real
+        # 384k haystack would only slow the test down.
+        real = depth.generate
+        try:
+            depth.generate = lambda cold, size, position: ("x" * depth.target_chars(size), "AMBER-0001-TEST", 0)
+            depth.built().clear()
+            depth.build_case("DP_192K_P50")  # about 700 KB: kept
+            self.assertIn("DP_192K_P50", depth.built())
+            depth.build_case("DP_384K_P50")  # over 1 MiB: returned, not kept
+            self.assertNotIn("DP_384K_P50", depth.built())
+            self.assertEqual(depth.build_case("DP_384K_P50")["size"], 393216)
+        finally:
+            depth.generate = real
+            depth.built().clear()
 
 
 if __name__ == "__main__":

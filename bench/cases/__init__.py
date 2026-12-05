@@ -1,11 +1,12 @@
 """Test-case registry: the generic case suites, and the subsets of them to run.
 
 smoke, sanity and toolcall are lists built at import: their prompts are short. The depth suite's prompts are
-generated, and the biggest is about 700 KB of text (the family is a few MB), so `SUITE_CASES["depth"]` is a lazy
-source (`_LazyCases`): its size is known without building anything, and a case is generated once, on first use, and
-memoised in the module that generates it (`bench/cases/depth.py`). `ALL_TEST_CASES` and `_BY_ID` therefore hold no
-depth prompt either, and a `--test DP_064K_P50` run builds that one case and nothing else. The vision suite is lazy
-the same way: its images are drawn or read on first use (`bench/cases/vision.py`)."""
+generated, and the biggest is about 3 MB of text at 1M nominal, so `SUITE_CASES["depth"]` is a lazy source
+(`_LazyCases`): its size is known without building anything, and a case is generated on first use and memoised in
+the module that generates it (`bench/cases/depth.py`), which keeps only the cases short enough to be worth keeping.
+`ALL_TEST_CASES` and `_BY_ID` therefore hold no depth prompt either, and a `--test DP_064K_P50` run builds that one
+case and nothing else. The vision suite is lazy the same way: its images are drawn or read on first use
+(`bench/cases/vision.py`)."""
 
 from . import canary as canary_cases
 from . import depth as depth_cases
