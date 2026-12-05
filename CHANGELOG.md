@@ -3,6 +3,12 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
+## [Unreleased]
+
+- Four more `coding-large` sample runs (conv-3): Qwen4-35B-A3B UD-IQ1_S (58 PASS, 0 WARN, 0 FAIL) and UD-Q4_K_XL
+  (57/1/0), mlx-community 3bit (37/21/0, invented tool arguments and repeated thinking, kept as a negative example),
+  and Ternary-Bonsai-2.5-27B PQ2_0 (57/1/0, a new model family).
+
 ## [0.2.5] - 2026-12-04
 
 - The release build of 0.2.4 failed on the wheel size guard: `tools/check_wheel.py` now allows 7 MB (the wheel is

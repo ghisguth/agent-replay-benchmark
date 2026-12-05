@@ -17,7 +17,7 @@
   Q8_0, Qwen4-35B-A3B at UD-Q8_K_XL, Inkling-2-Mini at UD-Q8_K_XL, Ornith-1.5-122B at UD-IQ3_XXS, on llama.cpp and
   Splash; the UD-Q8_K_XL and Q8_0 `large` runs at temperature 0, with thinking and with `--thinking off`, are the
   yardstick for `--reference`). Steps are counted per distinct model, not per run.
-- `fixtures/samples/` (67 runs): shipped runs to compare with, never used for grading. They include the quickstart run
+- `fixtures/samples/` (71 runs): shipped runs to compare with, never used for grading. They include the quickstart run
   of every supported engine on an M2 Max 64GB with Qwen3.8-27B, larger runs of several models and quants, the
   temperature-0 `large` runs of the 4-bit Qwen3.8-27B quants (UD-Q4_K_M, Q4_0, mlx 4bit, GPTQ; with thinking and with
   `--thinking off`) to judge with `--reference`, and a second UD-Q8_K_XL run of each, identical to the reference.
