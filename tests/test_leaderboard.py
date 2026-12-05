@@ -805,8 +805,9 @@ class LeaderboardShippedStates(unittest.TestCase):
         total_runs = sum(len(g["runs"]) for g in doc["groups"])
         # 64 + Qwen3.6 and flint + Flash-Next x4 + Ornith x4 + Qwen4 vision, coding-large and coding-full
         # + Qwen4 MLX 4bit canary and coding-large x2 (MacBook Air, M2 Max) + Qwen4 oQ3e-mtp coding-large x2
-        # + Qwen4 mlx-community 4bit coding-large
-        self.assertEqual(total_runs, 83)
+        # + Qwen4 mlx-community 4bit coding-large + Qwen4 IQ1_S, Q4_K_XL, 3bit and Ternary-Bonsai-2.5 coding-large
+        # + Qwen4 UD-Q8_K_XL on llama.cpp coding-large
+        self.assertEqual(total_runs, 88)
         for g in doc["groups"]:
             for r in g["runs"]:
                 self.assertIn("summary", r)
