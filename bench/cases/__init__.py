@@ -72,8 +72,11 @@ def _case_by_id(tid):
     return case
 
 
-def case_count(suite):
-    """How many cases a suite has, without building any of them (the lazy ones answer from their ids)."""
+def case_count(suite, tier="base"):
+    """How many cases a suite has, without building any of them (the lazy ones answer from their ids). The depth
+    suite counts the given tier (bench/cases/depth.DEPTH_TIERS)."""
+    if suite == depth_cases.SUITE:
+        return depth_cases.case_count(tier=tier)
     return len(SUITE_CASES[suite])
 
 
@@ -82,13 +85,14 @@ def get_warmup_case(test_id=None):
     return _case_by_id(test_id or DEFAULT_WARMUP_ID)
 
 
-def select_cases(test_ids=None, suite="smoke", warm=False):
+def select_cases(test_ids=None, suite="smoke", warm=False, tier="base"):
     """The cases of `suite` (one of SUITE_CASES) in order, or only the given ids (in that order, from any suite);
     unknown ids raise ValueError naming them.
 
     `warm` (--depth-warm) runs the depth suite's probe family as well: after every cold case comes `DW_...` of the
     same prompt, which measures the cached time to first token at that depth. Ignored by the other suites, which
-    have no prompt to re-ask; with `--test`, the probe of each cold id given is added after it."""
+    have no prompt to re-ask; with `--test`, the probe of each cold id given is added after it. `tier` selects the
+    depth suite's tier (bench/cases/depth.DEPTH_TIERS) and is ignored by the other suites."""
     if test_ids:
         ids = []
         for tid in test_ids:
@@ -104,7 +108,7 @@ def select_cases(test_ids=None, suite="smoke", warm=False):
         if missing:
             raise ValueError(", ".join(missing))
         return cases
-    if warm and suite == "depth":
-        return _LazyCases(depth_cases.case_ids(warm=True), depth_cases.build_case)
+    if suite == depth_cases.SUITE:
+        return _LazyCases(depth_cases.case_ids(warm=warm, tier=tier), depth_cases.build_case)
     suite_cases = SUITE_CASES[suite]
     return suite_cases if isinstance(suite_cases, _LazyCases) else list(suite_cases)

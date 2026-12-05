@@ -10,7 +10,7 @@ import traceback
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from . import backend, manifest, noise, paths, perf, report
+from . import backend, manifest, noise, paths, perf, presets, report
 from . import fmt as F
 from . import parallel as parallel_mod
 from . import reference as reference_mod
@@ -702,12 +702,12 @@ def _run_target(ctx, tr, rules=None):
     return gate_block
 
 
-def _select_cases(mode, target_test_ids, replay, out, warm=False):
+def _select_cases(mode, target_test_ids, replay, out, warm=False, tier="base"):
     """(test cases, one-line summary of a replay selection or None, the run's fixture or None) of the run; a UserError
-    for an empty or unknown one."""
+    for an empty or unknown one. `tier` is the run's depth tier (bench/presets.depth_tier)."""
     if replay is None:
         try:
-            return select_cases(target_test_ids, suite=mode, warm=warm), None, None
+            return select_cases(target_test_ids, suite=mode, warm=warm, tier=tier), None, None
         except ValueError as missing:
             raise UserError("test ID(s) not found: %s" % missing)
     try:
@@ -771,8 +771,12 @@ def _discover_targets(endpoints, model_filters, spinner, first_model, server_ver
     return targets
 
 
-def _replay_selection(replay, own_compaction):
-    """The selection a replay run records in its header; None without a replay."""
+def _replay_selection(replay, own_compaction, mode, tier):
+    """The selection a run records in its header: a depth run of the 1m tier records its tier, so the leaderboard
+    groups the tiers apart and a base depth run keeps recording what it records today (None); a replay run records
+    its replay selection; any other run None."""
+    if mode == depth_cases.SUITE and tier != "base":
+        return {"max_context": None, "no_subagents": False, "turns": None, "depth_tier": tier}
     if replay is None:
         return None
     selection = {"max_context": replay.get("max_context"), "no_subagents": replay.get("no_subagents", False),
@@ -1034,7 +1038,9 @@ def run_benchmark(mode, target_test_ids=None,
         reference = reference_mod.load_reference(reference_path, mode, fixture_sha, match, name=fixture_label,
                                                  vocab=_fixture_vocab(replay, mode))
     floor = _load_floor(noise_floor_path, reference_path, mode, fixture_sha, replay)
-    test_cases, selection_summary, fixture = _select_cases(mode, target_test_ids, replay, out, warm=depth_warm)
+    tier = presets.depth_tier(preset) if preset else "base"
+    test_cases, selection_summary, fixture = _select_cases(mode, target_test_ids, replay, out, warm=depth_warm,
+                                                           tier=tier)
     parallel_cfg, streams = None, None
     if parallel is not None:
         streams, resolved_streams = parallel_mod.build_streams(test_cases, parallel, parallel_streams)
@@ -1053,7 +1059,7 @@ def run_benchmark(mode, target_test_ids=None,
     if suite_cap:  # the suite's own cap: every request sends max_tokens (cases/depth.py, canary.py, vision.py)
         request_settings["max_tokens"] = suite_cap
     answer_seconds = _suite_answer_seconds(mode, thinking)
-    selection = _replay_selection(replay, own_compaction)
+    selection = _replay_selection(replay, own_compaction, mode, tier)
     run_started = datetime.now()
     eff_states_dir = states_dir or paths.default_states_dir()
     targets, resume_plan, mf_state = _init_manifest(

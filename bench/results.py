@@ -1455,6 +1455,8 @@ def selection_text(sel):
         parts.append("no subagents")
     if sel.get("turns"):
         parts.append("requests %s-%s" % tuple(sel["turns"]))
+    if sel.get("depth_tier"):
+        parts.append("depth tier %s" % sel["depth_tier"])
     if sel.get("own_compaction"):
         parts.append("own compaction summary")
     return ", ".join(parts) or "full"

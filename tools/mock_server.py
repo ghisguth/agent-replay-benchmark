@@ -84,7 +84,7 @@ NO_VISION_ERROR = {"error": {"code": 500, "type": "server_error", "message": (
 IMAGE_MAGIC = {"image/png": PNG_MAGIC, "image/jpeg": JPEG_MAGIC}
 
 
-def _models(flavor):
+def _models(flavor, n_ctx=N_CTX):
     owner = {"llamacpp": "llamacpp", "splash": "splash", "kapitsa": "nace", "mtplx": "mtplx", "ollama": "library",
              "lmstudio": "organization_owner", "omlx": "omlx", "mlx-dspark": "mlx-dspark"}.get(flavor, "mock")
     entry = {"id": MODEL, "object": "model", "created": 0, "owned_by": owner}
@@ -94,7 +94,7 @@ def _models(flavor):
     elif flavor == "mlx_lm":
         entry = {"id": MLX_LM_ID, "object": "model", "created": 0}
     elif flavor == "llamacpp":
-        entry["meta"] = {"n_ctx": N_CTX}
+        entry["meta"] = {"n_ctx": n_ctx}
     elif flavor == "ollama":
         pass
     elif flavor == "lmstudio":
@@ -105,16 +105,16 @@ def _models(flavor):
             "compatibility_type": "mlx",
             "quantization": "4bit",
             "state": "loaded",
-            "max_context_length": N_CTX,
-            "loaded_context_length": N_CTX,
+            "max_context_length": n_ctx,
+            "loaded_context_length": n_ctx,
         })
     else:
-        entry["max_model_len"] = N_CTX
+        entry["max_model_len"] = n_ctx
     return {"object": "list", "data": [entry]}
 
 
-def _routes(flavor):
-    routes = {"/v1/models": _models(flavor), "/health": {"status": "ok"}}
+def _routes(flavor, n_ctx=N_CTX):
+    routes = {"/v1/models": _models(flavor, n_ctx), "/health": {"status": "ok"}}
     if flavor == "splash":
         routes["/status"] = {
             "schema_version": 8,
@@ -144,7 +144,7 @@ def _routes(flavor):
             "chip": {"name": "Apple M2 Max", "generation": "M2", "family": "M2 Max", "gpu_cores": 38}},
             "models": [{"id": "qwen3.8-27b", "target": "mlx-community/Qwen3.8-27B-4bit", "mode": "dflash", "ready": True}]}
     if flavor == "llamacpp":
-        routes["/props"] = {"default_generation_settings": {"n_ctx": N_CTX}, "total_slots": 1,
+        routes["/props"] = {"default_generation_settings": {"n_ctx": n_ctx}, "total_slots": 1,
                             "model_path": "/models/mock-Q4.gguf", "build_info": "b9999-mock000"}
     if flavor == "ollama":
         routes["/api/version"] = {"version": "0.40.15"}
@@ -169,8 +169,8 @@ def _routes(flavor):
                 "compatibility_type": "mlx",
                 "quantization": "4bit",
                 "state": "loaded",
-                "max_context_length": N_CTX,
-                "loaded_context_length": N_CTX,
+                "max_context_length": n_ctx,
+                "loaded_context_length": n_ctx,
             }]
         }
     return routes
@@ -737,14 +737,16 @@ class MockHandler(BaseHTTPRequestHandler):
 
 def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0, cached_ratio=CACHED_RATIO, chunk=CHUNK,
                 paths_log=None, v0_chat_status=None, drop_stream_end=False, no_usage=False, vary_on=None,
-                stall_ms=0.0, stall_on=None, loop_reasoning=False, speculation=False, breaks=(), no_vision=False):
+                stall_ms=0.0, stall_on=None, loop_reasoning=False, speculation=False, breaks=(), no_vision=False,
+                n_ctx=N_CTX):
     mock = SimpleNamespace(
         flavor=flavor, delay=delay, log=log, cached_ratio=cached_ratio, chunk=chunk, paths_log=paths_log,
         v0_chat_status=v0_chat_status, drop_stream_end=drop_stream_end, no_usage=no_usage, vary_on=vary_on,
         stall_ms=stall_ms, stall_on=stall_on, loop_reasoning=loop_reasoning, speculation=speculation,
         breaks=frozenset(breaks or ()),  # BREAK_NAMES: the case answers that are deliberately wrong
         no_vision=no_vision,  # refuse image input as llama.cpp does without --mmproj
-        routes=_routes(flavor),
+        n_ctx=n_ctx,  # the context the discovery routes report, so a test can run sizes above the default
+        routes=_routes(flavor, n_ctx),
         in_flight={},  # flavor mtplx: response id -> prefill_state (or None), what /v1/mtplx/snapshot lists
         lock=threading.Lock(), state={"req_count": 0, "active": 0, "max_in_flight": 0})
     handler = type("H", (MockHandler,), {
@@ -770,6 +772,8 @@ def main(argv=None):
                     help="flavor mtplx: share of the prompt that is cached (default %(default)s)")
     ap.add_argument("--chunk", type=int, default=CHUNK, metavar="TOKENS",
                     help="flavor mtplx: prefill chunk size (default %(default)s)")
+    ap.add_argument("--n-ctx", type=int, default=N_CTX, metavar="TOKENS",
+                    help="context window the discovery routes report (default %(default)s)")
     ap.add_argument("--paths-log", metavar="FILE", help="append `METHOD /path` of every request (GET and POST)")
     ap.add_argument("--v0-chat-status", type=int, metavar="CODE",
                     help="answer POST /api/v0/chat/completions with this HTTP status (e.g. 404: an LM Studio without it)")
@@ -801,7 +805,8 @@ def main(argv=None):
                         paths_log=args.paths_log, v0_chat_status=args.v0_chat_status,
                         drop_stream_end=args.drop_stream_end, no_usage=args.no_usage, vary_on=args.vary_on,
                         stall_ms=args.stall_ms, stall_on=args.stall_on, loop_reasoning=args.loop_reasoning,
-                        speculation=args.speculation, breaks=args.breaks, no_vision=args.no_vision)
+                        speculation=args.speculation, breaks=args.breaks, no_vision=args.no_vision,
+                        n_ctx=args.n_ctx)
     print("listening on http://127.0.0.1:%d/v1" % httpd.server_address[1], flush=True)
     try:
         httpd.serve_forever()

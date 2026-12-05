@@ -455,6 +455,97 @@ class EndToEnd(unittest.TestCase):
         for q in sent:
             self.assertIs(False, (q.get("chat_template_kwargs") or {}).get("enable_thinking"), q)
 
+    def test_depth_1m_lists_every_size_and_skips_what_does_not_fit(self):
+        # The 1m tier is the 11 sizes at 50% only. The shipped mock reports a 65536 context: the sizes from 128k up
+        # are SKIP rows with the reason, never filtered out of the selection, and the Depth table lists them.
+        srv = self.server()
+        state = self.path("depth-1m.jsonl")
+        r = self.run_ok(srv, "--preset", "depth-1m", "--report-format", "markdown", "--state-file", state)
+        recs = read_state(state)
+        header = recs[0]
+        self.assertEqual((header["suite"], header["preset"]), ("depth", "depth-1m"))
+        self.assertEqual(header["selection"], {"max_context": None, "no_subagents": False, "turns": None,
+                                               "depth_tier": "1m"})
+        results = of_type(recs, "result")
+        self.assertEqual([x["id"] for x in results],
+                         ["DP_%sK_P50" % s for s in ("008", "016", "032", "064", "128", "192", "256", "384",
+                                                     "512", "768", "1024")])
+        ran = [x["id"] for x in results if x["eval_result"] != "SKIP"]
+        self.assertEqual(ran, ["DP_008K_P50", "DP_016K_P50", "DP_032K_P50", "DP_064K_P50"], ran)
+        skipped = {x["id"]: x["fail_reason"] for x in results if x["eval_result"] == "SKIP"}
+        self.assertEqual(len(skipped), 7)
+        for tid, reason in skipped.items():
+            self.assertIn("ctx 65536", reason, tid)
+        self.assertIn("### Depth", r.stdout)
+        self.assertIn("| **1M**", r.stdout)  # the table lists every size up to 1M
+        self.assertNotIn("DW_", r.stdout)  # no probes without --depth-warm
+
+    def test_depth_1m_full_lists_all_33_cases(self):
+        srv = self.server()
+        state = self.path("depth-1m-full.jsonl")
+        self.run_ok(srv, "--preset", "depth-1m-full", "--state-file", state)
+        recs = read_state(state)
+        self.assertEqual(recs[0]["selection"]["depth_tier"], "1m-full")
+        results = of_type(recs, "result")
+        self.assertEqual(len(results), 33)
+        ran = [x for x in results if x["eval_result"] != "SKIP"]
+        self.assertEqual(len(ran), 12)  # 8k, 16k, 32k, 64k at three positions; the rest SKIP on the 65536 mock
+
+    def test_depth_1m_passes_all_eleven_on_a_large_context_server(self):
+        srv = self.server(extra=("--n-ctx", "1572864"))
+        state = self.path("depth-1m-big.jsonl")
+        r = self.run_ok(srv, "--preset", "depth-1m", "--report-format", "markdown", "--state-file", state)
+        recs = read_state(state)
+        self.assertEqual(recs[0]["selection"]["depth_tier"], "1m")
+        results = of_type(recs, "result")
+        self.assertEqual(len(results), 11)
+        self.assertEqual([x["eval_result"] for x in results], ["PASS"] * 11, results)
+        self.assertIn("| **1M**", r.stdout)
+
+    def test_depth_warm_interleaves_the_1m_tier_probes(self):
+        srv = self.server()
+        state = self.path("depth-1m-warm.jsonl")
+        self.run_ok(srv, "--preset", "depth-1m", "--depth-warm", "--state-file", state)
+        ids = [x["id"] for x in of_type(read_state(state), "result")]
+        self.assertEqual(len(ids), 22)  # every size, cold case and its cached probe
+        self.assertEqual(ids[:4], ["DP_008K_P50", "DW_008K_P50", "DP_016K_P50", "DW_016K_P50"])
+        self.assertIn("DW_1024K_P50", ids)  # the probe family covers the whole tier
+
+    def test_resume_of_a_depth_1m_run_sends_only_the_missing_ids(self):
+        # The preset comes back from the header's recorded argv, so the resumed run selects the 1m tier again and
+        # sends only the ids the interrupted run never finished.
+        srv = self.server(delay=0.3, extra=("--n-ctx", "1572864"))
+        state = self.path("depth-1m-resume.jsonl")
+        proc = subprocess.Popen([sys.executable, CLI, "--endpoint", srv.url, "--preset", "depth-1m",
+                                 "--state-file", state],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                env=ENV)
+        try:
+            deadline = time.time() + 60
+            while time.time() < deadline and proc.poll() is None:
+                if os.path.exists(state) and len(of_type(read_state(state), "result")) >= 2:
+                    break
+                time.sleep(0.05)
+            self.assertIsNone(proc.poll(), "the run ended before it could be interrupted")
+            proc.send_signal(signal.SIGINT)
+            proc.communicate(timeout=30)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        graded = {r["id"] for r in of_type(read_state(state), "result") if not r.get("error")}
+        self.assertTrue(2 <= len(graded) < 11, graded)
+        before = len(srv.all_requests())  # depth requests carry no tools, so count every logged request
+        r = cli("--resume", state, "--endpoint", srv.url)
+        self.assertEqual(r.returncode, 0, r.stdout[-1500:] + r.stderr[-1500:])
+        recs = read_state(state)
+        final = {}
+        for rec in of_type(recs, "result"):
+            final[rec["id"]] = rec
+        self.assertEqual(len(final), 11)  # the whole tier: the resume sent the missing ids
+        sent = [q for q in srv.all_requests()[before:] if q.get("max_tokens") == 64]  # the warm-up asks with 256
+        self.assertEqual(len(sent), 11 - len(graded))
+        self.assertEqual(of_type(recs, "end")[-1]["cases"], 11)
+
     def test_depth_warm_cache_hit_is_a_warn_with_the_code_still_found(self):
         # The mtplx mock reports most of the prompt cached: a cold depth case measured on it is a bad prefill
         # measurement, which is a WARN with a note, while the Depth table still shows the needle found.

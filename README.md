@@ -110,6 +110,8 @@ gives; on another fixture a preset replays however many requests match its rule 
 | `sanity` | 10 generic cases (format, JSON, tools, math, recall) | 10 | – | does the model work at all |
 | `toolcall` | 16 tool-call cases (exact arguments, schema, restraint, results) | 16 | – | does the tool path work |
 | `depth` | 18 generated needle cases, 8k–192k nominal, one cold prefill each | 18 | – | recall at depth, cold prefill speed |
+| `depth-1m` | 11 generated needle cases, 8k–1M nominal, needle at 50%, one cold prefill each | 11 | – | recall at depth, cold prefill to 1M |
+| `depth-1m-full` | 33 generated needle cases, 8k–1M nominal at 10/50/90%, one cold prefill each | 33 | – | the whole depth curve to 1M |
 | `math` | 30 GSM8K-Platinum arithmetic cases, 20 base and 10 hard | 30 | – | quant-degradation canary |
 | `reasoning` | 30 BIG-Bench-Hard logic cases, 20 base and 10 hard | 30 | – | quant-degradation canary |
 | `canary` | 60 cases, math plus reasoning, base and hard tier | 60 | – | quant-degradation canary in a minute or two |
@@ -121,6 +123,12 @@ Cases 01-20 of each domain are the base tier and 21-30 the hard tier (the longes
 puzzles and multistep arithmetic); the report shows a row per domain and tier. Every answer is capped at 8192 tokens
 whatever `--thinking` says: 0.2.1 results at the 4096 cap are not comparable for cases that were cut off. See
 [docs/fixtures.md](docs/fixtures.md#math-reasoning-and-canary-suites).
+
+`depth` has two larger tiers as presets: `depth-1m` (the eleven sizes from 8k to 1M, needle at 50% only) and
+`depth-1m-full` (all thirty-three cases). A size above the server's context stays a SKIP row, never filtered out of
+the selection. Nominal sizes send about 77% of their tokens on Qwen-style tokenizers, so "1M" is about 770k real
+tokens; at ~800 tok/s prefill `depth-1m` takes about an hour and `depth-1m-full` about three. See
+[docs/fixtures.md](docs/fixtures.md#depth-suite).
 
 A canary, math or reasoning run also finds a shipped high-precision run of the same model family in
 `fixtures/baselines/` by itself and reports how many more output tokens it spends: `Tok x` and `>1.5x` columns, a

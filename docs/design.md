@@ -9,14 +9,16 @@ the rules and the invariants; this page keeps the reasons and the details.
   graded by validators, no replay), `toolcall` (sixteen generic tool-call cases graded by validators, no replay),
   `math`, `reasoning` and `canary` (thirty GSM8K-Platinum, thirty BIG-Bench-Hard and both: exact `FINAL:` answers,
   saturated quant-degradation checks, no replay; `bench/cases/canary.py`, data from `tools/build_canary_data.py`),
-  `depth` (eighteen generated needle prompts from 8k to 192k nominal tokens, graded on the planted code, no replay;
-  sizes are character-count estimates, 3.2 chars per token with digits under 6% of the haystack, and
-  `--max-context` skips the ones that do not fit), `coding` (replay
+  `depth` (eighteen generated needle prompts from 8k to 192k nominal tokens — eleven up to 1M with
+  `--preset depth-1m`, thirty-three with `--preset depth-1m-full` — graded on the planted code, no replay; sizes are
+  character-count estimates, 3.2 chars per token with digits under 6% of the haystack, and `--max-context` skips the
+  ones that do not fit), `coding` (replay
   `fixtures/conv-3.json.gz`, 470 requests), `judge` (one recorded match-judge case, `fixtures/judge.json.gz`);
   `--fixture NAME|FILE` overrides the suite's fixture (a name is a file in `fixtures/` without its suffix), and with
   `--state` names the saved run's fixture. `--preset NAME` (quickstart = coding turns 1-5, small, medium, large = the
-  default, xlarge, compaction, main, full, judge, smoke, sanity, toolcall, depth) is a named set of suite and
-  selection options (`bench/presets.py`). `--list-fixtures` prints the fixtures `fixtures/` holds, with what each one
+  default, xlarge, compaction, main, full, judge, smoke, sanity, toolcall, depth, depth-1m, depth-1m-full) is a
+  named set of suite and selection options (`bench/presets.py`). `--list-fixtures` prints the fixtures `fixtures/`
+  holds, with what each one
   is. One send per case, results keyed by case id. Servers: `--endpoint URL` (repeatable, `http(s)://host:port/v1`,
   default `http://localhost:8080/v1`), `--model SUBSTRING` filter, `--first-model`, `--api-key KEY`. `--discover`
   (alias `--list`) probes servers and prints models, quant, context, version, device and prefill-progress support

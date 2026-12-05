@@ -690,5 +690,24 @@ class LargeTier(unittest.TestCase):
             depth.built().clear()
 
 
+class Tiers(unittest.TestCase):
+    """The three depth tiers: base is the 18-case default, 1m the 11 sizes at 50% only, 1m-full all 33 cases."""
+
+    def test_tiers_map_sizes_and_positions(self):
+        self.assertEqual(depth.DEPTH_TIERS["base"], (depth.BASE_SIZES, depth.POSITIONS))
+        self.assertEqual(depth.DEPTH_TIERS["1m"], (depth.SIZES, (50,)))
+        self.assertEqual(depth.DEPTH_TIERS["1m-full"], (depth.SIZES, depth.POSITIONS))
+
+    def test_case_ids_and_counts_per_tier(self):
+        self.assertEqual(depth.case_count(), 18)
+        self.assertEqual(depth.case_count(tier="1m"), 11)
+        self.assertEqual(depth.case_count(tier="1m-full"), 33)
+        self.assertEqual(depth.case_ids(tier="1m"),
+                         ["DP_%sK_P50" % s for s in ("008", "016", "032", "064", "128", "192", "256", "384",
+                                                     "512", "768", "1024")])
+        self.assertEqual(len(depth.case_ids(warm=True, tier="1m")), 22)
+        self.assertEqual(len(depth.case_ids(tier="1m-full")), 33)
+
+
 if __name__ == "__main__":
     unittest.main()

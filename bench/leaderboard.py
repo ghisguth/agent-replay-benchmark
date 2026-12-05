@@ -22,6 +22,7 @@ from . import fmt as F
 from . import reference as ref
 from . import results as R
 from . import stats as S
+from .cases import depth as depth_cases
 from .report import Cell, Line, Note, Table
 from .utils import UserError, add_new, is_gz_twin, is_state_name, open_state_text, state_files
 
@@ -181,6 +182,16 @@ def canonical_suite(header):
     return utils.SUITE_ALIASES.get(suite, suite)
 
 
+def header_depth_tier(header):
+    """The depth tier a header's run belongs to: the selection's `depth_tier` when it records one, "base" for any
+    other depth run, and None for every other suite."""
+    suite = canonical_suite(header)
+    if not utils.same_suite(suite, depth_cases.SUITE):
+        return None
+    sel = (header or {}).get("selection")
+    return (sel.get("depth_tier") if isinstance(sel, dict) else None) or "base"
+
+
 def _preset_norm_selection(preset_name):
     """Return normalized ``(max_context, no_subagents, turns_tuple)`` for a known preset, or ``None``."""
     p = presets.PRESETS.get(preset_name)
@@ -216,17 +227,20 @@ def selection_dict(norm_sel):
     }
 
 
-def matching_preset(suite, norm_sel, runs):
-    """Return matching preset name for ``(suite, norm_sel)``, preferring a preset named in ``runs``."""
+def matching_preset(suite, norm_sel, tier, runs):
+    """Return matching preset name for ``(suite, norm_sel, tier)``, preferring a preset named in ``runs``. A preset
+    matches only when its depth tier equals ``tier``; a non-depth suite (``tier`` None) matches as it always did."""
+    def fits(name):
+        p = presets.PRESETS[name]
+        psuite = utils.SUITE_ALIASES.get(p["suite"], p["suite"])
+        return (psuite == suite and _preset_norm_selection(name) == norm_sel
+                and (tier is None or presets.depth_tier(name) == tier))
     for r in runs:
         p = r["header"].get("preset")
-        if p in presets.PRESETS:
-            psuite = utils.SUITE_ALIASES.get(presets.PRESETS[p]["suite"], presets.PRESETS[p]["suite"])
-            if psuite == suite and _preset_norm_selection(p) == norm_sel:
-                return p
-    for name, p in presets.PRESETS.items():
-        psuite = utils.SUITE_ALIASES.get(p["suite"], p["suite"])
-        if psuite == suite and _preset_norm_selection(name) == norm_sel:
+        if p in presets.PRESETS and fits(p):
+            return p
+    for name in presets.PRESETS:
+        if fits(name):
             return name
     return None
 
@@ -259,17 +273,18 @@ def sampling_text(header):
 
 
 def group_key(header):
-    """Return comparability grouping key ``(canonical_suite, fixture_sha256, normalized_selection,
+    """Return comparability grouping key ``(canonical_suite, fixture_sha256, normalized_selection, depth_tier,
     own_compaction, token_cap)`: runs are ranked only against runs of the same condition
     (`bench.state.own_compaction_flag` is the one reader of the flag; a run that continued on its own summary is not
     comparable with one that continued on the recorded one). `token_cap` is the header's `request.max_tokens` for a
     case suite (a canary run at the 4096 cap and one at 8192 are different sets) and None for a replay run or a
-    header that records none."""
+    header that records none. `depth_tier` separates the depth tiers (see header_depth_tier)."""
     fx = (header or {}).get("fixture")
     sha = fx.get("sha256") if isinstance(fx, dict) else None
     suite = canonical_suite(header)
     cap = ((header or {}).get("request") or {}).get("max_tokens") if utils.is_case_suite(suite) else None
-    return (suite, sha, normalize_selection(header), state.own_compaction_flag(header), cap)
+    return (suite, sha, normalize_selection(header), header_depth_tier(header), state.own_compaction_flag(header),
+            cap)
 
 
 def _run_model_label(header):
@@ -554,7 +569,7 @@ def build_leaderboard(state_paths, sort_key="quality", latest=False, common=Fals
     groups = []
     any_ref_match = False
     for gkey, group_runs in grouped.items():
-        suite, sha, norm_sel, own, cap = gkey
+        suite, sha, norm_sel, tier, own, cap = gkey
         g_runs = filter_latest(group_runs) if latest else group_runs
         max_req = max(len(r["results"]) for r in g_runs)
         min_req = min(len(r["results"]) for r in g_runs)
@@ -579,12 +594,15 @@ def build_leaderboard(state_paths, sort_key="quality", latest=False, common=Fals
              for r in g_runs if isinstance(r["header"].get("fixture"), dict) and r["header"]["fixture"].get("file")),
             None,
         )
-        preset = matching_preset(suite, norm_sel, g_runs)
+        preset = matching_preset(suite, norm_sel, tier, g_runs)
+        group_sel = dict(selection_dict(norm_sel), own_compaction=True) if own else selection_dict(norm_sel)
+        if tier and tier != "base":  # the 1m tiers record their tier in the group's selection
+            group_sel["depth_tier"] = tier
         groups.append({
             "suite": suite,
             "preset": preset,
             "fixture": {"file": fx_file, "sha256": sha} if (fx_file or sha) else None,
-            "selection": dict(selection_dict(norm_sel), own_compaction=True) if own else selection_dict(norm_sel),
+            "selection": group_sel,
             "max_tokens": cap,
             "mode_requests": len(common_ids) if common else len(mode_ids),
             "max_requests": max_req,

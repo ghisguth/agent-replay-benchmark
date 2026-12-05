@@ -731,6 +731,71 @@ class LeaderboardResolutionAndCliValidation(unittest.TestCase):
         self.assertIn("does not match any loaded run", err_ref)
 
 
+class DepthTierGrouping(unittest.TestCase):
+    """The depth tiers are different conditions: group_key carries the tier, matching_preset names the tier's
+    preset, and only the 1m tiers put depth_tier in the group's selection."""
+
+    @staticmethod
+    def _header(preset, selection):
+        return {"suite": "depth", "preset": preset, "selection": selection, "request": {"max_tokens": 64}}
+
+    @staticmethod
+    def _run(preset, selection, rid):
+        return {"path": preset + ".jsonl", "header": DepthTierGrouping._header(preset, selection),
+                "results": {rid: {"id": rid, "eval_result": "PASS", "prompt_tokens": 8000, "cached_tokens": 0,
+                                  "tokens": 5, "ttft_ms": 100, "total_ms": 200, "native_decode_tps": 50.0,
+                                  "native_prefill_tps": 900.0, "fail_reason": "", "matches_recorded": True,
+                                  "in_line": True, "text": "AMBER-4417-HERON", "tool_calls": [],
+                                  "tool_names": [], "finish_reason": "stop"}},
+                "end": {"cases": 1}, "interrupted": False, "order": (0, 0)}
+
+    def test_group_key_carries_the_depth_tier(self):
+        base = self._header("depth", None)
+        one_m = self._header("depth-1m", {"max_context": None, "no_subagents": False, "turns": None,
+                                           "depth_tier": "1m"})
+        full = self._header("depth-1m-full", {"max_context": None, "no_subagents": False, "turns": None,
+                                              "depth_tier": "1m-full"})
+        keys = [leaderboard.group_key(h) for h in (base, one_m, full)]
+        self.assertEqual(len(set(keys)), 3)  # three groups, and the base run's key differs from the tiers'
+        self.assertEqual([k[3] for k in keys], ["base", "1m", "1m-full"])
+        self.assertIsNone(leaderboard.group_key({"suite": "coding", "selection": {}})[3])
+
+    def test_matching_preset_names_the_tiers(self):
+        norm = (None, False, None)
+        runs = [{"header": self._header("depth-1m", {"depth_tier": "1m"})},
+                {"header": self._header("depth-1m-full", {"depth_tier": "1m-full"})},
+                {"header": self._header("depth", None)}]
+        self.assertEqual(leaderboard.matching_preset("depth", norm, "1m", runs), "depth-1m")
+        self.assertEqual(leaderboard.matching_preset("depth", norm, "1m-full", runs), "depth-1m-full")
+        self.assertEqual(leaderboard.matching_preset("depth", norm, "base", runs), "depth")
+        # a non-depth suite keeps naming its preset, tier argument or not
+        self.assertEqual(leaderboard.matching_preset("coding", (131072, True, None), None,
+                                                     [{"header": {"preset": "large"}}]), "large")
+
+    def test_group_selection_carries_the_tier_only_for_the_1m_tiers(self):
+        runs = [self._run("depth", None, "DP_008K_P50"),
+                self._run("depth-1m", {"max_context": None, "no_subagents": False, "turns": None,
+                                       "depth_tier": "1m"}, "DP_008K_P50"),
+                self._run("depth-1m-full", {"max_context": None, "no_subagents": False, "turns": None,
+                                            "depth_tier": "1m-full"}, "DP_008K_P50")]
+        with mock.patch.object(leaderboard, "load_runs", return_value=runs):
+            board = leaderboard.build_leaderboard(["unused"])
+        by_preset = {g["preset"]: g for g in board["groups"]}
+        self.assertEqual(set(by_preset), {"depth", "depth-1m", "depth-1m-full"})
+        self.assertNotIn("depth_tier", by_preset["depth"]["selection"])
+        self.assertEqual(by_preset["depth-1m"]["selection"]["depth_tier"], "1m")
+        self.assertEqual(by_preset["depth-1m-full"]["selection"]["depth_tier"], "1m-full")
+
+    def test_the_shipped_depth_sample_groups_as_the_base_tier(self):  # passes-at-base: base grouping unchanged
+        samples = os.path.join(ROOT, "fixtures", "samples")
+        paths = [p for p in leaderboard.resolve_paths([samples]) if "depth" in os.path.basename(p)]
+        board = leaderboard.build_leaderboard(paths)
+        self.assertEqual(len(board["groups"]), 1)
+        group = board["groups"][0]
+        self.assertEqual((group["suite"], group["preset"]), ("depth", "depth"))
+        self.assertNotIn("depth_tier", group["selection"])
+
+
 class LeaderboardShippedStates(unittest.TestCase):
     def setUp(self):
         self.addCleanup(lambda: report.configure("tui", io.StringIO()))

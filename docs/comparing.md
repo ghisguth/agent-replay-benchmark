@@ -371,7 +371,9 @@ preset produces an error.
 - `--max-context LIMIT`: Filter turns that fit within this context limit (choices: `32k`, `64k`, `128k`, `236k`, `full`,
   or an integer token count; k = 1024). Requests needing more prompt tokens plus a 4096-token reserve are omitted. With
   `--suite depth` it skips the generated sizes above the limit the same way, with a 512-token reserve while thinking
-  is off (see the depth suite).
+  is off (see the depth suite). The larger depth tiers are presets: `--preset depth-1m` (the eleven sizes from 8k to
+  1M, needle at 50%) and `--preset depth-1m-full` (all thirty-three cases); `--max-context` with them still SKIPs the
+  sizes that do not fit instead of dropping them.
 - `--no-subagents`: Replay only main agent requests, skipping subagent turns.
 - `--turns A-B`: Replay requests A through B (inclusive, 1-based index).
 - `--test ID`: Run a specific case of a case suite by id (not with replay suites). A selection of only `DP_`/`DW_` ids

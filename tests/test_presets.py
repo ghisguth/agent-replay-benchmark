@@ -3,6 +3,7 @@
     python3 -m unittest tests.test_presets
 """
 
+import argparse
 import contextlib
 import io
 import json
@@ -382,6 +383,38 @@ class Resume(unittest.TestCase):
             self.assertIn("--preset: recorded none, given full", err)
             _, err, code = run_code("--resume", self.path)  # a file written before presets still resumes
             self.assertEqual(code, 0, err)
+
+
+class DepthTiers(unittest.TestCase):
+    """The depth tiers are presets: depth (base, 18 cases), depth-1m (11 sizes at 50%) and depth-1m-full (33)."""
+
+    def test_depth_tier_of_each_preset(self):
+        from bench import presets
+        self.assertEqual(presets.depth_tier("depth"), "base")
+        self.assertEqual(presets.depth_tier("depth-1m"), "1m")
+        self.assertEqual(presets.depth_tier("depth-1m-full"), "1m-full")
+        self.assertEqual(presets.depth_tier("large"), "base")  # any non-depth preset reads as base
+
+    def test_preset_sizes_and_max_context(self):
+        for name, n in (("depth", 18), ("depth-1m", 11), ("depth-1m-full", 33)):
+            p = replay_bench.PRESETS[name]
+            self.assertEqual(p["suite"], "depth", name)
+            self.assertEqual(p["max_context"], "full", name)  # the tier's ids are the selection, not a context limit
+            self.assertEqual(replay_bench.preset_size(name)[0], n, name)
+
+    def test_help_table_shows_the_tier_counts(self):
+        table = replay_bench.presets_help()
+        for name, n in (("depth", "18"), ("depth-1m", "11"), ("depth-1m-full", "33")):
+            row = next(ln for ln in table.splitlines()
+                       if ln.strip().split() and ln.strip().split()[0] == name)
+            self.assertIn(n, row.split(), name)
+
+    def test_max_context_lays_under_a_depth_tier_preset(self):
+        from bench import presets
+        ns = argparse.Namespace(suite=None, preset="depth-1m", fixture=None, max_context=32768,
+                                no_subagents=False, turns=None)
+        preset, suite, mc, no_sub, turns = presets.resolve_selection(ns)
+        self.assertEqual((preset, suite, mc, no_sub, turns), ("depth-1m", "depth", 32768, False, None))
 
 
 if __name__ == "__main__":

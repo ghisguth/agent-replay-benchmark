@@ -137,6 +137,24 @@ PRESETS = {
         "what": "18 generated needle cases, 8k to 192k nominal, one cold prefill each",
         "use": "recall at depth and the cold prefill speed curve",
     },
+    "depth-1m": {
+        "suite": "depth",
+        "max_context": "full",
+        "no_subagents": False,
+        "turns": None,
+        "depth_tier": "1m",
+        "what": "11 generated needle cases, 8k to 1M nominal, needle at 50%, one cold prefill each",
+        "use": "recall and cold prefill out to a 1M-context server",
+    },
+    "depth-1m-full": {
+        "suite": "depth",
+        "max_context": "full",
+        "no_subagents": False,
+        "turns": None,
+        "depth_tier": "1m-full",
+        "what": "33 generated needle cases, 8k to 1M nominal at 10/50/90%, one cold prefill each",
+        "use": "the whole depth curve out to a 1M-context server",
+    },
     "math": {
         "suite": "math",
         "max_context": "full",
@@ -263,7 +281,7 @@ def preset_size(name, fixture_path=None):
     `fixture_path` (default: the suite's own fixture)."""
     p = PRESETS[name]
     if p["suite"] in CASE_SUITES:
-        return case_count(p["suite"]), None  # not select_cases: a depth suite builds its prompts on use
+        return case_count(p["suite"], depth_tier(name)), None  # a depth suite builds its prompts on use
     fx = _get_fixture(_fixture_path(name, fixture_path))
     if fx is not None:
         mc = parse_max_context(p["max_context"])
@@ -274,6 +292,12 @@ def preset_size(name, fixture_path=None):
         top = ("%.1fk" % (top_tok / 1024)) if top_tok else None
         return len(sel), top
     return 0, None
+
+
+def depth_tier(preset):
+    """The depth tier a preset runs: its `depth_tier` key, or "base" for any preset without one (every non-depth
+    preset reads as base)."""
+    return (PRESETS.get(preset) or {}).get("depth_tier") or "base"
 
 
 def parse_preset(value):

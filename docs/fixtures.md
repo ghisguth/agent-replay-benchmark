@@ -153,6 +153,12 @@ without `--suite depth`. Temperature defaults to 0 as for the other case suites,
 4096 instead (a 64-token cap would cut every thinking model off) and its time to first token includes the thinking
 phase; the header's `request.max_tokens` records the value sent.
 
+Two larger tiers are presets: `depth-1m` runs the eleven sizes from 8k to 1M with the needle at 50% only, and
+`depth-1m-full` all thirty-three cases (10%, 50% and 90%). A size above the server's context stays a SKIP row, never
+filtered out of the selection. Nominal sizes send about 77% of their tokens on Qwen-style tokenizers, so "1M" is
+about 770k real tokens: at ~800 tok/s prefill `depth-1m` takes about an hour and `depth-1m-full` about three (the
+prefill ceilings are sized for a 100 tok/s server, so a slower one is not cut off).
+
 **The sizes are nominal.** There is no tokenizer in the standard library, so a prompt is sized by characters at
 3.2 characters per token, 10% under the nominal size, and the table reports the prompt tokens the server
 actually sent back. The ratio is below the usual 3.5 because some tokenizers (Qwen) count one token per digit, so

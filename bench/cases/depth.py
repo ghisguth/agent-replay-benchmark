@@ -78,6 +78,14 @@ SIZES = BASE_SIZES + (262144, 393216, 524288, 786432,
                       1048576)  # + the large tier up to 1M (the depth-1m presets); nominal prompt tokens, k = 1024
 POSITIONS = (10, 50, 90)  # where the needle line sits, as a fraction of the text
 
+# The three tiers the depth presets run: base is the default 18-case selection, 1m the 11 sizes at 50% only,
+# 1m-full all 33 cases. A context limit never filters a size out of a tier: it is a SKIP row at run time.
+DEPTH_TIERS = {
+    "base": (BASE_SIZES, POSITIONS),
+    "1m": (SIZES, (50,)),
+    "1m-full": (SIZES, POSITIONS),
+}
+
 COLD_CODE, WARM_CODE = "DP", "DW"  # the id prefixes: DP_008K_P10, and its cached probe DW_008K_P10
 ID_RE = re.compile(r"^(DP|DW)_(\d{3,4})K_P(\d{2})$")  # 1024K is four digits; every shipped id is three
 
@@ -318,20 +326,21 @@ def is_warm_id(tid):
     return bool(parsed and parsed[2])
 
 
-def case_ids(warm=False):
-    """All the ids of the default (base tier) family, or both families, cold then its probe, in run order."""
+def case_ids(warm=False, tier="base"):
+    """All the ids of the tier's family (or both families, cold then its probe, in run order)."""
+    sizes, positions = DEPTH_TIERS[tier]
     out = []
-    for size in BASE_SIZES:
-        for position in POSITIONS:
+    for size in sizes:
+        for position in positions:
             out.append(case_id(size, position))
             if warm:
                 out.append(case_id(size, position, warm=True))
     return out
 
 
-def case_count(warm=False):
-    """How many cases the family has, without building any of them."""
-    return len(case_ids(warm))
+def case_count(warm=False, tier="base"):
+    """How many cases the tier's family has, without building any of them."""
+    return len(case_ids(warm, tier))
 
 
 _MEMO = {}

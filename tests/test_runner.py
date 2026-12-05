@@ -221,5 +221,19 @@ class AnswerClock(unittest.TestCase):
         self.assertIs(runner._case_for_send(SimpleNamespace(answer_seconds=None), plain), plain)
 
 
+class DepthTierSelection(unittest.TestCase):
+    """A depth-1m run records its tier in the header's selection, so the leaderboard groups it apart from the base
+    run; a base depth run records what it records today (None), and a replay run keeps its own selection."""
+
+    def test_replay_selection_records_the_depth_tier(self):
+        self.assertIsNone(runner._replay_selection(None, None, "depth", "base"))
+        for tier in ("1m", "1m-full"):
+            self.assertEqual(runner._replay_selection(None, None, "depth", tier),
+                             {"max_context": None, "no_subagents": False, "turns": None, "depth_tier": tier})
+        self.assertIsNone(runner._replay_selection(None, None, "smoke", "1m"))  # the tier is the depth suite's
+        sel = {"max_context": 128000, "no_subagents": True, "turns": [1, 5]}
+        self.assertEqual(runner._replay_selection(sel, None, "coding", "base"), dict(sel))
+
+
 if __name__ == "__main__":
     unittest.main()
