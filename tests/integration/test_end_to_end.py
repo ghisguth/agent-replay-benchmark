@@ -344,7 +344,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual({x["eval_result"] for x in rest}, {"SKIP"})
         self.assertTrue(all(x["fail_reason"] == "not sent: DP_008K_P10 reasoned with thinking off (64 of 64 tokens); "
                                                 "run with --thinking on" for x in rest), rest[0])
-        self.assertEqual(len(srv.all_requests()), 2)  # the warm-up and one case, not eighteen
+        # The warm-up and one case, not eighteen: the token-count probe of the first case carries no stream.
+        self.assertEqual(len([q for q in srv.all_requests() if q.get("stream")]), 2)
         self.assertIn("the cases left are not sent", r.stdout + r.stderr)
 
     def test_depth_runs_the_sizes_that_fit_and_skips_the_rest(self):
@@ -382,8 +383,10 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("Found 50%", r.stdout)
         self.assertIn("\u2713", r.stdout)  # 8k and 16k were found
         self.assertNotIn("DW_", r.stdout)  # no probes without --depth-warm
-        asked = [q for q in srv.all_requests() if (q.get("messages") or [{}])[-1].get("content", "").endswith(
-            "Which handover code appears in the log above? Answer with the code and nothing else.")]
+        asked = [q for q in srv.all_requests()
+                 if q.get("stream")  # the token-count probe of the first case carries no stream
+                 and (q.get("messages") or [{}])[-1].get("content", "").endswith(
+                     "Which handover code appears in the log above? Answer with the code and nothing else.")]
         self.assertEqual(len(asked), 9)  # the nine cases that fit; the warm-up asks something else
         for q in asked:
             self.assertEqual(q.get("max_tokens"), 64, q)
@@ -424,9 +427,11 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(recs[0]["request"]["thinking"], "on")
         ran = [x["id"] for x in of_type(recs, "result") if x["eval_result"] != "SKIP"]
         self.assertEqual(len(ran), 12, ran)  # 8k and 16k, cold and cached; 32k skips with the 4096 reserve
-        asked = [q for q in srv.all_requests() if (q.get("messages") or [{}])[-1].get("content", "").endswith(
-            ("Answer with the code and nothing else.",
-             "repeat only the handover code it contains, on a line of its own."))]
+        asked = [q for q in srv.all_requests()
+                 if q.get("stream")  # the token-count probe of the first case carries no stream
+                 and (q.get("messages") or [{}])[-1].get("content", "").endswith(
+                     ("Answer with the code and nothing else.",
+                      "repeat only the handover code it contains, on a line of its own."))]
         self.assertEqual(len(asked), 12)
         for q in asked:
             self.assertEqual(q.get("max_tokens"), 4096, q)
@@ -450,7 +455,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual([x["eval_result"] for x in results], ["PASS"] * 4, results)
         self.assertIn("### Depth", r.stdout)
         self.assertIn("Cached TTFT p50", r.stdout)
-        sent = [q for q in srv.all_requests() if q.get("max_tokens") == 64]  # the warm-up asks with 256
+        sent = [q for q in srv.all_requests()  # the warm-up asks with 256; the count probe carries no stream
+                if q.get("max_tokens") == 64 and q.get("stream")]
         self.assertEqual(len(sent), 4, sent)
         for q in sent:
             self.assertIs(False, (q.get("chat_template_kwargs") or {}).get("enable_thinking"), q)
@@ -542,9 +548,85 @@ class EndToEnd(unittest.TestCase):
         for rec in of_type(recs, "result"):
             final[rec["id"]] = rec
         self.assertEqual(len(final), 11)  # the whole tier: the resume sent the missing ids
-        sent = [q for q in srv.all_requests()[before:] if q.get("max_tokens") == 64]  # the warm-up asks with 256
+        sent = [q for q in srv.all_requests()[before:]  # the warm-up asks with 256; the count probe no stream
+                if q.get("max_tokens") == 64 and q.get("stream")]
         self.assertEqual(len(sent), 11 - len(graded))
         self.assertEqual(of_type(recs, "end")[-1]["cases"], 11)
+
+    def test_depth_counts_prompts_when_the_server_offers_it(self):
+        # The counting mock answers /count_tokens with the prompt tokens it would report: the fit test works from
+        # the exact count (the SKIP reasons carry no `~`) and the result line stores it next to what the request
+        # cost. --max-context 32k: 8k, 16k and 32k run, 64k up are SKIP rows.
+        srv = self.server(extra=("--count-tokens",))
+        state = self.path("depth-counted.jsonl")
+        r = self.run_ok(srv, "--preset", "depth-1m", "--max-context", "32k", "--report-format", "markdown",
+                        "--state-file", state)
+        self.assertIn("prompt tokens of mock-model: counted by the server (/chat/completions/count_tokens)", r.stderr)
+        results = of_type(read_state(state), "result")
+        ran = [x for x in results if x["eval_result"] != "SKIP"]
+        self.assertEqual([x["id"] for x in ran], ["DP_008K_P50", "DP_016K_P50", "DP_032K_P50"], ran)
+        for x in ran:
+            self.assertEqual(x["prompt_tokens_counted"], x["prompt_tokens"], x)  # the count is what the request costs
+        skipped = {x["id"]: x["fail_reason"] for x in results if x["eval_result"] == "SKIP"}
+        self.assertIn("--max-context 32768", skipped["DP_064K_P50"])
+        for reason in skipped.values():
+            self.assertNotIn("~", reason, reason)  # a counted prompt is exact, not an estimate
+
+    def test_depth_without_a_count_route_keeps_the_estimate(self):
+        srv = self.server()  # no --count-tokens: the route keeps answering 404
+        state = self.path("depth-uncounted.jsonl")
+        r = self.run_ok(srv, "--preset", "depth-1m", "--max-context", "32k", "--report-format", "markdown",
+                        "--state-file", state)
+        self.assertIn("prompt tokens of mock-model: ~ estimate (the server offers no count route)", r.stderr)
+        results = of_type(read_state(state), "result")
+        skipped = {x["id"]: x["fail_reason"] for x in results if x["eval_result"] == "SKIP"}
+        self.assertIn("prompt ~", skipped["DP_064K_P50"])
+        self.assertTrue(all("prompt_tokens_counted" not in x for x in results))
+
+    @POSIX_ONLY  # the live screen needs a terminal: stdout on a pty, as TestParallelOnATerminal forces it
+    def test_depth_prompt_tokens_line_sits_above_the_live_table(self):
+        # The counting mock, --preset depth-1m --max-context 32k, default (tui) report format: the `prompt tokens
+        # of` line comes before the table's top border, and every line between the top and the bottom border is a
+        # box line. stderr stays off the pty: the spinner (stderr-only) would otherwise draw between the rows.
+        srv = self.server(extra=("--count-tokens",))
+        state = self.path("depth-tui.jsonl")
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+        proc = subprocess.Popen([sys.executable, CLI, "--endpoint", srv.url, "--preset", "depth-1m",
+                                 "--max-context", "32k", "--state-file", state],
+                                stdout=slave, stderr=subprocess.DEVNULL, env=ENV)
+        os.close(slave)
+        buf, deadline = b"", time.time() + TIMEOUT
+        try:
+            while time.time() < deadline:
+                ready, _, _ = select.select([master], [], [], 0.5)
+                if ready:
+                    try:
+                        data = os.read(master, 65536)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    buf += data
+                elif proc.poll() is not None:
+                    break
+            proc.wait(timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            os.close(master)
+        self.assertEqual(proc.returncode, 0, buf[-1500:].decode("utf-8", "replace"))
+        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", buf.decode("utf-8", "replace"))
+        lines = text.splitlines()
+        prompt_at = next((i for i, ln in enumerate(lines) if "prompt tokens of mock-model:" in ln), None)
+        top_at = next((i for i, ln in enumerate(lines) if ln.startswith("┌")), None)
+        self.assertIsNotNone(prompt_at, text[-1500:])  # the line exists, above the table
+        self.assertIsNotNone(top_at, text[-1500:])
+        self.assertLess(prompt_at, top_at)  # above the top border, not inside the box
+        bottom_at = next((i for i in range(top_at + 1, len(lines)) if lines[i].startswith("└")), None)
+        self.assertIsNotNone(bottom_at, text[-1500:])
+        for ln in lines[top_at:bottom_at + 1]:
+            self.assertTrue(ln and ln[0] in "│├┌└┼", "a line inside the table is not a box line: %r" % ln[:80])
 
     def test_depth_warm_cache_hit_is_a_warn_with_the_code_still_found(self):
         # The mtplx mock reports most of the prompt cached: a cold depth case measured on it is a bad prefill

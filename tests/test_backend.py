@@ -4,6 +4,7 @@ of the real servers (Splash, Kapitsa, llama.cpp, ollama, LM Studio, vLLM). No re
     python3 -m unittest tests.test_backend
 """
 
+import contextlib
 import json
 import os
 import sys
@@ -464,6 +465,222 @@ class MlxServers(unittest.TestCase):
         self.assertEqual(backend.model_extras("mlx_lm", {"id": "/Users/USER/m/Qwen-4bit"}), {"label": "Qwen-4bit"})
         self.assertEqual(backend.model_extras("mlx_lm", {"id": DSPARK_TARGET}), {"label": "mlx-community/Qwen3.8-27B-4bit"})
         self.assertEqual(backend.model_extras("mlx_lm", {"id": "mlx-community/Qwen-4bit"}), {})
+
+
+def _data_bytes(name):
+    """A recorded response file of tests/data as bytes."""
+    with open(os.path.join(DATA, name), "rb") as f:
+        return f.read()
+
+
+class CountStub:
+    """Serves recorded bodies at recorded paths with recorded statuses (the count routes' contract data); a body
+    may be a callable of the parsed request body, answering per request (llama.cpp router mode's model check).
+    Every request body is kept in `sent` as (path, parsed JSON). An unknown path answers the recorded 404."""
+
+    NOT_FOUND = (b'{"error":{"message":"not found","type":"invalid_request_error","code":"not_found"}}')
+
+    def __init__(self, bodies):
+        self.bodies = bodies
+        self.sent = []
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                try:
+                    parsed = json.loads(raw) if raw else None
+                except ValueError:
+                    parsed = raw
+                outer.sent.append((self.path, parsed))
+                entry = outer.bodies.get(self.path)
+                if callable(entry):
+                    entry = entry(parsed)
+                status, body = entry or (404, CountStub.NOT_FOUND)
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                    self.wfile.write(body)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.httpd.daemon_threads = True
+        self.url = "http://127.0.0.1:%d/v1/chat/completions" % self.httpd.server_address[1]
+
+    def __enter__(self):
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        return self
+
+    def __exit__(self, *a):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class CountRoutes(unittest.TestCase):
+    """bench/backend.count_prompt_tokens against the recorded Splash and llama.cpp bodies: the exact-count chat
+    siblings (Splash `count_tokens`, llama.cpp `input_tokens`), route 3 (apply-template + tokenize, router mode's
+    model check), the recorded 404 as absent, and the read cap a 1M answer needs."""
+
+    CHAT = "/v1/chat/completions"
+
+    def stub(self, **extra):
+        bodies = {
+            self.CHAT + "/count_tokens": (200, _data_bytes("splash_chat_count_tokens.json")),
+            "/apply-template": (200, _data_bytes("splash_apply_template.json")),
+            "/tokenize": (200, _data_bytes("splash_tokenize.json")),
+        }
+        bodies.update(extra)
+        return CountStub(bodies)
+
+    def test_route_1_counts_with_the_chat_url_sibling(self):
+        with self.stub() as srv:
+            self.assertEqual(backend.count_prompt_tokens(srv.url, {"messages": []}), (6294, "count_tokens"))
+
+    def test_route_3_applies_the_template_then_tokenizes(self):
+        bodies = {"/apply-template": (200, _data_bytes("splash_apply_template.json")),
+                  "/tokenize": (200, _data_bytes("splash_tokenize.json"))}
+        payload = {"messages": [{"role": "user", "content": "x"}], "chat_template_kwargs": {"enable_thinking": False}}
+        with CountStub(bodies) as srv:  # route 1 absent: the 404 default
+            self.assertEqual(backend.count_prompt_tokens(srv.url, payload), (6294, "tokenize"))
+        sent = dict(srv.sent)
+        self.assertEqual(sorted(sent["/apply-template"]), ["chat_template_kwargs", "messages"])
+        self.assertEqual(sorted(sent["/tokenize"]), ["add_special", "content"])
+        self.assertFalse(sent["/tokenize"]["add_special"])
+        self.assertEqual(sent["/tokenize"]["content"],
+                         json.loads(_data_bytes("splash_apply_template.json"))["prompt"])
+
+    def test_a_payload_without_chat_template_kwargs_sends_only_messages(self):
+        bodies = {"/apply-template": (200, _data_bytes("splash_apply_template.json")),
+                  "/tokenize": (200, _data_bytes("splash_tokenize.json"))}
+        with CountStub(bodies) as srv:
+            backend.count_prompt_tokens(srv.url, {"messages": []}, route="tokenize")
+        self.assertEqual(sorted(dict(srv.sent)["/apply-template"]), ["messages"])
+
+    def test_the_recorded_counts_agree_with_the_recorded_prompt_tokens(self):
+        with open(os.path.join(DATA, "splash_count_tokens_prompt_tokens.txt"), encoding="utf-8") as f:
+            reported = int(f.read().strip())
+        self.assertEqual(reported, 6294)
+        with self.stub() as srv:
+            r1 = backend.count_prompt_tokens(srv.url, {"messages": []}, route="count_tokens")[0]
+            r3 = backend.count_prompt_tokens(srv.url, {"messages": []}, route="tokenize")[0]
+        self.assertEqual((r1, r3), (reported, reported))
+
+    def test_a_recorded_404_makes_the_route_absent(self):
+        raw = _data_bytes("count_route_404_splash.txt")  # a raw HTTP response: status line, CRLF headers, body
+        head, body = raw.split(b"\r\n\r\n", 1)
+        status = int(head.split(b"\r\n", 1)[0].split()[1])
+        self.assertEqual(status, 404)
+        with CountStub({self.CHAT + "/count_tokens": (status, body.strip())}) as srv:  # route 3 absent too
+            self.assertEqual(backend.count_prompt_tokens(srv.url, {"messages": []}), (None, "none"))
+            self.assertEqual(backend.count_prompt_tokens(srv.url, {"messages": []}, route="count_tokens"),
+                             (None, "none"))
+
+    def test_a_known_route_is_tried_alone(self):
+        with self.stub() as srv:
+            self.assertEqual(backend.count_prompt_tokens(srv.url, {"messages": []}, route="tokenize"),
+                             (6294, "tokenize"))
+        self.assertNotIn(self.CHAT + "/count_tokens", [p for p, _ in srv.sent])
+
+    def test_a_malformed_answer_keeps_the_route_and_falls_back(self):
+        with self.stub(**{self.CHAT + "/count_tokens": (200, b'{"input_tokens": "many"}')}) as srv:
+            self.assertEqual(backend.count_prompt_tokens(srv.url, {"messages": []}, route="count_tokens"),
+                             (None, "count_tokens"))
+
+    def test_an_unreachable_server_keeps_the_first_route(self):
+        self.assertEqual(backend.count_prompt_tokens("http://127.0.0.1:1/v1/chat/completions", {"messages": []}),
+                         (None, "count_tokens"))
+
+    def test_a_chat_url_without_the_openai_tail_skips_route_3(self):
+        with self.stub() as srv:
+            url = srv.url.replace("/v1/chat/completions", "/api/v0/chat")
+            self.assertEqual(backend.count_prompt_tokens(url, {"messages": []}), (None, "none"))
+
+    def test_a_token_answer_over_one_mib_is_read_whole(self):
+        # /tokenize at 1M nominal answers about 7 MB: the count reads up to COUNT_MAX_BYTES, not _post's 1 MiB cap
+        body = json.dumps({"tokens": list(range(300000))}).encode()
+        self.assertGreater(len(body), 1 << 20)
+        with self.stub(**{self.CHAT + "/count_tokens": (404, b"{}"), "/tokenize": (200, body)}) as srv:
+            self.assertEqual(backend.count_prompt_tokens(srv.url, {"messages": []}), (300000, "tokenize"))
+
+    def test_llamacpp_input_tokens_route_counts_exactly(self):
+        # The recorded llama.cpp b12881 exchange: /count_tokens 404s (route 1 absent first) and the
+        # /input_tokens sibling answers the exact count the live depth request reported (5986).
+        bodies = {self.CHAT + "/count_tokens": (404, _data_bytes("llamacpp_count_tokens_404.json")),
+                  self.CHAT + "/input_tokens": (200, _data_bytes("llamacpp_chat_input_tokens.json"))}
+        with CountStub(bodies) as srv:
+            self.assertEqual(backend.count_prompt_tokens(srv.url, {"messages": []}), (5986, "input_tokens"))
+            self.assertEqual(backend.count_prompt_tokens(srv.url, {"messages": []}, route="input_tokens"),
+                             (5986, "input_tokens"))
+        self.assertNotIn(self.CHAT + "/count_tokens", [p for p, _ in srv.sent[1:]])  # a known route tries only it
+
+    def test_route_3_sends_model_and_counts_tokens(self):
+        # llama.cpp router mode: /apply-template and /tokenize answer 400 "model name is missing from the request"
+        # without model. The recorded bodies answer when the request carries it; the count is len(tokens) — 5985,
+        # one short of the real 5986, because add_special stays false and the BOS token is missing (which is why
+        # route 3 comes last, behind both exact routes).
+        def model_gated(ok):
+            def handler(body):
+                if "model" not in (body or {}):
+                    return (400, _data_bytes("llamacpp_apply_template_no_model_400.json"))
+                return ok
+            return handler
+        bodies = {self.CHAT + "/count_tokens": (404, _data_bytes("llamacpp_count_tokens_404.json")),
+                  self.CHAT + "/input_tokens": (404, _data_bytes("llamacpp_count_tokens_404.json")),
+                  "/apply-template": model_gated((200, _data_bytes("llamacpp_apply_template.json"))),
+                  "/tokenize": model_gated((200, _data_bytes("llamacpp_tokenize_add_special_false.json")))}
+        payload = {"model": "unsloth/gemma-4-E4B-it-qat", "messages": [{"role": "user", "content": "x"}]}
+        with CountStub(bodies) as srv:
+            self.assertEqual(backend.count_prompt_tokens(srv.url, payload), (5985, "tokenize"))
+            first = dict(srv.sent)  # the bodies the first call sent: model in both route-3 requests
+            # without model the same stub answers the recorded 400: the route is absent, not failed
+            self.assertEqual(backend.count_prompt_tokens(srv.url, {"messages": []}, route="tokenize"), (None, "none"))
+        self.assertEqual(first["/apply-template"]["model"], "unsloth/gemma-4-E4B-it-qat")
+        self.assertEqual(first["/tokenize"]["model"], "unsloth/gemma-4-E4B-it-qat")
+        self.assertFalse(first["/tokenize"]["add_special"])
+        self.assertEqual(first["/tokenize"]["content"],
+                         json.loads(_data_bytes("llamacpp_apply_template.json"))["prompt"])
+
+    def test_route_3_with_model_bodies_are_accepted_by_splash(self):  # passes-at-base: records BASE behavior e562f745
+        # The recorded Splash 1.7.7 exchange (unsloth/Qwen4-35B-A3B-MLX-4bit, DP_008K_P10): the bench sends the
+        # payload's model in both route-3 bodies, Splash accepts it and returns the same 6294 token ids as the
+        # 1.7.6-m1 recording without model. It passes at BASE on purpose: the model-sending is e562f745's (in
+        # BASE); this fix adds the recording and the docs, not the behavior.
+        payload = json.loads(_data_bytes("splash_apply_template_with_model.req.json"))
+        bodies = {"/apply-template": (200, _data_bytes("splash_apply_template_with_model.json")),
+                  "/tokenize": (200, _data_bytes("splash_tokenize_with_model.json"))}
+        with CountStub(bodies) as srv:  # the exact routes absent: the recorded 404 default
+            self.assertEqual(backend.count_prompt_tokens(srv.url, payload), (6294, "tokenize"))
+        sent = dict(srv.sent)
+        self.assertEqual(sent["/apply-template"]["model"], "unsloth/Qwen4-35B-A3B-MLX-4bit")
+        self.assertEqual(sent["/tokenize"]["model"], "unsloth/Qwen4-35B-A3B-MLX-4bit")
+        self.assertFalse(sent["/tokenize"]["add_special"])
+        self.assertEqual(sent["/tokenize"]["content"],
+                         json.loads(_data_bytes("splash_apply_template_with_model.json"))["prompt"])
+        self.assertEqual(json.loads(_data_bytes("splash_tokenize_with_model.json"))["tokens"],
+                         json.loads(_data_bytes("splash_tokenize.json"))["tokens"])  # the same ids
+
+    def test_the_probe_stops_at_the_first_route_that_answers(self):
+        # A stub whose /count_tokens answers the recorded Splash body: exactly one request, and the routes after
+        # it are never touched (a 1M first case must not send ~3 MB bodies to routes nobody asked).
+        with self.stub() as srv:  # the default stub: count_tokens answers, input_tokens 404s, route 3 would answer
+            self.assertEqual(backend.count_prompt_tokens(srv.url, {"messages": []}), (6294, "count_tokens"))
+        self.assertEqual([p for p, _ in srv.sent], [self.CHAT + "/count_tokens"])
+
+    def test_the_llamacpp_probe_stops_before_route_3(self):
+        # The recorded llama.cpp bodies: /count_tokens 404s and /input_tokens answers 5986 — two requests, and
+        # neither /apply-template nor /tokenize is sent.
+        with self.stub(**{self.CHAT + "/count_tokens": (404, _data_bytes("llamacpp_count_tokens_404.json")),
+                          self.CHAT + "/input_tokens": (200, _data_bytes("llamacpp_chat_input_tokens.json"))}) as srv:
+            self.assertEqual(backend.count_prompt_tokens(srv.url, {"messages": []}), (5986, "input_tokens"))
+        self.assertEqual([p for p, _ in srv.sent],
+                         [self.CHAT + "/count_tokens", self.CHAT + "/input_tokens"])
 
 
 if __name__ == "__main__":

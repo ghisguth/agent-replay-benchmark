@@ -707,6 +707,9 @@ class MockHandler(BaseHTTPRequestHandler):
         if mock.v0_chat_status and self.path.split("?")[0] == "/api/v0/chat/completions":
             self._json(mock.v0_chat_status, {"error": "mock: /api/v0/chat/completions is refused"})
             return
+        if mock.count_tokens and self.path.split("?")[0].endswith("/count_tokens"):
+            self._json(200, {"input_tokens": _prompt_tokens(payload)})
+            return
         if not self.path.split("?")[0].endswith("/chat/completions"):
             self._json(404, {"error": "not found"})
             return
@@ -738,7 +741,7 @@ class MockHandler(BaseHTTPRequestHandler):
 def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0, cached_ratio=CACHED_RATIO, chunk=CHUNK,
                 paths_log=None, v0_chat_status=None, drop_stream_end=False, no_usage=False, vary_on=None,
                 stall_ms=0.0, stall_on=None, loop_reasoning=False, speculation=False, breaks=(), no_vision=False,
-                n_ctx=N_CTX):
+                n_ctx=N_CTX, count_tokens=False):
     mock = SimpleNamespace(
         flavor=flavor, delay=delay, log=log, cached_ratio=cached_ratio, chunk=chunk, paths_log=paths_log,
         v0_chat_status=v0_chat_status, drop_stream_end=drop_stream_end, no_usage=no_usage, vary_on=vary_on,
@@ -746,6 +749,7 @@ def make_server(flavor="generic", delay=0.0, log=None, host="127.0.0.1", port=0,
         breaks=frozenset(breaks or ()),  # BREAK_NAMES: the case answers that are deliberately wrong
         no_vision=no_vision,  # refuse image input as llama.cpp does without --mmproj
         n_ctx=n_ctx,  # the context the discovery routes report, so a test can run sizes above the default
+        count_tokens=count_tokens,  # answer /count_tokens with the prompt tokens this mock reports
         routes=_routes(flavor, n_ctx),
         in_flight={},  # flavor mtplx: response id -> prefill_state (or None), what /v1/mtplx/snapshot lists
         lock=threading.Lock(), state={"req_count": 0, "active": 0, "max_in_flight": 0})
@@ -793,6 +797,8 @@ def main(argv=None):
                     help="flavor splash: emit metrics.speculation and timings draft counters")
     ap.add_argument("--no-vision", action="store_true",
                     help="answer a request with an image part with HTTP 500, llama.cpp's error without --mmproj")
+    ap.add_argument("--count-tokens", action="store_true",
+                    help="answer POST /v1/chat/completions/count_tokens with the prompt tokens the mock reports")
     ap.add_argument("--break", dest="breaks", action="append", metavar="NAME",
                     help="make the named case answer wrongly (%s); repeatable" % ", ".join(BREAK_NAMES))
     args = ap.parse_args(argv)
@@ -806,7 +812,7 @@ def main(argv=None):
                         drop_stream_end=args.drop_stream_end, no_usage=args.no_usage, vary_on=args.vary_on,
                         stall_ms=args.stall_ms, stall_on=args.stall_on, loop_reasoning=args.loop_reasoning,
                         speculation=args.speculation, breaks=args.breaks, no_vision=args.no_vision,
-                        n_ctx=args.n_ctx)
+                        n_ctx=args.n_ctx, count_tokens=args.count_tokens)
     print("listening on http://127.0.0.1:%d/v1" % httpd.server_address[1], flush=True)
     try:
         httpd.serve_forever()

@@ -166,6 +166,14 @@ the haystack's lines are mostly words and digits stay under 6% of the text. The 
 the token column is the truth. Depth runs made before this sizing, at 3.5 characters per token, sent longer prompts
 and are not comparable size for size.
 
+When the server offers one, the run asks for the exact prompt count, trying in order: Splash's
+`/v1/chat/completions/count_tokens` (see `docs/servers/splash.md`), llama.cpp's
+`/v1/chat/completions/input_tokens` (see `docs/servers/llamacpp.md`), then the server root's
+`/apply-template` + `/tokenize` pair (one token short on llama.cpp — the BOS token). Before each model's table
+opens, a depth run prints `prompt tokens of <model>: counted by the server (<endpoint>)` above it — or `~ estimate`
+when no route answers — and works the SKIP check and the prefill ceiling from the count (the result line stores it
+as `prompt_tokens_counted`); without a counting route the estimate stays, marked `~`.
+
 **Each case is a cold prefill on purpose.** Consecutive prompts share no prefix: every case opens with a different
 sentence and is generated from a different seed, so the server's prefix cache cannot hide the prefill. If the server
 does report a warm prefix — more than 10% of the prompt cached — the case is a WARN with a `warm_prefill` note,

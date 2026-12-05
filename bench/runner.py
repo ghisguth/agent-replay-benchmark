@@ -114,22 +114,9 @@ def _thinking_flag(thinking):
     return None if thinking is None else thinking in (True, "on")
 
 
-def query_model(endpoint_url, model_name, tc, max_tokens=None, reasoning_effort=None, state=None, temperature=None,
-                prompt_progress=False, thinking=None, seed=None, save_reasoning=False):
-    """prompt_progress: ask the server for prefill progress on streaming requests: True adds return_progress to the
-    body, "header" sends the Kapitsa opt-in header instead, "snapshot" (MTPLX) sends x-mtplx-request-id and polls the
-    snapshot endpoint meanwhile. A caller that passes no cap gets the case's own `max_tokens`, which is how the depth
-    suite caps an answer that is one code; the warmup still passes its own 256."""
-    if max_tokens is None:
-        max_tokens = tc.get("max_tokens")
-    if tc.get("fixture") is not None:
-        # Replay case: the recorded request, built now and dropped when this call returns.
-        payload = replay_cases.build_payload(tc, model_name, reasoning_effort=reasoning_effort, temperature=temperature,
-                                             thinking=_thinking_flag(thinking), seed=seed)
-        if max_tokens is not None:  # only the --warmup-first-test warmup caps a replay request
-            payload["max_tokens"] = max_tokens
-        return send_progress(endpoint_url, payload, tc, state, prompt_progress, save_reasoning=save_reasoning)
-
+def _suite_payload(model_name, tc, max_tokens, reasoning_effort, thinking, temperature, seed):
+    """The payload query_model sends for a case-suite case: the messages the case builds, the cap the run sends and
+    the sampling options given. The token-count requests send the same body minus stream and stream_options."""
     messages = smoke.build_messages(tc)
 
     payload = {
@@ -160,6 +147,26 @@ def query_model(endpoint_url, model_name, tc, max_tokens=None, reasoning_effort=
     if "tools" in tc:
         payload["tools"] = tc["tools"]
 
+    return payload
+
+
+def query_model(endpoint_url, model_name, tc, max_tokens=None, reasoning_effort=None, state=None, temperature=None,
+                prompt_progress=False, thinking=None, seed=None, save_reasoning=False):
+    """prompt_progress: ask the server for prefill progress on streaming requests: True adds return_progress to the
+    body, "header" sends the Kapitsa opt-in header instead, "snapshot" (MTPLX) sends x-mtplx-request-id and polls the
+    snapshot endpoint meanwhile. A caller that passes no cap gets the case's own `max_tokens`, which is how the depth
+    suite caps an answer that is one code; the warmup still passes its own 256."""
+    if max_tokens is None:
+        max_tokens = tc.get("max_tokens")
+    if tc.get("fixture") is not None:
+        # Replay case: the recorded request, built now and dropped when this call returns.
+        payload = replay_cases.build_payload(tc, model_name, reasoning_effort=reasoning_effort, temperature=temperature,
+                                             thinking=_thinking_flag(thinking), seed=seed)
+        if max_tokens is not None:  # only the --warmup-first-test warmup caps a replay request
+            payload["max_tokens"] = max_tokens
+        return send_progress(endpoint_url, payload, tc, state, prompt_progress, save_reasoning=save_reasoning)
+
+    payload = _suite_payload(model_name, tc, max_tokens, reasoning_effort, thinking, temperature, seed)
     return send_progress(endpoint_url, payload, tc, state, prompt_progress, save_reasoning=save_reasoning)
 
 
@@ -491,6 +498,7 @@ def _start_target(ctx, tr):
         ctx.state_paths.append(tr.path)
     tr.base_run = ctx.baseline.run_for(target, ctx.infos[key]) if ctx.baseline else None
     ref_run = _warn_about_baseline_and_reference(ctx, tr)
+    _probe_count_route(ctx, target)  # the depth route line goes above the table, never inside it
     if not deferred:
         out.target_start(target, tr.has_stats, ctx.test_cases, tr.base_run)
         tr.started = True
@@ -512,8 +520,8 @@ def _case_metrics(ctx, tr, tc, idx, hist, prog, results, own=None):
     """Send one case (or skip it) and grade the answer. `own` is this run's --own-compaction overlay, or None: a
     compaction's answer becomes the summary of the requests that follow it, and a request that would run on a
     summary that never came is skipped."""
-    tc = _case_for_send(ctx, tc)  # a depth case is sent as a copy carrying this run's answer clock
     target = tr.target
+    tc = _case_for_send(ctx, target, tc)  # a depth case is sent as a copy carrying the run's clock and count
     skip = replay_cases.skip_reason(tc, target, ctx.max_context, thinking=ctx.thinking)
     if skip is None and own is not None:
         skip = own.skip_reason(tc)  # its summary is gone: this request would run on history the model never wrote
@@ -534,6 +542,8 @@ def _grade_sent(tc, metrics, hist):
     parallel path."""
     _grade(tc, metrics)
     depth_cases.flag_warm_prefill(tc, metrics)  # a warm prefix is a bad prefill measurement: the reason says so
+    if tc.get("prompt_tokens_counted") is not None:  # the exact count the fit test used: stored with the result
+        metrics["prompt_tokens_counted"] = tc["prompt_tokens_counted"]
     prev = None if tc.get("kind") == "compaction" else hist.get("last", {}).get((tc.get("stream"), tc.get("epoch")))
     if prev:  # new tokens are estimated from it when the server reports no cache (results.new_tokens)
         metrics["prev_prompt_tokens"] = prev
@@ -607,7 +617,7 @@ def _run_target_parallel(ctx, tr, results, hist, prog, ref_run, deferred, own):
         live_sum.update(in_flight=in_flight, done=done, tps=tps)
 
     def run_case(tc, _in_flight):
-        tc = _case_for_send(ctx, tc)
+        tc = _case_for_send(ctx, target, tc)
         skip = replay_cases.skip_reason(tc, target, ctx.max_context, thinking=ctx.thinking)
         if skip is None and own is not None:
             skip = own.skip_reason(tc)
@@ -972,14 +982,78 @@ def _suite_answer_seconds(mode, thinking):
     return None
 
 
-def _case_for_send(ctx, tc):
-    """The case dict a request is sent with: a depth case gets a shallow copy carrying this run's answer clock, so the
-    memoised case never holds a run setting; any other case is returned unchanged."""
+def _count_payload(ctx, target, tc):
+    """The payload a count route gets: the case-suite payload the request would carry, minus stream and
+    stream_options (the count runs no inference)."""
+    payload = _suite_payload(target["name"], tc, ctx.request_settings.get("max_tokens"),
+                             ctx.reasoning_effort, ctx.thinking, ctx.temperature, ctx.seed)
+    payload.pop("stream", None)
+    payload.pop("stream_options", None)
+    return payload
+
+
+# The route's place in the `prompt tokens of <model>` line: the endpoint the count came from, or did not answer.
+_COUNT_ROUTE_PATH = {"count_tokens": "/chat/completions/count_tokens",
+                     "input_tokens": "/chat/completions/input_tokens",
+                     "tokenize": "/apply-template + /tokenize"}
+
+
+def _count_route_text(route, count):
+    """The tail of the `prompt tokens of <model>` line: what the server did with the count, or why the run keeps
+    the ~ estimate (no route at all, or the route it kept for the next case did not answer)."""
+    if route == "none":
+        return "~ estimate (the server offers no count route)"
+    path = _COUNT_ROUTE_PATH[route]
+    if count is not None:
+        return "counted by the server (%s)" % path
+    return "~ estimate (%s did not answer; tried again on each case)" % path
+
+
+def _probe_count_route(ctx, target):
+    """Find a target's count route before its live table opens, and print the one line about it (dim, through
+    report.info: stdout in the TUI, stderr in markdown/JSON). Only a depth run probes, and only while the route is
+    unknown (ctx.count_routes, keyed by target["key"]) and the target has something to send (a resume whose todo
+    is empty has none). The probe counts the first case of the selection, the smallest size, with the payload
+    every count uses; the route is stored for `_count_case_tokens`, which never prints."""
+    key = target["key"]
+    if ctx.mode != depth_cases.SUITE or key in ctx.count_routes:
+        return
+    if ctx.resume is not None and not ctx.resume["todo"]:
+        return
+    count, route = backend.count_prompt_tokens(target["url"], _count_payload(ctx, target, ctx.test_cases[0]))
+    ctx.count_routes[key] = route
+    text = _count_route_text(route, count)
+    report.info("%sprompt tokens of %s: %s%s" % (Clr.DIM, target["name"], text, Clr.RST))
+
+
+def _count_case_tokens(ctx, target, tc):
+    """The exact prompt token count of a depth case, or None when the target answers no count route: the route is
+    found by `_probe_count_route` before the table opens (a case sent before any probe still probes silently here),
+    and a route kept after a timeout is tried again for the next case. The count never resizes the prompt: it is
+    what the fit test and the prefill ceiling work from."""
+    key = target["key"]
+    route = ctx.count_routes.get(key)
+    if route == "none":  # every route known absent: the estimate stays the answer for every case of this target
+        return None
+    count, route = backend.count_prompt_tokens(target["url"], _count_payload(ctx, target, tc), route=route)
+    ctx.count_routes[key] = route
+    return count
+
+
+def _case_for_send(ctx, target, tc):
+    """The case dict a request is sent with: a depth case gets a shallow copy carrying this run's answer clock and,
+    when the server counts prompts, the exact count and the prefill allowance it sizes (the memoised case never
+    holds a run setting); any other case is returned unchanged."""
     if not depth_cases.is_case_id(tc.get("id")):
         return tc
+    send = dict(tc)
     if ctx.answer_seconds is not None:
-        return dict(tc, max_gen_seconds=ctx.answer_seconds)
-    return tc
+        send["max_gen_seconds"] = ctx.answer_seconds
+    count = _count_case_tokens(ctx, target, send)
+    if count is not None:
+        send["prompt_tokens_counted"] = count
+        send["prefill_seconds"] = depth_cases.prefill_seconds(count)
+    return send
 
 
 def run_benchmark(mode, target_test_ids=None,
@@ -1088,6 +1162,7 @@ def run_benchmark(mode, target_test_ids=None,
         parallel_cfg=parallel_cfg, parallel_streams=streams,
         save_reasoning=save_reasoning, warmup_first_test=warmup_first_test, mdcat=mdcat, max_context=max_context,
         answer_seconds=answer_seconds,
+        count_routes={},
         targets=[], raw_results={}, state_paths=[], base_runs={}, n_targets=len(targets))
 
     interrupted = None  # why the run stopped early: "Ctrl+C" or "error: ..."

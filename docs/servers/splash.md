@@ -14,6 +14,29 @@ Splash exposes no version number, so the label carries the first 8 hex digits of
 ## Prefill progress
 Yes, with `"return_progress": true` (same mechanism as llama.cpp, including the resend without it on HTTP 400).
 
+## Exact prompt token counts
+Two routes count a prompt without running inference. Recorded 2026-12-05 against Splash 1.7.6-m1 serving
+unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL (ctx 1024k), depth case `DP_008K_P10`, thinking off; the three numbers
+(`/count_tokens`, the `/apply-template` + `/tokenize` pair and the request's own `prompt_tokens`) agree:
+
+- `POST /v1/chat/completions/count_tokens` with the request payload minus `stream`/`stream_options` answers
+  `{"input_tokens": 6294}` (Splash's `docs/api.md`: it counts the chat template too and works beyond the serving
+  context).
+- `POST /apply-template` with `{messages, chat_template_kwargs}` answers `{"prompt": ...}` (about 23 KB for the
+  8k case), and `POST /tokenize` with `{"content": <prompt>, "add_special": false}` answers `{"tokens": [...]}`:
+  6294 tokens.
+- The bench also sends the payload's `model` in both bodies (llama.cpp's router mode needs it). Recorded on Splash
+  1.7.7 (unsloth/Qwen4-35B-A3B-MLX-4bit), same case and thinking off: Splash accepts it and returns the same 6294
+  token ids (`tests/data/splash_*_with_model.*`).
+- The same server reported `prompt_tokens` 6294 for `DP_008K_P10` in a real depth run: the count equals what the
+  request costs.
+
+`bench/backend.count_prompt_tokens` tries `count_tokens`, then `input_tokens`, then `tokenize`, and a depth run prints
+`prompt tokens of <model>: counted by the server (/chat/completions/count_tokens)` above the model's table. A route
+Splash does not have (e.g. `/v1/chat/completions/input_tokens`) answers 404 with
+`{"error":{"message":"not found","type":"invalid_request_error","code":"not_found"}}`, which marks the route absent.
+The recorded bodies are in `tests/data/splash_*`.
+
 ## Useful server flags
 Splash's own options (context size, prompt cache, speculative decoding) are documented with the server: check your
 version. For a fair comparison note the Splash build id in the run, because results move between builds.

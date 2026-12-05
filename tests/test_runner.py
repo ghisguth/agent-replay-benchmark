@@ -211,14 +211,18 @@ class AnswerClock(unittest.TestCase):
 
     def test_case_for_send_copies_the_clock_and_leaves_the_memo_alone(self):
         case = depth_cases.build_case("DP_008K_P10")
-        ctx = SimpleNamespace(answer_seconds=depth_cases.ANSWER_SECONDS)
-        send = runner._case_for_send(ctx, case)
+        ctx = SimpleNamespace(answer_seconds=depth_cases.ANSWER_SECONDS, count_routes={}, request_settings={},
+                              reasoning_effort=None, thinking=None, temperature=None, seed=None)
+        target = {"key": "k", "name": "mock-model",  # nothing listens on port 1: the probe fails at once
+                  "url": "http://127.0.0.1:1/v1/chat/completions"}
+        send = runner._case_for_send(ctx, target, case)
         self.assertIsNot(send, case)
         self.assertEqual(send["max_gen_seconds"], depth_cases.ANSWER_SECONDS)
         self.assertEqual(send["id"], "DP_008K_P10")
         self.assertNotIn("max_gen_seconds", case)  # the memoised case is never mutated
+        self.assertNotIn("prompt_tokens_counted", send)  # no route answered: the estimate stays
         plain = {"id": "TC01_GIT_COMMIT"}
-        self.assertIs(runner._case_for_send(SimpleNamespace(answer_seconds=None), plain), plain)
+        self.assertIs(runner._case_for_send(ctx, target, plain), plain)
 
 
 class DepthTierSelection(unittest.TestCase):
@@ -233,6 +237,103 @@ class DepthTierSelection(unittest.TestCase):
         self.assertIsNone(runner._replay_selection(None, None, "smoke", "1m"))  # the tier is the depth suite's
         sel = {"max_context": 128000, "no_subagents": True, "turns": [1, 5]}
         self.assertEqual(runner._replay_selection(sel, None, "coding", "base"), dict(sel))
+
+
+class CountPayload(unittest.TestCase):
+    """The token-count request carries exactly the payload query_model would send for the case, minus stream and
+    stream_options: the recorded Splash capture of DP_008K_P10."""
+
+    def test_suite_payload_equals_the_recorded_count_payload(self):
+        case = depth_cases.build_case("DP_008K_P10")
+        payload = runner._suite_payload("unsloth/Qwen4-35B-A3B-GGUF:UD-Q8_K_XL", case, 64, None, "off", None, None)
+        payload.pop("stream")
+        payload.pop("stream_options")
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "splash_count_payload_dp8k.json")
+        with open(path, encoding="utf-8") as f:
+            recorded = json.load(f)
+        self.assertEqual(payload, recorded)
+
+
+class ProbeCountRoute(unittest.TestCase):
+    """`_probe_count_route` finds a target's count route before its live table opens and prints the one line about
+    it -- what the server did, or why the run keeps the ~ estimate. `_count_case_tokens` itself never prints."""
+
+    def setUp(self):
+        for name in ("DIM", "RST"):  # the line is dim-wrapped; with the codes off the text is what the test pins
+            patcher = mock.patch.object(runner.Clr, name, "")
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.lines = []
+        patcher = mock.patch.object(runner.report, "info", side_effect=self.lines.append)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(runner.backend, "count_prompt_tokens", return_value=(6294, "count_tokens"))
+        self.stub = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def ctx(self, **kw):
+        base = {"mode": "depth", "count_routes": {}, "resume": None,
+                "test_cases": [depth_cases.build_case("DP_008K_P50")],  # the selection's first, smallest case
+                "request_settings": {}, "reasoning_effort": None, "thinking": None, "temperature": None, "seed": None}
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    @property
+    def target(self):
+        return {"key": "k", "name": "mock-model", "url": "http://127.0.0.1:1/v1/chat/completions"}
+
+    def test_counted_count_tokens_line(self):
+        runner._probe_count_route(self.ctx(), self.target)
+        self.assertEqual(self.lines, ["prompt tokens of mock-model: counted by the server "
+                                      "(/chat/completions/count_tokens)"])
+
+    def test_counted_input_tokens_line(self):
+        self.stub.return_value = (6294, "input_tokens")
+        runner._probe_count_route(self.ctx(), self.target)
+        self.assertEqual(self.lines, ["prompt tokens of mock-model: counted by the server "
+                                      "(/chat/completions/input_tokens)"])
+
+    def test_counted_tokenize_line(self):
+        self.stub.return_value = (6294, "tokenize")
+        runner._probe_count_route(self.ctx(), self.target)
+        self.assertEqual(self.lines, ["prompt tokens of mock-model: counted by the server "
+                                      "(/apply-template + /tokenize)"])
+
+    def test_no_route_line(self):
+        self.stub.return_value = (None, "none")
+        runner._probe_count_route(self.ctx(), self.target)
+        self.assertEqual(self.lines, ["prompt tokens of mock-model: ~ estimate "
+                                      "(the server offers no count route)"])
+
+    def test_failed_route_line(self):
+        self.stub.return_value = (None, "count_tokens")  # the route exists but did not answer: kept for the next case
+        runner._probe_count_route(self.ctx(), self.target)
+        self.assertEqual(self.lines, ["prompt tokens of mock-model: ~ estimate "
+                                      "(/chat/completions/count_tokens did not answer; tried again on each case)"])
+
+    def test_prints_once_per_target_key(self):
+        ctx = self.ctx()
+        runner._probe_count_route(ctx, self.target)
+        runner._probe_count_route(ctx, self.target)  # the route is known: nothing is counted, nothing is printed
+        self.assertEqual(len(self.lines), 1)
+        self.assertEqual(self.stub.call_count, 1)
+        self.assertEqual(ctx.count_routes, {"k": "count_tokens"})
+
+    def test_non_depth_mode_sends_nothing(self):
+        runner._probe_count_route(self.ctx(mode="smoke"), self.target)
+        self.stub.assert_not_called()
+        self.assertEqual(self.lines, [])
+
+    def test_resume_with_an_empty_todo_sends_nothing(self):
+        runner._probe_count_route(self.ctx(resume={"todo": [], "loaded": {}}), self.target)
+        self.stub.assert_not_called()
+        self.assertEqual(self.lines, [])
+
+    def test_count_case_tokens_never_prints(self):
+        self.stub.return_value = (None, "count_tokens")
+        count = runner._count_case_tokens(self.ctx(), self.target, depth_cases.build_case("DP_008K_P50"))
+        self.assertIsNone(count)
+        self.assertEqual(self.lines, [])  # at BASE this printed `token counts: count_tokens` inside the table
 
 
 if __name__ == "__main__":

@@ -709,5 +709,25 @@ class Tiers(unittest.TestCase):
         self.assertEqual(len(depth.case_ids(tier="1m-full")), 33)
 
 
+class CountedSkip(unittest.TestCase):
+    """A depth case whose prompt the server counted carries the exact count: need_tokens prefers it over the
+    estimate and the SKIP reason drops the `~` mark (bench/cases/replay.py)."""
+
+    def test_need_tokens_prefers_the_count(self):
+        case = depth.build_case("DP_008K_P50")
+        self.assertEqual(replay_cases.need_tokens(case), case["prompt_tokens_est"])
+        self.assertEqual(replay_cases.need_tokens(dict(case, prompt_tokens_counted=7000)), 7000)
+
+    def test_skip_reason_drops_the_estimate_mark_when_counted(self):
+        case = depth.build_case("DP_008K_P50")
+        est = case["prompt_tokens_est"]
+        self.assertIn("~%d" % est, replay_cases.skip_reason(case, {"n_ctx": est // 2}, None, thinking="off"))
+        counted = dict(case, prompt_tokens_counted=est)
+        self.assertEqual(replay_cases.skip_reason(counted, {"n_ctx": est // 2}, None, thinking="off"),
+                         "prompt %d + 512 reserve > ctx %d" % (est, est // 2))
+        self.assertEqual(replay_cases.skip_reason(counted, {}, est - 100, thinking="off"),
+                         "prompt %d + 512 reserve > --max-context %d" % (est, est - 100))
+
+
 if __name__ == "__main__":
     unittest.main()

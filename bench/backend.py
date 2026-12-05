@@ -101,7 +101,7 @@ def _get(url, timeout):
     return out
 
 
-def _post(url, payload, timeout):
+def _post(url, payload, timeout, max_bytes=1 << 20):  # arb-allow: dup-func POST sibling of _get; only max_bytes new
     """POST url with JSON payload: {"reachable", "status", "headers", "json"}."""
     out = {"reachable": False, "status": None, "headers": {}, "json": None}
     try:
@@ -111,7 +111,7 @@ def _post(url, payload, timeout):
             headers={**auth_header(), "Content-Type": "application/json", "Accept": "application/json"}
         )
         with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as r:
-            body = r.read(1 << 20)
+            body = r.read(max_bytes)
             out.update(reachable=True, status=r.status, headers={k.lower(): v for k, v in r.headers.items()})
     except urllib.error.HTTPError as e:
         out.update(reachable=True, status=e.code)
@@ -124,6 +124,85 @@ def _post(url, payload, timeout):
     except (ValueError, UnicodeDecodeError):
         pass
     return out
+
+
+# Exact prompt token counts (bench/runner counts a depth case's prompt before it is sent). A 1M body is about 3 MB
+# and /tokenize answers about 7 MB of token ids, so the count reads up to COUNT_MAX_BYTES instead of _post's 1 MiB;
+# 60 s covers a slow tokenizer on that body.
+COUNT_TIMEOUT = 60.0
+COUNT_MAX_BYTES = 64 << 20
+
+# The chat URL's OpenAI tail: the server root for /apply-template and /tokenize is the URL without it. A URL that
+# does not end that way (LM Studio's /api/v0/...) has no root and skips route 3.
+_OPENAI_CHAT_TAIL = "/v1/chat/completions"
+
+
+def _count_via_chat_sibling(chat_url, payload, suffix):
+    """The chat URL's exact-count siblings: `count_tokens` on Splash (counts the chat template too, works beyond
+    the serving context and runs no inference) and `input_tokens` on llama.cpp (the exact count the request would
+    cost). "ok"/"absent"/"fail": a 200 with an int `input_tokens` is ("ok", count), a 404, 405 or 400 is absent,
+    a timeout, an unreachable server or a malformed answer is fail."""
+    out = _post(chat_url + suffix, payload, COUNT_TIMEOUT)
+    if out["status"] in (404, 405, 400):
+        return "absent"
+    if not out["reachable"] or out["status"] != 200:
+        return "fail"
+    answer = (out["json"] or {}).get("input_tokens")
+    return ("ok", answer) if isinstance(answer, int) else "fail"
+
+
+def _count_via_tokenize(chat_url, payload):
+    """Route 3: root /apply-template (the chat template applied) then root /tokenize (the prompt counted); the
+    payload's `model` rides in both bodies, which llama.cpp's router mode requires (400 without it). On llama.cpp
+    the count is one token short of the exact routes (`add_special: false` drops the BOS token; on Splash it is
+    exact), which is why route 3 comes last. "ok"/"absent"/"fail" as in _count_via_chat_sibling."""
+    if not chat_url.endswith(_OPENAI_CHAT_TAIL):
+        return "absent"
+    root = chat_url[: -len(_OPENAI_CHAT_TAIL)]
+    template = {k: payload[k] for k in ("messages", "chat_template_kwargs", "model") if k in payload}
+    out = _post(root + "/apply-template", template, COUNT_TIMEOUT, max_bytes=COUNT_MAX_BYTES)
+    if out["status"] in (404, 405, 400):
+        return "absent"
+    if not out["reachable"] or out["status"] != 200:
+        return "fail"
+    prompt = (out["json"] or {}).get("prompt")
+    if not isinstance(prompt, str):
+        return "fail"
+    counted = {"content": prompt, "add_special": False}
+    if "model" in payload:
+        counted["model"] = payload["model"]
+    out = _post(root + "/tokenize", counted, COUNT_TIMEOUT, max_bytes=COUNT_MAX_BYTES)
+    if out["status"] in (404, 405, 400):
+        return "absent"
+    if not out["reachable"] or out["status"] != 200:
+        return "fail"
+    tokens = (out["json"] or {}).get("tokens")
+    return ("ok", len(tokens)) if isinstance(tokens, list) else "fail"
+
+
+def count_prompt_tokens(chat_url, payload, route=None):
+    """(count, route): the exact prompt token count of `payload` and the route that answered it, or (None, route)
+    when it cannot be had — the run falls back to the estimate for that case.
+
+    Tried lazily, in this order, and the first route that answers ends the probe: "count_tokens" and
+    "input_tokens", the chat URL's exact-count siblings (Splash and llama.cpp; both count the chat template, work
+    beyond the serving context and run no inference), then "tokenize", which applies the chat template at the
+    server root and counts the result (a chat URL that does not end "/v1/chat/completions" has no root and skips
+    it; on llama.cpp it is one token short — BOS). With `route` given only that route is tried. A route answering
+    404, 405 or 400 is absent: the next is tried, and when every route tried is absent the answer is
+    (None, "none"). A timeout, an unreachable server or a malformed answer is a fail: the first fail is kept as
+    the live route — (None, route) — and the next route is still tried."""
+    live = None  # a route that exists but could not answer this time: kept for the next case
+    for name in ("count_tokens", "input_tokens", "tokenize"):
+        if route is not None and route != name:
+            continue
+        result = (_count_via_tokenize(chat_url, payload) if name == "tokenize"
+                  else _count_via_chat_sibling(chat_url, payload, "/" + name))
+        if isinstance(result, tuple):
+            return result[1], name
+        if result == "fail" and live is None:
+            live = name
+    return (None, live) if live else (None, "none")
 
 
 def _info(kind, version=None, build=None, **details):
