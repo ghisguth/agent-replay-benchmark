@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -25,6 +26,8 @@ from test_report import write_state
 from test_state import SplashLike, behaviour
 
 from bench import report, runner, state
+from bench.cases import depth as depth_cases
+from bench.cases import replay as replay_cases
 from tools import mock_server
 
 
@@ -194,6 +197,28 @@ class WarmupFailureTest(unittest.TestCase):
         self.assertEqual(len(warnings), 1, err)
         self.assertIn("boom", warnings[0])
         self.assertIn("Prefill", out)  # the In / Out / C% / Prefill columns: the first real result reported counts
+
+
+class AnswerClock(unittest.TestCase):
+    """The depth answer clock is a run setting: 120 s with thinking off, the replay reserve with it on, decided next
+    to the suite cap and handed over on a copy of the case. The memoised case never holds it."""
+
+    def test_answer_seconds_per_thinking(self):
+        self.assertEqual(runner._suite_answer_seconds("depth", "off"), depth_cases.ANSWER_SECONDS)
+        self.assertEqual(runner._suite_answer_seconds("depth", None), depth_cases.ANSWER_SECONDS)
+        self.assertEqual(runner._suite_answer_seconds("depth", "on"), replay_cases.MAX_GEN_SECONDS)
+        self.assertIsNone(runner._suite_answer_seconds("smoke", "off"))
+
+    def test_case_for_send_copies_the_clock_and_leaves_the_memo_alone(self):
+        case = depth_cases.build_case("DP_008K_P10")
+        ctx = SimpleNamespace(answer_seconds=depth_cases.ANSWER_SECONDS)
+        send = runner._case_for_send(ctx, case)
+        self.assertIsNot(send, case)
+        self.assertEqual(send["max_gen_seconds"], depth_cases.ANSWER_SECONDS)
+        self.assertEqual(send["id"], "DP_008K_P10")
+        self.assertNotIn("max_gen_seconds", case)  # the memoised case is never mutated
+        plain = {"id": "TC01_GIT_COMMIT"}
+        self.assertIs(runner._case_for_send(SimpleNamespace(answer_seconds=None), plain), plain)
 
 
 if __name__ == "__main__":

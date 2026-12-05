@@ -177,8 +177,8 @@ class Pause(unittest.TestCase):
 class Stub:
     """Answers every POST with the given SSE chunks (dicts) and [DONE]."""
 
-    def __init__(self, chunks):
-        chunks = list(chunks)
+    def __init__(self, chunks, delay=0.0):
+        chunks, delay = list(chunks), delay
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
@@ -188,6 +188,8 @@ class Stub:
                 self.end_headers()
                 try:
                     for c in chunks:
+                        if delay:
+                            time.sleep(delay)  # a server whose first token comes late
                         self.wfile.write(b"data: " + json.dumps(c).encode() + b"\n\n")
                     self.wfile.write(b"data: [DONE]\n\n")
                 except (BrokenPipeError, ConnectionResetError):  # the client stopped reading (a runaway cutoff)
@@ -335,6 +337,28 @@ class Runaway(unittest.TestCase):
         self.assertTrue(transport.is_transient(transport._error("whatever", "stalled")["error"]))
         self.assertTrue(transport.is_transient(transport._error("HTTP 503 x", "http", 503)["error"]))
         self.assertFalse(transport.is_transient(transport._error("HTTP 400 x", "http", 400)["error"]))
+
+
+class PrefillCeiling(unittest.TestCase):
+    """A depth case carries `prefill_seconds` (bench/cases/depth.py): the seconds cap then counts the generation from
+    the first token, and a prefill past the allowance ends the request as a timeout, never a runaway. A case without
+    one keeps the fixed clocks (the Runaway tests above)."""
+
+    def test_a_late_first_token_inside_the_prefill_budget_is_not_a_runaway(self):
+        # First token 0.2 s in with max_gen_seconds 0.1 s: the seconds cap counts from the first token, so the answer
+        # passes. Without the allowance the same request is the Runaway test's.
+        with Stub([text_chunk("AMBER-4417-HERON")], delay=0.2) as s:
+            r = transport._send(s.url, {"stream": True},
+                                {"max_gen_seconds": 0.1, "prefill_seconds": 600}, {})
+        self.assertNotIn("error", r, r)
+        self.assertEqual(r["text"].strip(), "AMBER-4417-HERON")
+
+    def test_a_prefill_past_the_allowance_is_a_timeout_not_a_runaway(self):
+        with Stub([text_chunk("AMBER-4417-HERON")], delay=0.25) as s:
+            r = transport._send(s.url, {"stream": True},
+                                {"max_gen_seconds": 3600, "prefill_seconds": 0.05}, {})
+        self.assertEqual(r["error"].kind, "timeout", r)
+        self.assertIn("prefill ceiling", r["error"])
 
 
 class ToolcallLongArgumentCap(unittest.TestCase):

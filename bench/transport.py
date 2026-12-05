@@ -24,12 +24,31 @@ from .utils import CHARS_PER_TOKEN, VISION_REFUSAL, measure_repetition
 # Seconds a streaming response may send nothing, once it has sent its first line, before the
 # request counts as stalled. Splash writes an SSE keepalive every 2 s while it works (prefill
 # included), so silence means its handler is gone; a server that sends nothing until its first
-# token still gets the full 3600 s for prefill. REPLAY_BENCH_STALL_SECONDS overrides it (read per request).
+# token gets the case's own prefill allowance (transport.time_budget). REPLAY_BENCH_STALL_SECONDS overrides it (read
+# per request).
 def _stall_seconds():
     v = os.environ.get("REPLAY_BENCH_STALL_SECONDS")
     if v is not None:
         return float(v)
     return 300.0
+
+
+# The seconds a request gets to answer and to finish when its case says nothing about it. A case that measures a long
+# prefill carries `prefill_seconds` (bench/cases/depth.py): the seconds its prompt may take before the first token,
+# on top of the generation budget. Both caps then follow the case instead of a constant -- a 1M nominal prefill is
+# half an hour on a fast server and hours on a slow one, which no fixed cap survives.
+DEFAULT_TIMEOUT_SECONDS = 3600
+
+
+def time_budget(tc):
+    """(first byte, whole request) seconds a request of case `tc` is allowed: its prefill allowance on top of the
+    generation budget, never less than what a request without one has always had. A case without `prefill_seconds`
+    keeps the fixed 3600 s of both."""
+    prefill = tc.get("prefill_seconds") or 0
+    if not prefill:
+        return DEFAULT_TIMEOUT_SECONDS, DEFAULT_TIMEOUT_SECONDS
+    return (max(DEFAULT_TIMEOUT_SECONDS, prefill),
+            max(DEFAULT_TIMEOUT_SECONDS, prefill + (tc.get("max_gen_seconds") or 600)))
 
 
 # A server that goes away mid-run (idle sleep, a restart) is not a model failure: these errors of query_model are
@@ -397,8 +416,13 @@ class _StreamAcc:
     """Accumulates one streamed chat-completions answer: text, reasoning, tool-call deltas and server telemetry.
     `feed` takes each decoded SSE chunk; `finish` builds the metrics dict."""
 
-    def __init__(self, start_time, max_gen, max_secs, state, save_reasoning=False):
+    def __init__(self, start_time, max_gen, max_secs, state, save_reasoning=False, prefill_secs=0,
+                 total_secs=DEFAULT_TIMEOUT_SECONDS):
         self.start, self.max_gen, self.max_secs, self.state = start_time, max_gen, max_secs, state
+        self.prefill, self.total_secs = prefill_secs, total_secs
+        # What the seconds cap counts from: the request's own start plus a prefill allowance, until the first token
+        # arrives and it becomes the generation's clock (see time_budget).
+        self.clock = start_time + prefill_secs if prefill_secs else start_time
         self.save_reasoning = save_reasoning
         self.text = ""
         self.reasoning = ""
@@ -565,6 +589,8 @@ class _StreamAcc:
         if content or reasoning or has_tc or mp_advanced:
             if self.ttft is None:
                 self.ttft = now - self.start
+                if self.prefill:
+                    self.clock = now  # from here the seconds cap measures the generation, not the prefill
                 state["first"] = now  # the live line shows TTFT and decode speed
             if self._last_tok_at is not None:
                 self._record_gap(max(0.0, (now - self._last_tok_at) * 1000.0))
@@ -581,7 +607,7 @@ class _StreamAcc:
         # cap, not only by the time cap.
         if self.tel["exact_tokens"] > self.max_gen or self.chars / CHARS_PER_TOKEN > self.max_gen:
             return "runaway: over %d tokens: %s" % (self.max_gen, self._tail())
-        if now - self.start > self.max_secs:
+        if now - self.clock > self.max_secs:
             return "runaway: over %s s: %s" % (self.max_secs, self._tail())
         return None
 
@@ -682,8 +708,13 @@ def _consume_stream(response, acc, state, start_time):
     last_chunk = None
     for line in response:
         now = time.time()
-        if now - start_time > 3600:
-            return _error("timeout (3600s max duration reached)", "timeout"), last_chunk, False
+        if now - start_time > acc.total_secs:
+            return _error("timeout (%ss max duration reached)" % acc.total_secs, "timeout"), last_chunk, False
+        if acc.prefill and acc.ttft is None and now - start_time > acc.prefill:
+            # The prefill is the case's allowance, not a runaway: past it the request never answers, and the message
+            # says prefill, so the report reads it as a timeout of the measurement and not of the answer.
+            return (_error("timeout: no first token after %s s (prefill ceiling)" % acc.prefill, "timeout"),
+                    last_chunk, False)
         state["last"] = now
         state["lines"] += 1
         if state["lines"] == 1:
@@ -722,11 +753,14 @@ def _send(endpoint_url, payload, tc, state, headers=None, save_reasoning=False):
     state.update(start=start_time, last=start_time, lines=0, down=0)
     state.pop("first", None)  # a resend reuses the dict: no first token or progress yet
     state.pop("pp", None)
-    # Runaway-generation cutoffs (tokens, seconds); cases that reason at length raise them.
+    # Runaway-generation cutoffs (tokens, seconds); cases that reason at length raise them. A case that measures a
+    # long prefill (prefill_seconds) gets its allowance on top: the clocks follow the case, see time_budget.
+    first_byte, total_secs = time_budget(tc)
     acc = _StreamAcc(start_time, tc.get("max_gen_tokens", 8192), tc.get("max_gen_seconds", 600), state,
-                     save_reasoning=save_reasoning)
+                     save_reasoning=save_reasoning, prefill_secs=tc.get("prefill_seconds") or 0,
+                     total_secs=total_secs)
     try:
-        with urllib.request.urlopen(req, timeout=3600, context=ssl_context()) as response:
+        with urllib.request.urlopen(req, timeout=first_byte, context=ssl_context()) as response:
             failure, last_chunk, saw_done = _consume_stream(response, acc, state, start_time)
         if failure is not None:
             return failure

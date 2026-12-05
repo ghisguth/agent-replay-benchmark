@@ -174,6 +174,11 @@ server reject it.
 The time the suite needs at each size is not a number to write down: it is prompt tokens ÷ your prefill speed —
 measure it on the machine you run it on, then compare the two answers against the recall columns.
 
+A depth case also carries a prefill allowance (`prefill_seconds`: the size estimate at a 100 tok/s floor with a ×1.5
+safety factor, never under 600 s), so a slow prefill is never cut as a runaway: the seconds cap counts the generation
+from the first token, and a prefill past the allowance ends as a timeout. The answer clock is 120 s with thinking off
+and the replay reserve (1800 s) with it on.
+
 | Size     | Found 10% | Found 50% | Found 90% | Prompt | TTFT p50 | Cold prefill tok/s | Cached TTFT p50 |
 |----------|-----------|-----------|-----------|-------:|---------:|-------------------:|----------------:|
 | **8k**   | ✓         | ✓         | ✓         |  7,362 |   0.61s |             12060 |         0.04s |

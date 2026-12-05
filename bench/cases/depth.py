@@ -55,6 +55,23 @@ def answer_budget(thinking):
     return MAX_OUTPUT_TOKENS, OUTPUT_RESERVE
 
 
+# A depth request's prefill is the measurement, and at 1M nominal it is hours on a slow server: the transport's fixed
+# caps would cut it as a runaway. The case carries the seconds its prompt may take (`prefill_seconds`, read by
+# bench/transport.time_budget): the size estimate at PREFILL_FLOOR_TOK_S with PREFILL_SAFETY over it, never under
+# MIN_PREFILL_SECONDS -- a floor far below any real server, so the cap catches a request that never answers and
+# nothing else. The answer clock is a run setting (ANSWER_SECONDS with thinking off, the replay reserve with it on,
+# picked by the runner); the memoised case never holds it.
+PREFILL_FLOOR_TOK_S = 100
+PREFILL_SAFETY = 1.5
+MIN_PREFILL_SECONDS = 600
+ANSWER_SECONDS = 120
+
+
+def prefill_seconds(tokens):
+    """The seconds a request of `tokens` prompt tokens is allowed to prefill before its first token."""
+    return max(MIN_PREFILL_SECONDS, math.ceil(tokens * PREFILL_SAFETY / PREFILL_FLOOR_TOK_S))
+
+
 SIZES = (8192, 16384, 32768, 65536, 131072, 196608)  # nominal prompt tokens, k = 1024
 POSITIONS = (10, 50, 90)  # where the needle line sits, as a fraction of the text
 
@@ -330,6 +347,7 @@ def build_case(tid):
         "is_json": False,
         "max_tokens": MAX_OUTPUT_TOKENS,
         "prompt_tokens_est": estimate_tokens(len(SYSTEM) + len(prompt)),
+        "prefill_seconds": prefill_seconds(estimate_tokens(target_chars(size))),
         "needle": code,
         "size": size,
         "position": position,

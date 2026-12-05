@@ -172,6 +172,9 @@ prompt and output token counts. Payload = recorded parameters, messages and tool
 reasoning effort, thinking switch or seed unless given (omp sent `enable_thinking: true`; `--thinking off` overrides it;
 `--seed N` sends `"seed": N`, servers that ignore it give unseeded sampling).
 Cutoffs: 32768 output tokens, 1800 s per request. A case is SKIP when prompt plus reserve exceeds the server's context.
+A depth case measures a prefill that can outlast those caps, so it carries `prefill_seconds` (its size estimate at a
+100 tok/s floor with a ×1.5 safety factor, never under 600 s): the transport counts the answer's seconds cap from
+the first token, and a prefill past the allowance ends the request as a timeout, not a runaway.
 
 Only `turns` and `messages` are required. `fixture_version`, `case`, `suite`, `model`, `provider`, `session_id` and
 `counts` come out of the build; `title`, `description`, `agent` and `language` are optional metadata, read only for

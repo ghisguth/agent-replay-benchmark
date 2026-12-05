@@ -512,6 +512,7 @@ def _case_metrics(ctx, tr, tc, idx, hist, prog, results, own=None):
     """Send one case (or skip it) and grade the answer. `own` is this run's --own-compaction overlay, or None: a
     compaction's answer becomes the summary of the requests that follow it, and a request that would run on a
     summary that never came is skipped."""
+    tc = _case_for_send(ctx, tc)  # a depth case is sent as a copy carrying this run's answer clock
     target = tr.target
     skip = replay_cases.skip_reason(tc, target, ctx.max_context, thinking=ctx.thinking)
     if skip is None and own is not None:
@@ -606,6 +607,7 @@ def _run_target_parallel(ctx, tr, results, hist, prog, ref_run, deferred, own):
         live_sum.update(in_flight=in_flight, done=done, tps=tps)
 
     def run_case(tc, _in_flight):
+        tc = _case_for_send(ctx, tc)
         skip = replay_cases.skip_reason(tc, target, ctx.max_context, thinking=ctx.thinking)
         if skip is None and own is not None:
             skip = own.skip_reason(tc)
@@ -956,6 +958,26 @@ def _suite_max_tokens(mode, thinking):
     return None
 
 
+def _suite_answer_seconds(mode, thinking):
+    """The seconds a generated answer may take in a `mode` run, else None. A depth answer is one code, so with
+    thinking off the clock is short (depth_cases.ANSWER_SECONDS); with thinking on it is the replay reserve, because
+    the model may think at length before the code. Every depth case carries prefill_seconds, so the transport counts
+    this clock from the first token (bench/transport.time_budget)."""
+    if mode == depth_cases.SUITE:
+        return replay_cases.MAX_GEN_SECONDS if thinking in (True, "on") else depth_cases.ANSWER_SECONDS
+    return None
+
+
+def _case_for_send(ctx, tc):
+    """The case dict a request is sent with: a depth case gets a shallow copy carrying this run's answer clock, so the
+    memoised case never holds a run setting; any other case is returned unchanged."""
+    if not depth_cases.is_case_id(tc.get("id")):
+        return tc
+    if ctx.answer_seconds is not None:
+        return dict(tc, max_gen_seconds=ctx.answer_seconds)
+    return tc
+
+
 def run_benchmark(mode, target_test_ids=None,
                   endpoints=None, model_filters=None, first_model=False,
                   state_file=None, save_state=True, states_dir=None, cmdline=None,
@@ -1030,6 +1052,7 @@ def run_benchmark(mode, target_test_ids=None,
     suite_cap = _suite_max_tokens(mode, thinking)
     if suite_cap:  # the suite's own cap: every request sends max_tokens (cases/depth.py, canary.py, vision.py)
         request_settings["max_tokens"] = suite_cap
+    answer_seconds = _suite_answer_seconds(mode, thinking)
     selection = _replay_selection(replay, own_compaction)
     run_started = datetime.now()
     eff_states_dir = states_dir or paths.default_states_dir()
@@ -1058,6 +1081,7 @@ def run_benchmark(mode, target_test_ids=None,
         reasoning_effort=reasoning_effort, thinking=thinking, temperature=temperature, seed=seed, repeat=repeat,
         parallel_cfg=parallel_cfg, parallel_streams=streams,
         save_reasoning=save_reasoning, warmup_first_test=warmup_first_test, mdcat=mdcat, max_context=max_context,
+        answer_seconds=answer_seconds,
         targets=[], raw_results={}, state_paths=[], base_runs={}, n_targets=len(targets))
 
     interrupted = None  # why the run stopped early: "Ctrl+C" or "error: ..."

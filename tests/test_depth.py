@@ -626,5 +626,27 @@ class MockAnswers(unittest.TestCase):
         self.assertNotEqual(content, "OCHRE-6703-MARLIN")
 
 
+class PrefillBudget(unittest.TestCase):
+    """The seconds a depth request may prefill (bench/transport.time_budget reads them): the size estimate at a floor
+    speed with a safety factor over it, never under the minimum. The answer clock (ANSWER_SECONDS) is a run setting
+    the runner hands over on a copy of the case; the memoised case never holds it."""
+
+    def test_prefill_seconds_follows_the_formula_at_every_size(self):
+        for size in depth.SIZES:
+            tokens = depth.estimate_tokens(depth.target_chars(size))
+            expect = max(depth.MIN_PREFILL_SECONDS,
+                         math.ceil(tokens * depth.PREFILL_SAFETY / depth.PREFILL_FLOOR_TOK_S))
+            self.assertEqual(depth.prefill_seconds(tokens), expect, depth.size_label(size))
+
+    def test_a_built_case_carries_its_prefill_budget_and_no_answer_clock(self):
+        case = depth.build_case("DP_008K_P10")
+        self.assertEqual(case["prefill_seconds"],
+                         depth.prefill_seconds(depth.estimate_tokens(depth.target_chars(8192))))
+        self.assertNotIn("max_gen_seconds", case)  # the answer clock is a run setting, never a case one
+
+    def test_the_answer_clock_is_the_thinking_off_one(self):
+        self.assertEqual(depth.ANSWER_SECONDS, 120)
+
+
 if __name__ == "__main__":
     unittest.main()
