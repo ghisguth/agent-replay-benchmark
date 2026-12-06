@@ -209,6 +209,60 @@ class CacheSaltIntegration(unittest.TestCase):
         for p in new:  # the warmup and the re-sent case continue on the salt the run recorded
             self.assertEqual(p.get("cache_salt"), salt)
 
+    def test_llamacpp_depth_cold_cases_force_cold_prompt(self):
+        url, log = self.server("llamacpp", count_tokens=True)
+        state = self.path("depth-llamacpp.jsonl")
+        self.cli("--suite", "depth", "--test", "DP_008K_P10", "--depth-warm", "--endpoint", url,
+                 "--state-file", state, "--report-format", "markdown", "--no-mdcat")
+        payloads = self.payloads(log)
+        warm = [p for p in payloads if p.get("max_tokens") == 256]
+        self.assertEqual(len(warm), 1)
+        self.assertNotIn("cache_prompt", warm[0])  # the warmup is not a cold case
+        counts = [p for p in payloads if "stream" not in p]  # the probe before the table and one per case
+        self.assertEqual(len(counts), 3)
+        for p in counts:
+            self.assertNotIn("cache_prompt", p)  # the count bodies stay as recorded
+            self.assertNotIn("cache_salt", p)  # llama.cpp gets no salt on any route
+        cases = [p for p in payloads if "stream" in p and p.get("max_tokens") != 256]
+        cold = [p for p in cases if len(p["messages"]) == 2]  # system + user
+        probe = [p for p in cases if len(p["messages"]) == 4]  # the follow-up turn of DW_
+        self.assertEqual((len(cold), len(probe)), (1, 1))
+        self.assertIs(cold[0]["cache_prompt"], False)  # the cold case computes its whole prompt
+        self.assertNotIn("cache_prompt", probe[0])
+        for p in payloads:
+            self.assertNotIn("cache_salt", p)
+
+    def test_splash_and_generic_depth_never_carry_cache_prompt(self):
+        for flavor in ("splash", "generic"):
+            with self.subTest(flavor=flavor):
+                url, log = self.server(flavor, count_tokens=True)
+                state = self.path("depth-%s.jsonl" % flavor)
+                self.cli("--suite", "depth", "--test", "DP_008K_P10", "--depth-warm", "--endpoint", url,
+                         "--state-file", state, "--report-format", "markdown", "--no-mdcat")
+                payloads = self.payloads(log)
+                for p in payloads:
+                    self.assertNotIn("cache_prompt", p)  # only llama.cpp's cold cases ask for it
+                if flavor == "splash":
+                    case_salts = {p.get("cache_salt") for p in payloads if "stream" in p}
+                    count_salts = {p.get("cache_salt") for p in payloads if "stream" not in p}
+                    self.assertEqual(len(case_salts), 1)  # warmup and cases: the pass salt
+                    self.assertEqual(len(count_salts), 1)  # the count requests: the `-count` one
+                    salt, count = case_salts.pop(), count_salts.pop()
+                    self.assertEqual(count, salt + "-count")
+                else:
+                    for p in payloads:
+                        self.assertNotIn("cache_salt", p)
+
+    def test_a_replay_on_llamacpp_carries_neither_field(self):  # passes-at-base: guards the unchanged default
+        url, log = self.server("llamacpp")
+        state = self.path("coding-llamacpp.jsonl")
+        self.cli("--suite", "coding", "--turns", "1-2", "--no-subagents", "--endpoint", url,
+                 "--state-file", state, "--report-format", "markdown", "--no-mdcat")
+        for p in self.payloads(log):
+            self.assertNotIn("cache_salt", p)
+            self.assertNotIn("cache_prompt", p)
+        self.assertNotIn("cache_salt", read_state(state)[0]["request"])
+
 
 if __name__ == "__main__":
     unittest.main()

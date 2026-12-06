@@ -145,6 +145,11 @@ def _suite_payload(model_name, tc, max_tokens, reasoning_effort, thinking, tempe
     if seed is not None:
         payload["seed"] = seed
 
+    # A depth cold case on llama.cpp (which ignores cache_salt) carries cache_prompt False from _case_for_send, so
+    # the request computes its whole prompt; _count_payload pops it, so the count bodies stay as recorded.
+    if "cache_prompt" in tc:
+        payload["cache_prompt"] = tc["cache_prompt"]
+
     if "tools" in tc:
         payload["tools"] = tc["tools"]
 
@@ -1037,13 +1042,15 @@ def _suite_answer_seconds(mode, thinking):
 
 
 def _count_payload(ctx, target, tc):
-    """The payload a count route gets: the case-suite payload the request would carry, minus stream and
-    stream_options (the count runs no inference). A salted target gets the `-count` salt, which keeps the real
-    request's tokenization cold (Splash 1.7.7 keys its tokenizer cache by salt); a target with no salt gets none."""
+    """The payload a count route gets: the case-suite payload the request would carry, minus stream,
+    stream_options and cache_prompt (the count runs no inference; the body stays as recorded). A salted target
+    gets the `-count` salt, which keeps the real request's tokenization cold (Splash 1.7.7 keys its tokenizer cache
+    by salt); a target with no salt gets none."""
     payload = _suite_payload(target["name"], tc, ctx.request_settings.get("max_tokens"),
                              ctx.reasoning_effort, ctx.thinking, ctx.temperature, ctx.seed)
     payload.pop("stream", None)
     payload.pop("stream_options", None)
+    payload.pop("cache_prompt", None)  # the cold-prompt opt-out is for the real request, not the count
     salt = target.get("cache_salt")
     if salt:
         payload["cache_salt"] = "%s-count" % salt
@@ -1101,7 +1108,8 @@ def _count_case_tokens(ctx, target, tc):
 def _case_for_send(ctx, target, tc):
     """The case dict a request is sent with: a depth case gets a shallow copy carrying this run's answer clock and,
     when the server counts prompts, the exact count and the prefill allowance it sizes (the memoised case never
-    holds a run setting); any other case is returned unchanged."""
+    holds a run setting). A cold depth case (DP_) on a server with no cache_salt but cache_prompt (llama.cpp) also
+    carries cache_prompt False, so it computes its whole prompt; any other case is returned unchanged."""
     if not depth_cases.is_case_id(tc.get("id")):
         return tc
     send = dict(tc)
@@ -1111,6 +1119,8 @@ def _case_for_send(ctx, target, tc):
     if count is not None:
         send["prompt_tokens_counted"] = count
         send["prefill_seconds"] = depth_cases.prefill_seconds(count)
+    if transport.forces_cold(target) and tc.get("cold_prefill"):
+        send["cache_prompt"] = False  # llama.cpp ignores cache_salt; the cold case asks for a full prefill instead
     return send
 
 

@@ -16,13 +16,19 @@ The version shown is the build number, the model file name comes from `model_pat
 Yes. The benchmark adds `"return_progress": true` to streaming requests. A server that answers HTTP 400 gets the request
 again without it, and progress is off for the rest of the run. `--no-prompt-progress` turns it off.
 
-## Cache isolation (`cache_salt`)
+## Cache isolation (`cache_salt`, `cache_prompt`)
 
 llama.cpp accepts `cache_salt` but ignores it: the recorded captures (2026-12-05, b12881-779b413a6, depth case
 `DP_008K_P90`) answered salts `rb-salt-1`, `rb-salt-2` and `""` all from cache (5985 of 5986 tokens cached), without
 an error. The bench sends the field to Splash only (`transport.SALT_BACKENDS`): sending it here would suggest an
 isolation that does not happen, and `--cache-salt` has no effect on this server. The recorded streams are in
 `tests/data/llamacpp_cache_salt_*`.
+
+llama.cpp honours `cache_prompt: false`: a request carrying it false computes its whole prompt (recorded: cached 0,
+`prompt_n` 5986 — `tests/data/llamacpp_cache_prompt_false*.sse`), but it isolates nothing: the next plain request is
+a full hit again (`llamacpp_cache_prompt_after.sse`). The bench sends it only to the depth suite's cold cases
+(`DP_`, `transport.COLD_PROMPT_BACKENDS`), forcing them to compute the whole prompt; it is never sent for replays,
+other suites, the warm probes (`DW_`) or the count requests.
 
 ## Token counts
 Exact prompt counts: `POST /v1/chat/completions/input_tokens` with the request payload minus

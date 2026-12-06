@@ -82,6 +82,19 @@ def sends_salt(target):
     return (target.get("backend_info") or {}).get("kind") in SALT_BACKENDS
 
 
+# llama.cpp has no cache_salt but honours `cache_prompt: false`: a request carrying it false computes its whole
+# prompt (recorded: cached 0, prompt_n 5986; tests/data/llamacpp_cache_prompt_*), but the next plain request is a
+# full cache hit again (it isolates nothing), so it fits only the requests that measure a cold prefill -- the depth
+# cold cases -- and is never sent for replays or other suites.
+COLD_PROMPT_BACKENDS = ("llamacpp",)
+
+
+def forces_cold(target):
+    """True when requests to this target should opt out of the prompt cache with `cache_prompt: false` (llama.cpp
+    honours that field but ignores cache_salt)."""
+    return (target.get("backend_info") or {}).get("kind") in COLD_PROMPT_BACKENDS
+
+
 _THINK = re.compile(r"<think>(.*?)</think>", re.DOTALL)
 
 # Inter-chunk gap histogram: 24 log-spaced buckets from 1 ms to 60,000 ms (23 internal bounds).

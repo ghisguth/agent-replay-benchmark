@@ -175,8 +175,10 @@ when no route answers — and works the SKIP check and the prefill ceiling from 
 as `prompt_tokens_counted`); without a counting route the estimate stays, marked `~`.
 
 **Each case is a cold prefill on purpose.** Consecutive prompts share no prefix: every case opens with a different
-sentence and is generated from a different seed, so the server's prefix cache cannot hide the prefill. If the server
-does report a warm prefix — more than 10% of the prompt cached — the case is a WARN with a `warm_prefill` note,
+sentence and is generated from a different seed, so the server's prefix cache cannot hide the prefill. On llama.cpp,
+which has no cache salt, the cold cases (`DP_`) also carry `cache_prompt: false`, so they compute the whole prompt
+even if the slot still holds it (see `docs/servers/llamacpp.md`). If the server does report a warm prefix —
+more than 10% of the prompt cached — the case is a WARN with a `warm_prefill` note,
 `cache hit, not a cold prefill (cached N of M prompt tokens)` (a missed code stays a FAIL and carries the note too),
 and the depth table marks that size's prefill with `!`: the number measures nothing. `--max-context` and the
 server's own context window skip the sizes that do not fit, with a prompt + reserve rule: the reserve is 512 tokens

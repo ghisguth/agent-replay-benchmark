@@ -1,6 +1,7 @@
-"""Per-run cache isolation on Splash: the cache_salt every request of a run carries (transport.SALT_BACKENDS) -- the
-salts of a run, of its --repeat passes, of its clone streams and of its count requests. The recorded Splash and
-llama.cpp streams the design rests on are parsed through the bench's own telemetry reader.
+"""Per-run cache isolation: the cache_salt every Splash run carries (transport.SALT_BACKENDS) -- the salts of a run,
+of its --repeat passes, of its clone streams and of its count requests -- and the cache_prompt false a depth cold
+case sends to llama.cpp (transport.COLD_PROMPT_BACKENDS). The recorded streams the design rests on are parsed
+through the bench's own telemetry reader.
 
     python3 -m unittest tests.test_cache_salt
 """
@@ -69,12 +70,22 @@ class RecordedSplashSaltStreams(unittest.TestCase):
 
 
 class RecordedLlamaCppSaltStreams(unittest.TestCase):
-    """The recorded llama.cpp b12881 stream: cache_salt is accepted and ignored (the request is served from cache)."""
+    """The recorded llama.cpp b12881 streams: cache_salt is accepted and ignored (every request served from cache),
+    and cache_prompt false forces one full prefill but isolates nothing."""
 
     def test_cache_salt_is_ignored(self):  # passes-at-base: pins the recorded captures
         # C/D/E: salts rb-salt-1, rb-salt-2 and "" all answered 5985 of 5986 cached, without an error
         for name in ("llamacpp_cache_salt_1.sse", "llamacpp_cache_salt_2.sse", "llamacpp_cache_salt_empty.sse"):
             self.assertEqual(recorded_tokens(name), (5985, 5986), name)
+
+    def test_cache_prompt_false_computes_the_whole_prompt(self):  # passes-at-base: pins the recorded captures
+        # F/G: cache_prompt false, twice: cached 0, prompt_n 5986 (a full recompute each time)
+        self.assertEqual(recorded_tokens("llamacpp_cache_prompt_false.sse"), (0, 5986))
+        self.assertEqual(recorded_tokens("llamacpp_cache_prompt_false_again.sse"), (0, 5986))
+
+    def test_cache_prompt_false_isolates_nothing(self):  # passes-at-base: pins the recorded captures
+        # H: a plain request right after the two cold ones is a full hit again (the slot still holds the prompt)
+        self.assertEqual(recorded_tokens("llamacpp_cache_prompt_after.sse"), (5985, 5986))
 
 
 class SaltBackends(unittest.TestCase):
@@ -83,6 +94,14 @@ class SaltBackends(unittest.TestCase):
         for kind in ("llamacpp", "generic", "kapitsa", "mtplx", "ollama", "lmstudio", "omlx", "mlx-dspark", "mlx_lm"):
             self.assertFalse(transport.sends_salt(salt_target(kind)), kind)
         self.assertFalse(transport.sends_salt({"key": "k"}))  # no backend_info at all
+
+
+class ForcesColdBackends(unittest.TestCase):
+    def test_forces_cold_only_for_llamacpp(self):
+        self.assertTrue(transport.forces_cold(salt_target("llamacpp")))
+        for kind in ("splash", "generic", "kapitsa", "mtplx"):
+            self.assertFalse(transport.forces_cold(salt_target(kind)), kind)
+        self.assertFalse(transport.forces_cold({"key": "k"}))
 
 
 SUITE_TC = {"id": "TC01_GIT_COMMIT", "system": "s", "prompt": "p"}
@@ -118,16 +137,26 @@ class QueryModelSalt(unittest.TestCase):
         self.assertTrue(sp.call_args[0][1]["messages"][0]["content"].startswith("[parallel-clone-1]"))
 
 
+class SuitePayloadCachePrompt(unittest.TestCase):
+    def test_cache_prompt_is_copied_when_the_case_has_it(self):
+        tc = dict(SUITE_TC, id="DP_008K_P10", cache_prompt=False)
+        payload = runner._suite_payload("m", tc, 64, None, None, None, None)
+        self.assertIs(payload["cache_prompt"], False)
+        self.assertNotIn("cache_prompt", runner._suite_payload("m", SUITE_TC, 64, None, None, None, None))
+
+
 class CountPayload(unittest.TestCase):
-    """The count body carries the `-count` salt on a salted target only, and never the stream fields."""
+    """The count body carries the `-count` salt on a salted target only, and never the stream fields or a
+    cache_prompt (the cold-prompt opt-out is for the real request, not the count)."""
 
     def ctx(self):
         return SimpleNamespace(request_settings={"max_tokens": 64}, reasoning_effort=None, thinking=None,
                                temperature=None, seed=None)
 
     def test_salted_target_gets_the_count_salt(self):
-        payload = runner._count_payload(self.ctx(), salt_target("splash", "arb-x"), SUITE_TC)
+        payload = runner._count_payload(self.ctx(), salt_target("splash", "arb-x"), dict(SUITE_TC, cache_prompt=False))
         self.assertEqual(payload["cache_salt"], "arb-x-count")
+        self.assertNotIn("cache_prompt", payload)
         self.assertNotIn("stream", payload)
         self.assertNotIn("stream_options", payload)
 
@@ -135,6 +164,25 @@ class CountPayload(unittest.TestCase):
         for target in (salt_target("llamacpp"), salt_target("generic"), salt_target("splash")):
             payload = runner._count_payload(self.ctx(), target, SUITE_TC)
             self.assertNotIn("cache_salt", payload)
+
+
+class CaseForSendColdPrompt(unittest.TestCase):
+    """A depth cold case (DP_) on llama.cpp is sent with cache_prompt false; nothing else ever carries the field."""
+
+    def send(self, kind, tc):
+        target = salt_target(kind)
+        ctx = SimpleNamespace(answer_seconds=None, count_routes={target["key"]: "none"})
+        return runner._case_for_send(ctx, target, tc)
+
+    def test_only_the_depth_cold_case_on_llamacpp_gets_cache_prompt(self):
+        cold = self.send("llamacpp", {"id": "DP_008K_P10", "cold_prefill": True})
+        self.assertIs(cold["cache_prompt"], False)
+        # the warm probe, other servers, a replay case and the warmup never carry it
+        self.assertNotIn("cache_prompt", self.send("llamacpp", {"id": "DW_008K_P10", "cold_prefill": False}))
+        for kind in ("splash", "generic"):
+            self.assertNotIn("cache_prompt", self.send(kind, {"id": "DP_008K_P10", "cold_prefill": True}), kind)
+        self.assertNotIn("cache_prompt", self.send("llamacpp", {"id": "R001_main_e0_t000"}))
+        self.assertNotIn("cache_prompt", self.send("llamacpp", {"id": "TC01_GIT_COMMIT"}))
 
 
 class PassSalt(unittest.TestCase):
