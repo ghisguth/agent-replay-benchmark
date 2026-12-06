@@ -539,6 +539,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(ids[:4], ["DP_008K_P50", "DW_008K_P50", "DP_016K_P50", "DW_016K_P50"])
         self.assertIn("DW_1024K_P50", ids)  # the probe family covers the whole tier
 
+    @POSIX_ONLY
     def test_resume_of_a_depth_1m_run_sends_only_the_missing_ids(self):
         # The preset comes back from the header's recorded argv, so the resumed run selects the 1m tier again and
         # sends only the ids the interrupted run never finished.
