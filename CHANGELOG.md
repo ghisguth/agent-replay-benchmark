@@ -3,14 +3,54 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
-## [Unreleased]
+## [0.2.6] - 2026-12-06
 
+- The depth suite reaches 1M tokens:
+  - Five more sizes beside the base six: 256k, 384k, 512k, 768k and 1M nominal (`DP_1024K_P50`; the Depth table says
+    `1M`). Fifteen more opening lines keep every case's first line unique.
+  - New presets `depth-1m` (the 11 sizes from 8k to 1M, needle at 50%) and `depth-1m-full` (all 33 cases). A bare
+    `--suite depth` and `--preset depth` still run the same 18 base cases with the same verdicts and header. A size
+    above the server's context or `--max-context` is a SKIP row with its reason.
+  - A 1m-tier run records `depth_tier` in its header's `selection`, and `--leaderboard` groups the tiers apart.
+  - A case over 1 MiB of prompt text is generated on demand and not kept in memory (the 1M prompts are about 3 MB).
+- Depth time budget per size, with the prefill outside the runaway clock (behaviour change): a depth case gets a
+  prefill allowance of its size estimate at 100 tok/s, times 1.5, never under 600 s (1M: 3.9 h). The answer clock
+  starts at the first token: 120 s with thinking off (was 600 s counted from the request) and 1800 s with
+  `--thinking on`. A prefill past its allowance ends as a timeout. Replays and other suites keep their clocks.
+- Exact prompt counts for depth cases: when the server offers a counting route, every depth case is counted before it
+  is sent (Splash `/v1/chat/completions/count_tokens`, llama.cpp `/v1/chat/completions/input_tokens`, else
+  `/apply-template` + `/tokenize`). One dim line above each model's table says which:
+  `prompt tokens of <model>: counted by the server (<endpoint>)`, or `~ estimate (...)` with the reason. With a count,
+  the SKIP check and the prefill allowance use it, SKIP reasons drop the `~`, and the result line stores
+  `prompt_tokens_counted` (Schema 1 compatible). This adds one or two count requests per depth case.
+- `--depth-warm` probes are now a follow-up turn (the cold messages, an assistant `Noted.`, then the warm question), so
+  the server can serve the whole cold prompt from cache; the old probe recomputed everything on 14 of the 33 cases on
+  Splash with a hybrid model. A probe under 80% cached is a WARN with a new `cold_probe` note and is left out of the
+  Cached TTFT column. An older `--depth-warm` state regraded with this build can gain `cold_probe` WARNs; no shipped
+  state holds probes.
+- Per-run cache isolation on Splash, on by default (behaviour change against older Splash states): every run, every
+  `--repeat` pass and every `--parallel` clone stream sends its own `cache_salt`, so each starts as cold as a fresh
+  server while requests inside one run still share cache. New `--cache-salt on|off`. The header records
+  `request.cache_salt` (also in the JSON report's `runs[].run.request`), the Run section's Sampling line says
+  `cache isolated`, and `--resume` sends the salt the header recorded (none when it recorded none). On Splash a
+  salted `--repeat` pass is no longer marked a warm cache start, and a clone stream's prompt is no longer changed by a
+  marker line, so its quality figures are comparable with normal runs. No other server gets the field: llama.cpp
+  accepts and ignores it.
+- On llama.cpp the depth cold cases (`DP_`) send `cache_prompt: false`, so they compute their whole prompt; the warm
+  probes, the warmup, the count requests, replays and other suites never send it.
+- Recorded server responses for the count routes (Splash and llama.cpp) and for `cache_salt` / `cache_prompt`
+  (Splash 1.7.6-m1 and 1.7.7, llama.cpp b12881) are in `tests/data/` and documented in `docs/servers/`.
+- `tools/mock_server.py` gains `--n-ctx` and `--count-tokens`.
 - Draft acceptance is now shown for llama.cpp (and MTPLX) runs, read from `timings.draft_n` and `draft_n_accepted`;
   stored states regrade with no change.
 - Five more `coding-large` sample runs (conv-3): Qwen4-35B-A3B UD-IQ1_S (58 PASS, 0 WARN, 0 FAIL), UD-Q4_K_XL
   (57/1/0) and UD-Q8_K_XL on llama.cpp (57/0/1, one runaway answer; the same quant as the Splash reference),
   mlx-community 3bit (37/21/0, invented tool arguments and repeated thinking, kept as a negative example),
   and Ternary-Bonsai-2.5-27B PQ2_0 (57/1/0, a new model family).
+- A SKIP counts in the `By context` band of the prompt it would have sent, not in `0-32k` (a fix; behaviour change for
+  the table and the JSON by-band figures of a state with SKIPs). A replay SKIP uses its recorded size; a generated
+  case's SKIP now stores `prompt_tokens_counted` or `prompt_tokens_est`, and an older depth SKIP is banded by the
+  estimate of its nominal size. Verdicts and reasons do not change.
 
 ## [0.2.5] - 2026-12-04
 
