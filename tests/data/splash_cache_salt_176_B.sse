@@ -1,0 +1,34 @@
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{"content":"SE"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{"content":"PI"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{"content":"A"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{"content":"-"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{"content":"0"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{"content":"2"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{"content":"1"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{"content":"5"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{"content":"-"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{"content":"HER"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{"content":"ON"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"timings":{"prompt_n":6277,"prompt_ms":5579.57,"prompt_per_second":1124.997087589187,"predicted_n":12,"predicted_ms":126.141,"predicted_per_second":87.20400187092221,"cache_n":0,"draft_n":18,"draft_n_accepted":8}}
+
+data: {"id":"chatcmpl-5e8da6a3ecca596420c16467a7d63407","object":"chat.completion.chunk","created":1796509428,"model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[],"usage":{"prompt_tokens":6277,"completion_tokens":12,"total_tokens":6289,"prompt_tokens_details":{"cached_tokens":0,"prefix_tokens":0,"state_source":null,"lost_state":false,"reuse_end":"nothing_matched","reuse_end_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}},"metrics":{"prefill":{"tokens":6277},"decode":{"tokens":11},"request_latency":{"start_to_first_token_ms":5579.57,"first_token_to_done_ms":126.141,"wall_ms":5706.092,"ttft_ms":5579.951,"queue_to_start_ms":0.38100000000031287,"stream_tokens_per_second":87.20400187092221},"cache":{"status":"miss","matched_tokens":0,"deduplicated_tokens":0,"lane":0},"speculation":{"drafted_tokens":18,"accepted_draft_tokens":8,"cycles":3}}}
+
+data: [DONE]
+

@@ -1,0 +1,7 @@
+HTTP/1.1 400 Bad Request
+Server: Splash
+Content-Type: application/json
+Content-Length: 123
+Connection: close
+
+{"error":{"message":"cache_salt must be a non-empty string","type":"invalid_request_error","code":"invalid_request_error"}}
