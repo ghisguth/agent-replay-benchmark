@@ -7,6 +7,8 @@ and state formats, fixtures).
 
 - Discovery and `--discover` round the context size the way the run header does (an 868,000-token window shows
   `848k` in both, not `847k` in discovery).
+- A `depth-1m-full` sample run: Qwen4-35B-A3B UD-Q8_K_XL on Splash 1.7.7, 33 PASS up to 793,333 real tokens, cold
+  prefill from 1,125 tok/s at 8k to 719 tok/s at 1M, 2 h 47 min of requests.
 
 ## [0.2.6] - 2026-12-06
 

@@ -786,14 +786,16 @@ class DepthTierGrouping(unittest.TestCase):
         self.assertEqual(by_preset["depth-1m"]["selection"]["depth_tier"], "1m")
         self.assertEqual(by_preset["depth-1m-full"]["selection"]["depth_tier"], "1m-full")
 
-    def test_the_shipped_depth_sample_groups_as_the_base_tier(self):  # passes-at-base: base grouping unchanged
+    def test_the_shipped_depth_samples_group_by_tier(self):
+        # the base-tier sample (no depth_tier in its header) and the depth-1m-full sample never share a group
         samples = os.path.join(ROOT, "fixtures", "samples")
         paths = [p for p in leaderboard.resolve_paths([samples]) if "depth" in os.path.basename(p)]
         board = leaderboard.build_leaderboard(paths)
-        self.assertEqual(len(board["groups"]), 1)
-        group = board["groups"][0]
-        self.assertEqual((group["suite"], group["preset"]), ("depth", "depth"))
-        self.assertNotIn("depth_tier", group["selection"])
+        by_preset = {g["preset"]: g for g in board["groups"]}
+        self.assertEqual(set(by_preset), {"depth", "depth-1m-full"})
+        self.assertTrue(all(g["suite"] == "depth" and len(g["rows"]) == 1 for g in board["groups"]))
+        self.assertNotIn("depth_tier", by_preset["depth"]["selection"])
+        self.assertEqual(by_preset["depth-1m-full"]["selection"]["depth_tier"], "1m-full")
 
 
 class LeaderboardShippedStates(unittest.TestCase):
@@ -871,8 +873,8 @@ class LeaderboardShippedStates(unittest.TestCase):
         # 64 + Qwen3.6 and flint + Flash-Next x4 + Ornith x4 + Qwen4 vision, coding-large and coding-full
         # + Qwen4 MLX 4bit canary and coding-large x2 (MacBook Air, M2 Max) + Qwen4 oQ3e-mtp coding-large x2
         # + Qwen4 mlx-community 4bit coding-large + Qwen4 IQ1_S, Q4_K_XL, 3bit and Ternary-Bonsai-2.5 coding-large
-        # + Qwen4 UD-Q8_K_XL on llama.cpp coding-large
-        self.assertEqual(total_runs, 88)
+        # + Qwen4 UD-Q8_K_XL on llama.cpp coding-large + Qwen4 UD-Q8_K_XL depth-1m-full
+        self.assertEqual(total_runs, 89)
         for g in doc["groups"]:
             for r in g["runs"]:
                 self.assertIn("summary", r)
