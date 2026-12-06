@@ -24,7 +24,8 @@ from .state import decoded_model, model_label, own_compaction_flag, parallel_inf
 
 def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=None, path=None, note=None, server=None,
           preset=None, model_info=None, recorded_context=None, noise_floor=None, repeat=None,
-          cache_warm_start=False, accepted_ref_omitted=False, own_compaction=False, parallel=None, token_view=None):
+          cache_warm_start=False, accepted_ref_omitted=False, own_compaction=False, parallel=None, token_view=None,
+          cache_salt=None):
     """One comparison row from a target's raw results dict ({case id: metrics}) or list of results; `note` is the run
     note, `server` the server's label (`Splash 1.6.0-m1`), `own_compaction` that it continued after the compaction on
     the summary the model wrote (`--own-compaction`), `token_view` its token_baseline.TokenView. The label is the
@@ -42,7 +43,7 @@ def entry(backend_label, name, results, label=None, suite=None, fixture_sha256=N
             "recorded_context": recorded_context, "noise_floor": noise_floor,
             "repeat": repeat, "repeat_label": rep_lbl, "cache_warm_start": bool(cache_warm_start),
             "accepted_ref_omitted": bool(accepted_ref_omitted), "own_compaction": bool(own_compaction),
-            "parallel": parallel, "token_view": token_view}
+            "parallel": parallel, "token_view": token_view, "cache_salt": cache_salt}
 
 
 def run_labels(entries):
@@ -82,7 +83,8 @@ def _entry_of_header(backend_label, name, results, h, **kw):
                  preset=h.get("preset"), server=backend.label(h["server"]) if h.get("server") else None,
                  model_info=h.get("model_info"), repeat=h.get("repeat"),
                  cache_warm_start=bool(h.get("cache_warm_start")),
-                 own_compaction=own_compaction_flag(h), parallel=parallel_info(h), **kw)
+                 own_compaction=own_compaction_flag(h), parallel=parallel_info(h),
+                 cache_salt=(h.get("request") or {}).get("cache_salt"), **kw)
 
 
 def entries_from_run(ordered_targets, raw_results):
@@ -1106,7 +1108,7 @@ def run_blocks(e, comparison=None, cases=None, titles=True, interrupted=None):
         out.append(report.Line("this run is teacher-forced; the baseline ran after the compaction on its own summary "
                                "(--own-compaction), so the two runs differ from that request on."))
     if e.get("parallel"):
-        out += ["### Load"] + parallel.load_blocks(all_res, e["parallel"])
+        out += ["### Load"] + parallel.load_blocks(all_res, e["parallel"], salted=bool(e.get("cache_salt")))
     if comparison and bool(e.get("parallel")) != bool(comparison.base.get("parallel")):
         out.append(Note("Parallel vs sequential comparison: per-request speeds reflect concurrent load rather than "
                         "single-stream latency."))

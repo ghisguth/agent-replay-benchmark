@@ -273,8 +273,9 @@ def load_summary(results, parallel_cfg):
     }
 
 
-def load_blocks(results, parallel_cfg):
-    """Render the `### Load` section blocks for a parallel run."""
+def load_blocks(results, parallel_cfg, salted=False):
+    """Render the `### Load` section blocks for a parallel run. `salted`: the run isolates each stream's cache with
+    a `cache_salt` (Splash), so a clone's prompt is unchanged and its quality figures are comparable."""
     s = load_summary(results, parallel_cfg)
     blocks = [
         Note("Wall %.1fs vs sequential sum %.1fs (%.2fx speedup) · aggregate %.1f out tok/s, %.1f new prompt tok/s"
@@ -300,8 +301,12 @@ def load_blocks(results, parallel_cfg):
     if notes:
         blocks.append(Note("; ".join(notes) + "."))
     if s["streams"] == "clone":
-        blocks.append(Note("Clone mode adds a short first-line marker to each stream's system prompt so caches stay "
-                           "separate; quality figures of clones are not comparable with normal runs."))
+        if salted:
+            blocks.append(Note("Clone mode gives each stream its own `cache_salt` and leaves the prompt unchanged, "
+                               "so quality figures of clones are comparable with normal runs."))
+        else:
+            blocks.append(Note("Clone mode adds a short first-line marker to each stream's system prompt so caches "
+                               "stay separate; quality figures of clones are not comparable with normal runs."))
     else:
         blocks.append(Note("Quality under load should match the sequential run's; any difference at temperature 0 "
                            "indicates a server bug (compare with --reference)."))

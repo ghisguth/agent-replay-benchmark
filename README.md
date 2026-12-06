@@ -160,6 +160,9 @@ Custom selection (`--max-context`, `--no-subagents`, `--turns`, `--test`, `--dep
 (`--temperature`, `--thinking`, `--seed`, `--repeat`) are in
 [docs/comparing.md](docs/comparing.md#selection-and-sampling-options).
 
+Per-run cache isolation is `--cache-salt` (on by default: each Splash run, repeat pass and clone stream gets its own
+`cache_salt`, so each starts cold; `off` sends none). See [docs/servers/splash.md](docs/servers/splash.md).
+
 ---
 
 ## Reading the results

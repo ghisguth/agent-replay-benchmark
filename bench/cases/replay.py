@@ -735,7 +735,8 @@ def with_own_overlay(cases, own):
     return [dict(tc, own_compaction=own) for tc in cases]
 
 
-def build_payload(case, model_name, reasoning_effort=None, temperature=None, thinking=None, seed=None):
+def build_payload(case, model_name, reasoning_effort=None, temperature=None, thinking=None, seed=None,
+                  clone_marker=True):
     """The request body of a replay case: the recorded params and messages, model swapped for the target's.
 
     Nothing is added to what omp sent (no max_tokens); reasoning_effort, temperature and seed only when given.
@@ -743,7 +744,11 @@ def build_payload(case, model_name, reasoning_effort=None, temperature=None, thi
 
     A case of a --own-compaction run whose messages carry the summary of a compaction before it is built from that
     run's overlay: the pool entry the summary sits in is replaced by the copy holding the model's own summary, and
-    every other message is the recorded one."""
+    every other message is the recorded one.
+
+    A --parallel clone case carries a first-line marker that keeps the clones' caches apart; `clone_marker` False
+    leaves it out, for a target that isolates by `cache_salt` instead, so the prompt stays byte-identical to the
+    recording."""
     entry = case["entry"]
     pool = case["fixture"]["messages"]
     payload = dict(entry["params"])
@@ -754,7 +759,7 @@ def build_payload(case, model_name, reasoning_effort=None, temperature=None, thi
     else:
         live = set(own.slots(case))
         payload["messages"] = [own.messages.get(i, pool[i]) if i in live else pool[i] for i in entry["messages"]]
-    marker = case.get("clone_marker")
+    marker = case.get("clone_marker") if clone_marker else None
     if marker:
         msgs = list(payload["messages"])
         if msgs and msgs[0].get("role") == "system" and isinstance(msgs[0].get("content"), str):

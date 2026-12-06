@@ -110,11 +110,13 @@ class RepeatRunnerTests(unittest.TestCase):
 
     def test_repeat_writes_separate_files_warms_once_increments_seed_and_marks_warm_cache(self):
         state_arg = os.path.join(self.tmp.name, "run.jsonl")
+        # --cache-salt off: a warm cache start is the unsalted behaviour (passes 2+ share the server's cache); the
+        # salted default (every pass cold on its own salt) is covered by tests/integration/test_cache_salt.py.
         with SplashLike(behaviour) as srv, mock.patch.object(replay_bench, "STATES_DIR", self.states):
             out, err, code = run_code(
                 "--suite", "coding", "--fixture", self.fixture, "--turns", "1-3",
                 "--endpoint", srv.url, "--temperature", "0", "--seed", "10", "--repeat", "3",
-                "--state-file", state_arg, "--no-mdcat",
+                "--state-file", state_arg, "--no-mdcat", "--cache-salt", "off",
             )
         self.assertEqual(code, 0, err)
         warmups = [r for r in srv.requests if r.get("max_tokens") == 256]

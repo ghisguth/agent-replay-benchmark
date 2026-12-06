@@ -146,7 +146,9 @@ matching passes with `--state run_r1.jsonl --compare-state other_r1.jsonl`; a se
 at temperature > 0.
 Passes after the first start with the server's cache warm from the previous pass, which is marked in the header
 (`cache_warm_start: true`) and noted in the report so the first request's `C%` and prefill are not read as cold
-figures. At the end, a repeat summary prints per-pass `P/W/F` and agreement shares plus pairwise agreement across
+figures. Runs that isolate with `cache_salt` (Splash; `docs/servers/splash.md`) are the exception: each pass carries
+its own salt and starts cold, so no pass is marked a warm start. At the end, a repeat summary prints per-pass
+`P/W/F` and agreement shares plus pairwise agreement across
 passes on `step`, `tools`, `targets`, and `calls`, and when `--temperature 0` (`N >= 2`), prints
 `deterministic: yes (N/N identical calls)` or `deterministic: no (K/N; first difference at ...)`.
 
@@ -227,9 +229,11 @@ Two stream sources are available via `--parallel-streams`:
 - `recorded` (default when the selection has subagents): replays the fixture's main and subagent streams concurrently,
   starting each stream once the request before its first entry in recorded order has completed. Within each stream,
   requests stay strictly ordered so prefix caches remain valid.
-- `clone` (default when there are no subagents): runs `N` copies of the main stream, each given a distinct first-line
-  marker in the system prompt so they do not share a cache prefix. Because this alters the prompt by a few tokens,
-  quality figures of clone runs are not comparable with normal runs.
+- `clone` (default when there are no subagents): runs `N` copies of the main stream. A server that isolates by
+  `cache_salt` (Splash; `docs/servers/splash.md`) gives each copy its own salt and leaves the prompt unchanged, so
+  quality figures of clone runs are comparable with normal runs. Other servers give each copy a distinct first-line
+  marker in the system prompt so they do not share a cache prefix; because this alters the prompt by a few tokens,
+  quality figures of clone runs on them are not comparable with normal runs.
 
 ```
 replay_bench.py --endpoint http://localhost:8080/v1 --preset full --parallel 3
@@ -402,3 +406,8 @@ preset produces an error.
 - `--repeat N`: Run the whole selection `N` times per model into separate state files (`_r1`, `_r2`, ...). Warms up
   once per model and prints a summary across passes, with a determinism check at temperature 0 (not with `--resume`,
   `--state`, or `--dry-run`).
+- `--cache-salt on|off`: per-run cache isolation, on by default. On Splash each run, each `--repeat` pass and each
+  clone stream gets its own `cache_salt` no earlier run used, so each starts as cold as a fresh server while requests
+  inside one run still share cache. The salt is recorded in the state header (`request.cache_salt`) and `--resume`
+  reuses it; a state with no recorded salt resumes with none. Servers that ignore the field (llama.cpp, and
+  everything not detected) get none; `off` sends none anywhere. See `docs/servers/splash.md`.

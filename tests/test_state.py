@@ -318,7 +318,9 @@ class EndToEnd(unittest.TestCase):
         h, results, end = recs[0], recs[1:-1], recs[-1]
         self.assertEqual((h["type"], h["suite"], h["model"], h["endpoint"]), ("run", "coding", "m", srv.url))
         self.assertEqual(h["server"]["kind"], "splash")
-        self.assertEqual(h["request"], {"temperature": 0.5, "reasoning_effort": None, "thinking": None, "seed": None})
+        req = dict(h["request"])
+        self.assertTrue(req.pop("cache_salt", "").startswith("arb-"))  # a salted run records its isolation salt
+        self.assertEqual(req, {"temperature": 0.5, "reasoning_effort": None, "thinking": None, "seed": None})
         self.assertEqual(h["fixture"]["file"], "fx.json.gz")
         self.assertRegex(h["fixture"]["sha256"], r"^[0-9a-f]{64}$")
         self.assertEqual(h["selection"]["turns"], None)

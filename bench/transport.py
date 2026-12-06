@@ -68,6 +68,19 @@ KAPITSA_HEADER = {"X-Kapitsa-Bench-Telemetry": "1"}
 MTPLX_POLL_S = 0.5
 MTPLX_POLL_TIMEOUT = 2.0
 
+# Per-run cache isolation (--cache-salt off turns it off). Splash isolates a request's cache by a `cache_salt`
+# string: a salt no other request used computes what it would on a server that served nothing before, and a request
+# shares only the cache of its own salt (recorded on Splash 1.7.6-m1 and 1.7.7: tests/data/splash_cache_salt_17*).
+# llama.cpp ignores the field (it accepts any value, empty included, without error:
+# tests/data/llamacpp_cache_salt_*), and vLLM is not detected (it runs as generic), so the field is never sent to
+# anything but Splash: a salt there would suggest isolation that does not happen.
+SALT_BACKENDS = ("splash",)
+
+
+def sends_salt(target):
+    """True when requests to this target carry a `cache_salt` (Splash isolates its cache by it)."""
+    return (target.get("backend_info") or {}).get("kind") in SALT_BACKENDS
+
 
 _THINK = re.compile(r"<think>(.*?)</think>", re.DOTALL)
 

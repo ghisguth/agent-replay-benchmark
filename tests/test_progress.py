@@ -338,7 +338,11 @@ class Sending(unittest.TestCase):
             self.assertEqual(set(on) - set(off), {"prompt_progress"})
             self.assertEqual(set(off) - set(on), set())
             self.assertEqual(on["content"], off["content"])
-            self.assertEqual(recs["on"][0]["request"], recs["off"][0]["request"])
+            # the per-run cache_salt is random, so the two runs' headers differ in it by design; the rest of the
+            # request block must be identical (--no-prompt-progress changes nothing but the prompt_progress key)
+            on_req = {k: v for k, v in recs["on"][0]["request"].items() if k != "cache_salt"}
+            off_req = {k: v for k, v in recs["off"][0]["request"].items() if k != "cache_salt"}
+            self.assertEqual(on_req, off_req)
 
 
 TC = {"id": "R013_main_e0_t010", "entry": {"label": "main/e0", "prompt_tokens": 50000}, "recorded_prompt_tokens": 50000,

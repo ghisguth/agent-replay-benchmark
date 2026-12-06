@@ -351,6 +351,11 @@ def build_parser():
                         "  clone     N copies of the main stream with distinct system-prompt markers (default\n"
                         "            when there are no subagents)\n"
                         "with: --parallel")
+    g.add_argument("--cache-salt", choices=["on", "off"], default="on", dest="cache_salt",
+                   help="Per-run cache isolation: on gives Splash a cache_salt no earlier run used, so every run,\n"
+                        "--repeat pass and clone stream starts as cold as a fresh server, while requests within a\n"
+                        "run still share it. Servers that ignore the field get none (off sends none anywhere).\n"
+                        "default: on")
 
     g = parser.add_argument_group("State files & resume")
     g.add_argument("--state-file", metavar="FILE", dest="state_file",
@@ -788,6 +793,7 @@ def _main(argv=None):
         server_version=args.server_version,
         rules=gate_rules,
         no_baseline=args.no_baseline,
+        cache_salt=args.cache_salt == "on",
     )
     if gate_failed:
         sys.exit(gate.GATE_EXIT)

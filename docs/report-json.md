@@ -50,6 +50,10 @@ types). New keys may be added without incrementing `format`.
 first `/v1/models` entry's owner, omlx and mlx-dspark), and for splash `schema_version` (of its `/v1/identity`
 answer), `model`, `kv_format` (the KV cache format) and `server` (the `Server` response header), among others.
 
+`request.cache_salt` holds the per-run isolation string a Splash run sent (`--cache-salt on`, the default); it is
+absent on every other run, so old and unsalted states are unchanged. A salted run marks no repeat pass
+`cache_warm_start` (each pass starts cold on its own salt).
+
 ## `runs[].summary`
 
 | Field | Type | Description |

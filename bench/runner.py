@@ -7,10 +7,11 @@ import sys
 import threading
 import time
 import traceback
+import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
-from . import backend, manifest, noise, paths, perf, presets, report
+from . import backend, manifest, noise, paths, perf, presets, report, transport
 from . import fmt as F
 from . import parallel as parallel_mod
 from . import reference as reference_mod
@@ -151,22 +152,27 @@ def _suite_payload(model_name, tc, max_tokens, reasoning_effort, thinking, tempe
 
 
 def query_model(endpoint_url, model_name, tc, max_tokens=None, reasoning_effort=None, state=None, temperature=None,
-                prompt_progress=False, thinking=None, seed=None, save_reasoning=False):
+                prompt_progress=False, thinking=None, seed=None, save_reasoning=False, cache_salt=None,
+                clone_marker=True):
     """prompt_progress: ask the server for prefill progress on streaming requests: True adds return_progress to the
     body, "header" sends the Kapitsa opt-in header instead, "snapshot" (MTPLX) sends x-mtplx-request-id and polls the
     snapshot endpoint meanwhile. A caller that passes no cap gets the case's own `max_tokens`, which is how the depth
-    suite caps an answer that is one code; the warmup still passes its own 256."""
+    suite caps an answer that is one code; the warmup still passes its own 256.
+
+    `cache_salt` (a Splash run's isolation string) goes into the payload when given; `clone_marker` False leaves a
+    --parallel clone case's first-line marker out, for a target that isolates by salt instead."""
     if max_tokens is None:
         max_tokens = tc.get("max_tokens")
     if tc.get("fixture") is not None:
         # Replay case: the recorded request, built now and dropped when this call returns.
         payload = replay_cases.build_payload(tc, model_name, reasoning_effort=reasoning_effort, temperature=temperature,
-                                             thinking=_thinking_flag(thinking), seed=seed)
+                                             thinking=_thinking_flag(thinking), seed=seed, clone_marker=clone_marker)
         if max_tokens is not None:  # only the --warmup-first-test warmup caps a replay request
             payload["max_tokens"] = max_tokens
-        return send_progress(endpoint_url, payload, tc, state, prompt_progress, save_reasoning=save_reasoning)
-
-    payload = _suite_payload(model_name, tc, max_tokens, reasoning_effort, thinking, temperature, seed)
+    else:
+        payload = _suite_payload(model_name, tc, max_tokens, reasoning_effort, thinking, temperature, seed)
+    if cache_salt:
+        payload["cache_salt"] = cache_salt
     return send_progress(endpoint_url, payload, tc, state, prompt_progress, save_reasoning=save_reasoning)
 
 
@@ -209,7 +215,8 @@ def _resume_plan(path, mode, replay, targets, test_cases, force_done=False, rese
     graded results of the selection, "todo": ids still to send (no result, or an error)}. A UserError when the run
     cannot continue: several targets, another model, suite or fixture. Differences in server, commit or context
     size are one warning line each on stderr. `resend_skipped` (--resend-skipped) puts the stored SKIP results into
-    `todo` as well, whatever else was kept; a `force_done` plan then holds only those."""
+    `todo` as well, whatever else was kept; a `force_done` plan then holds only those. The plan carries the state's
+    recorded `cache_salt` (None when the run sent none), so a resumed run continues on the cache its own salt built."""
     header, results, resumes = state_mod.load_resume(path)
     if len(targets) != 1:
         raise UserError("--resume continues one model: the selection resolved to %d (check --endpoint / --model)"
@@ -256,7 +263,8 @@ def _resume_plan(path, mode, replay, targets, test_cases, force_done=False, rese
     resent = " (%d re-sent SKIP)" % len(skipped) if skipped else ""
     print("resuming %s: %d of %d cases done, %d to run%s"
           % (report.rel_path(path), len(loaded), len(test_cases), len(todo), resent), file=sys.stderr, flush=True)
-    return {"path": path, "loaded": loaded, "todo": todo, "stored": results}
+    return {"path": path, "loaded": loaded, "todo": todo, "stored": results,
+            "cache_salt": (header.get("request") or {}).get("cache_salt")}  # a resumed run continues on it
 
 
 def _match_manifest_target(entry, pool):
@@ -367,11 +375,12 @@ def _grade(tc, metrics):
         metrics["server_paused_ms"] = round(paused)
 
 
-def _warm_up(ctx, t):
+def _warm_up(ctx, t, cache_salt=None):
     """Warm the model up (weights loaded) with a small generic case, not the first real one, so that case does not come
     back as a spurious ~100% cache hit with no cold prefill speed; --warmup-first-test warms with the first case. Returns
     whether the server reports token counts, or None when the warmup failed (one warning line; the first real result
-    decides)."""
+    decides). The warmup carries the first pass's cache_salt, so --warmup-first-test primes that pass's cache (not a
+    clone's, nor a later --repeat pass's)."""
     if ctx.resume and not ctx.resume["todo"]:
         warmup_tc = None  # nothing to send
     elif ctx.warmup_first_test:
@@ -384,7 +393,8 @@ def _warm_up(ctx, t):
     try:
         res = post_with_fallback(t, lambda url: query_model(
             url, t["name"], warmup_tc, max_tokens=256, reasoning_effort=ctx.reasoning_effort,
-            temperature=ctx.temperature, thinking=ctx.thinking, seed=ctx.seed))
+            temperature=ctx.temperature, thinking=ctx.thinking, seed=ctx.seed, cache_salt=cache_salt,
+            clone_marker=not transport.sends_salt(t)))
     finally:
         ctx.spinner.stop()
     if res.get("error"):
@@ -397,6 +407,8 @@ def _open_state(ctx, tr):
     """The state writer of a target (None: nothing is saved, or a resumed file is already complete) and its path."""
     target = tr.target
     pass_request = dict(ctx.request_settings, seed=tr.seed)
+    if target.get("cache_salt"):  # a salted run records the salt it sent (a random string, not a secret)
+        pass_request["cache_salt"] = target["cache_salt"]
     hdr = state_mod.make_header(
         ctx.mode, target, request=pass_request, fixture_path=ctx.replay["fixture"] if ctx.replay else None,
         argv=ctx.cmdline, selection=ctx.selection, preset=ctx.preset, note=ctx.run_note,
@@ -444,7 +456,8 @@ def _send_case(ctx, target, tc, label, live, prog, hist, seed=None):
                     url, target["name"], tc, reasoning_effort=ctx.reasoning_effort,
                     temperature=ctx.temperature, state=live, prompt_progress=with_progress,
                     thinking=ctx.thinking, seed=seed, save_reasoning=ctx.save_reasoning,
-                    max_tokens=ctx.request_settings.get("max_tokens"))),
+                    max_tokens=ctx.request_settings.get("max_tokens"), cache_salt=_case_salt(target, tc),
+                    clone_marker=not transport.sends_salt(target))),
                 policy, target, spinner, start_spinner),
             target["url"], spinner, start_spinner)
     finally:
@@ -596,7 +609,8 @@ def _send_case_parallel(ctx, target, tc, seed=None):
                 url, target["name"], tc, reasoning_effort=ctx.reasoning_effort,
                 temperature=ctx.temperature, state={}, prompt_progress=with_progress,
                 thinking=ctx.thinking, seed=seed, save_reasoning=ctx.save_reasoning,
-                max_tokens=ctx.request_settings.get("max_tokens"))),
+                max_tokens=ctx.request_settings.get("max_tokens"), cache_salt=_case_salt(target, tc),
+                clone_marker=not transport.sends_salt(target))),
             ctx.progress_policy, target),
         target["url"], load_mode=True)
 
@@ -802,8 +816,41 @@ def _pass_key(target, pass_idx, repeat):
     return target["key"] if repeat <= 1 else "%s#r%d" % (target["key"], pass_idx)
 
 
-def _pass_copy(target, pass_idx, repeat):
-    """The target of one pass: with --repeat a copy keyed per pass."""
+def _pass_salt(run_salt, target, pass_idx, repeat, resumes=None, resume=None):
+    """The cache_salt of one pass: the run's salt when this target isolates its cache by it (Splash), `<salt>-r<pass>`
+    per pass of --repeat. A pass with a resume plan sends exactly the salt its state header recorded -- None when the
+    header has none, so a state from before the field or a --cache-salt off run resumes with no salt at all; only a
+    pass with no plan (a --repeat pass the manifest left unstarted) gets a fresh salt. None when the run sends no salt
+    to this target (--cache-salt off, or not a salt backend)."""
+    if run_salt is None or not transport.sends_salt(target):
+        return None
+    plan = resumes.get(_pass_key(target, pass_idx, repeat)) if resumes is not None else resume
+    if plan is not None:
+        return plan.get("cache_salt")
+    return run_salt if repeat <= 1 else "%s-r%d" % (run_salt, pass_idx)
+
+
+def _run_section_salts(infos, targets, run_salt, repeat, resumes, resume):
+    """Lay the salt each target's run will send into its info, so the live Run section's Sampling line says
+    "cache isolated" exactly for a salted target, as a --state re-display of the header does."""
+    for t, info in zip(targets, infos):
+        salt = _pass_salt(run_salt, t, 1, repeat, resumes, resume)
+        if salt:
+            info["request"] = dict(info["request"], cache_salt=salt)
+
+
+def _case_salt(target, tc):
+    """The cache_salt of one request: the pass's salt, with the clone stream's name appended for a clone case (each
+    clone isolates its cache from the others'). None when the run sends no salt to this target."""
+    salt = target.get("cache_salt")
+    if not salt:
+        return None
+    return "%s-%s" % (salt, tc["stream"]) if tc.get("clone_marker") else salt
+
+
+def _pass_copy(target, pass_idx, repeat, salted=False):
+    """The target of one pass: with --repeat a copy keyed per pass. A salted run (--cache-salt on, Splash) starts
+    every pass cold: its salt isolates it from the cache the previous pass built, so no pass is a warm start."""
     if repeat <= 1:
         return target
     return dict(
@@ -811,13 +858,15 @@ def _pass_copy(target, pass_idx, repeat):
         key=_pass_key(target, pass_idx, repeat),
         base_key=target["key"],
         repeat={"index": pass_idx, "of": repeat},
-        cache_warm_start=pass_idx > 1,
+        cache_warm_start=pass_idx > 1 and not salted,
     )
 
 
-def _pass_target(ctx, target, pass_idx, repeat):
-    """The target of one pass, whose info is registered in ctx."""
-    pass_target = _pass_copy(target, pass_idx, repeat)
+def _pass_target(ctx, target, pass_idx, repeat, cache_salt=None):
+    """The target of one pass, whose info is registered in ctx and which carries the pass's cache_salt (None when the
+    run sends no salt to it)."""
+    pass_target = _pass_copy(target, pass_idx, repeat, salted=cache_salt is not None)
+    pass_target["cache_salt"] = cache_salt
     if pass_target is target:
         return target
     ctx.infos[pass_target["key"]] = dict(
@@ -843,13 +892,17 @@ def _run_targets(ctx, targets, rules, progress):
             plans = {k: ctx.target_resumes[_pass_key(target, k, repeat)] for k in passes}
             first = next((k for k in passes if plans[k] is None or plans[k]["todo"]), first)
             ctx.resume = plans[first]
-        progress.target = _pass_copy(target, first, repeat)
-        warm = _warm_up(ctx, target)
+        # the warmup carries the first pass's salt
+        first_salt = _pass_salt(ctx.cache_salt, target, first, repeat, ctx.target_resumes, ctx.resume)
+        progress.target = _pass_copy(target, first, repeat, salted=first_salt is not None)
+        warm = _warm_up(ctx, target, cache_salt=first_salt)
         for pass_idx in passes:
-            pass_target = _pass_target(ctx, target, pass_idx, repeat)
-            progress.target = pass_target
             if ctx.target_resumes is not None:
-                ctx.resume = ctx.target_resumes[pass_target["key"]]
+                ctx.resume = ctx.target_resumes[_pass_key(target, pass_idx, repeat)]
+            pass_target = _pass_target(ctx, target, pass_idx, repeat,
+                                       cache_salt=_pass_salt(ctx.cache_salt, target, pass_idx, repeat,
+                                                             ctx.target_resumes, ctx.resume))
+            progress.target = pass_target
             mf_idx = ctx.manifest_indices.get(pass_target["key"])
             if mf_idx is not None and ctx.manifest_data["targets"][mf_idx].get("status") != "done":
                 manifest.update_status(ctx.manifest_path, ctx.manifest_data, mf_idx, "running")
@@ -985,11 +1038,15 @@ def _suite_answer_seconds(mode, thinking):
 
 def _count_payload(ctx, target, tc):
     """The payload a count route gets: the case-suite payload the request would carry, minus stream and
-    stream_options (the count runs no inference)."""
+    stream_options (the count runs no inference). A salted target gets the `-count` salt, which keeps the real
+    request's tokenization cold (Splash 1.7.7 keys its tokenizer cache by salt); a target with no salt gets none."""
     payload = _suite_payload(target["name"], tc, ctx.request_settings.get("max_tokens"),
                              ctx.reasoning_effort, ctx.thinking, ctx.temperature, ctx.seed)
     payload.pop("stream", None)
     payload.pop("stream_options", None)
+    salt = target.get("cache_salt")
+    if salt:
+        payload["cache_salt"] = "%s-count" % salt
     return payload
 
 
@@ -1066,7 +1123,7 @@ def run_benchmark(mode, target_test_ids=None,
                   mdcat=True, replay=None, report_format="tui", prompt_progress=True, resume=None,
                   preset=None, run_note=None, server_version=None, reference_path=None, match="step",
                   noise_floor_path=None, export_cases_path=None, rules=None, max_context=None, depth_warm=False,
-                  html_path=None, no_baseline=False, resend_skipped=False):
+                  html_path=None, no_baseline=False, resend_skipped=False, cache_salt=True):
     """Run a suite. ``replay`` ({"fixture": path, "max_context", "no_subagents", "turns"}) selects the
     replay suite named by ``mode`` (e.g. "coding") instead of the smoke cases.
 
@@ -1134,6 +1191,7 @@ def run_benchmark(mode, target_test_ids=None,
     if suite_cap:  # the suite's own cap: every request sends max_tokens (cases/depth.py, canary.py, vision.py)
         request_settings["max_tokens"] = suite_cap
     answer_seconds = _suite_answer_seconds(mode, thinking)
+    run_salt = "arb-" + uuid.uuid4().hex[:16] if cache_salt else None  # once per run; --cache-salt off sends none
     selection = _replay_selection(replay, own_compaction, mode, tier)
     run_started = datetime.now()
     eff_states_dir = states_dir or paths.default_states_dir()
@@ -1143,6 +1201,7 @@ def run_benchmark(mode, target_test_ids=None,
         resend_skipped)
     repeat = mf_state["repeat"]
     infos = [R.run_info(mode, t, request_settings, selection, selection_summary, run_note, preset) for t in targets]
+    _run_section_salts(infos, targets, run_salt, repeat, mf_state["resumes"], resume_plan)
     if repeat > 1:
         for info in infos:
             info["repeat"] = {"of": repeat}
@@ -1163,6 +1222,7 @@ def run_benchmark(mode, target_test_ids=None,
         parallel_cfg=parallel_cfg, parallel_streams=streams,
         save_reasoning=save_reasoning, warmup_first_test=warmup_first_test, mdcat=mdcat, max_context=max_context,
         answer_seconds=answer_seconds,
+        cache_salt=run_salt,
         count_routes={},
         targets=[], raw_results={}, state_paths=[], base_runs={}, n_targets=len(targets))
 

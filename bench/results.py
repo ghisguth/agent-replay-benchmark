@@ -1472,12 +1472,13 @@ def pass_label(repeat):
 def sampling_text(req):
     req = req or {}
     t, e = req.get("temperature"), req.get("reasoning_effort")
-    th, sd = req.get("thinking"), req.get("seed")
-    return "temperature %s, reasoning effort %s%s%s" % (
+    th, sd, salt = req.get("thinking"), req.get("seed"), req.get("cache_salt")
+    return "temperature %s, reasoning effort %s%s%s%s" % (
         "server default" if t is None else t,
         "none sent" if e is None else e,
         "" if th is None else ", thinking %s" % th,
         "" if sd is None else ", seed %s" % sd,
+        "" if not salt else ", cache isolated",
     )
 
 

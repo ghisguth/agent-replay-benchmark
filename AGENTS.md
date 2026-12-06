@@ -34,9 +34,9 @@ these notes (layout, flags, grading, redaction, servers) is `docs/design.md`.
 
 Flags are documented in `README.md` and `--help`; the ones that shape a run: `--suite`, `--preset`, `--fixture`,
 `--endpoint`, `--model`, `--first-model`, `--api-key`, `--turns`, `--max-context`, `--no-subagents`, `--depth-warm`,
-`--thinking`, `--temperature`, `--seed`, `--repeat`, `--parallel`, `--parallel-streams`, `--own-compaction`,
-`--save-reasoning`, `--state`, `--state-file`, `--no-save-state`, `--resume` (with `--resend-skipped`),
-`--export-state` (with `-o`, `--no-device`, `--no-answers`), `--compare-state`, `--reference`,
+`--thinking`, `--temperature`, `--seed`, `--repeat`, `--cache-salt`, `--parallel`, `--parallel-streams`,
+`--own-compaction`, `--save-reasoning`, `--state`, `--state-file`, `--no-save-state`, `--resume` (with
+`--resend-skipped`), `--export-state` (with `-o`, `--no-device`, `--no-answers`), `--compare-state`, `--reference`,
 `--noise-floor`, `--gate`, `--leaderboard` (with `--sort`, `--latest`, `--common`, `--by-band`, `--metric`),
 `--report-format`, `--html`, `--export-cases`, `--all-anomalies`, `--no-baseline`, `--list-fixtures`, `--discover`.
 
@@ -136,6 +136,9 @@ Detail and reasons for each are in `docs/design.md`.
   what session content may be published, since transcripts quote code.
 - **Servers.** Detection, telemetry and prefill progress are in `bench/backend.py`, `bench/telemetry.py` and
   `bench/transport.py`, documented in `docs/servers/`. `ttfa_ms` and the inter-chunk `gaps` are information only.
+  Per-run cache isolation on Splash: each run, `--repeat` pass and clone stream sends its own `cache_salt`
+  (`transport.SALT_BACKENDS`; `--cache-salt`, on by default), so every pass starts cold; other servers ignore the
+  field and get none.
 - **Fixture format.** Gzipped JSON: a shared message pool plus per-entry index lists in chronological order; only
   `turns` and `messages` are required, and `title`, `description`, `agent`, `language` are metadata for
   `--list-fixtures` only, never for grading or selection (a sidecar may carry them for a fixture whose sha256 must not

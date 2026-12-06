@@ -37,6 +37,43 @@ Splash does not have (e.g. `/v1/chat/completions/input_tokens`) answers 404 with
 `{"error":{"message":"not found","type":"invalid_request_error","code":"not_found"}}`, which marks the route absent.
 The recorded bodies are in `tests/data/splash_*`.
 
+## Cache isolation (`cache_salt`)
+
+Splash isolates a request's cache with a `cache_salt` string: a salt no other request used computes what it would
+have computed on a server that served nothing before (Splash's `docs/api.md`), and a request shares only the cache
+of its own salt. The bench gives every run a salt of its own (`arb-` plus 16 hex digits), so a run starts as cold
+as a fresh server while its requests still share cache. Recorded live 2026-12-05 on Splash 1.7.6-m1 (M2 Max),
+depth case `DP_008K_P50`, prompt 6277 tokens:
+
+| Request | cached_tokens |
+|---|---|
+| no salt | 0 |
+| salt 1 | 0 (does not share the unsalted cache) |
+| salt 1 again | 6,272 |
+| no salt | 6,272 (shares the first no-salt request) |
+| new salt 2 | 0 |
+
+Splash 1.7.7 (M4 Air, `DP_008K_P10`, prompt 6294) isolates the same way, with identical answers and `prompt_tokens`
+in every request:
+
+| Request | cached_tokens |
+|---|---|
+| no salt | 0 |
+| no salt again | 6,272 (shares the first no-salt request) |
+| salt 1 | 0 |
+| salt 1 again | 6,272 |
+| new salt 2 | 0 |
+
+`cache_salt: ""` is refused with HTTP 400 `cache_salt must be a non-empty string`. 1.7.7 also keys its tokenizer
+cache by salt (`server/tokenization.py`: `encode(text, salt)`), so the bench's count requests carry the pass's
+salt with a `-count` suffix, keeping the real request's tokenization cold.
+
+The salt is per run, per `--repeat` pass (`<salt>-r<pass>`) and per `--parallel` clone stream (`<salt>-clone-1`,
+…); `--resume` reuses the salt the state header recorded, and `--cache-salt off` sends none. A state with no
+recorded salt (one written before the field, or with `--cache-salt off`) resumes with none. A salted run marks no
+repeat pass a warm start (each pass is cold on its own salt), and a clone's prompt is unchanged: the salt, not a
+marker line, does the isolating. The recorded streams are in `tests/data/splash_cache_salt_*`.
+
 ## Useful server flags
 Splash's own options (context size, prompt cache, speculative decoding) are documented with the server: check your
 version. For a fair comparison note the Splash build id in the run, because results move between builds.
