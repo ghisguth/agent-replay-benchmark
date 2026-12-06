@@ -379,9 +379,12 @@ preset produces an error.
 - `--test ID`: Run a specific case of a case suite by id (not with replay suites). A selection of only `DP_`/`DW_` ids
   is a depth run by itself; ids from several suites run as the suite the selection resolved to.
 - `--warmup-first-test`: Warm up with the suite's first scored case instead of a generic one (not with replay suites).
-- `--depth-warm`: With the depth suite only (or a `--test` selection of depth ids): after each case, ask a second
-  question about the same prompt (the `DW_` family) to measure the cached time to first token at that depth (off by
-  default, because it doubles the run).
+- `--depth-warm`: With the depth suite only (or a `--test` selection of depth ids): after each case, send the cached
+  probe (the `DW_` family) to measure the cached time to first token at that depth (off by default, because it
+  doubles the run). The probe is a follow-up turn on the cold case — the cold messages unchanged, an assistant
+  "Noted.", then the warm question — so it contains the whole cold prompt and the server's replay page with it. A
+  probe the server did not serve from cache (under 80% cached) is a WARN with a `cold_probe` note and is left out of
+  the Cached TTFT column.
 
 ### Sampling and repeat options
 

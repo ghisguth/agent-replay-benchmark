@@ -206,11 +206,18 @@ and the replay reserve (1800 s) with it on.
 *and a prefill marked ~ is the client clock, not the server's number.*
 
 `✓` / `✗` say whether the code came back at each of the three needle positions (a cache-hit WARN still shows `✓`),
-`–` is a SKIP. `Cached TTFT p50` appears only with
-`--depth-warm`, which sends a second question about the same prompt right after each case (the `DW_` family): that
-request is a full cache hit, so its time to first token is the floor the cold number above it is measured against.
-Warm probes are never counted in the recall or prefill columns. With `--compare-state` the table gains the
-baseline's prefill and the change per size.
+`–` is a SKIP. `Cached TTFT p50` appears only with `--depth-warm`, which sends the probe family (`DW_`) right
+after each cold case. A probe is not a re-asked question but a follow-up turn: the cold messages unchanged, an
+assistant "Noted.", then the warm question as a new user message — so the probe contains the whole cold prompt, the
+server's replay page and all, and a hybrid server can resume from cache instead of recomputing. The shape matters on
+hybrid models served by Splash, which resume only from a saved recurrent state: replacing only the question diverges
+before the last replay page on 14 of the 33 cases. This was found by tokenizing every case on Splash 1.7.7 with
+Qwen4-35B-A3B; on the other 19 the shared prefix reaches the page. A probe that diverges there recomputes everything
+(live: 8k P10 17.4 s and 8k P50 16 s, 0 cached; 64k P50 198 s against the cold 158 s); one that does not is a hit
+(live: 32k P50, 0.6 s, 24,768 cached). The follow-up shape, tested live on 8k P10: 0.6 s, 6,272 cached, `prefix_end`,
+the right code. A probe the server did not serve from cache (under 80% cached) is a WARN with a `cold_probe` note and
+is left out of Cached TTFT: it measured a second cold prefill, not the cached floor. Warm probes are never counted in
+the recall or prefill columns. With `--compare-state` the table gains the baseline's prefill and the change per size.
 
 Like the tool-call suite, `depth` has only ever been run against the mock server; the haystack style wants one real
 run per engine to check that the needle is neither found trivially nor missed for formatting reasons.

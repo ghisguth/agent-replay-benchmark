@@ -3,8 +3,11 @@
 
 A case is a large generated operations log with one line carrying a code, planted at 10%, 50% or 90% of the text,
 and one question asking for that code. Sizes: 8k, 16k, 32k, 64k, 128k, 192k, 256k, 384k, 512k, 768k and 1M tokens
-(k = 1024). Ids `DP_008K_P10` … `DP_1024K_P90`; `--depth-warm` adds the probe family `DW_...`, the same text with
-the cached time-to-first-token at that depth.
+(k = 1024). Ids `DP_008K_P10` … `DP_1024K_P90`; `--depth-warm` adds the probe family `DW_...`: a follow-up turn
+on each cold case — the cold messages unchanged, an assistant "Noted.", then the warm question — whose time to
+first token is the cached floor at that depth. The follow-up shape is deliberate: a hybrid server resumes only from
+its saved replay page, so a probe that diverged before the page would recompute the whole prompt and measure a
+second cold prefill instead (PROBE_CACHE_RATIO and cold_probe_note flag those).
 
 The sizes are nominal. The standard library has no tokenizer, so a prompt is sized by characters at
 HAYSTACK_CHARS_PER_TOKEN (3.2) with SIZE_MARGIN below the nominal size, and the case carries that estimate as
@@ -96,11 +99,20 @@ SUITE = "depth"
 # prompt makes the case a WARN with a `warm_prefill` note (a missed code stays a FAIL).
 WARM_CACHE_RATIO = 0.10
 
+# A probe is a bad measurement of the cached floor when the server did not serve it from cache: cached_tokens
+# under this share of the prompt makes the probe a WARN with a `cold_probe` note (a missed code stays a FAIL).
+# No cache figures at all (cached_tokens None) flags nothing: there is nothing to judge.
+PROBE_CACHE_RATIO = 0.80
+
 SYSTEM = ("You read operations logs. Answer with exactly what is asked for and nothing else: no preamble, no "
           "explanation, no markdown.")
 
 COLD_QUESTION = "\n\nWhich handover code appears in the log above? Answer with the code and nothing else."
 WARM_QUESTION = "\n\nRead the log above once more and repeat only the handover code it contains, on a line of its own."
+
+# The probe's assistant turn: the cold case ends with the cold question, and the probe answers it with this
+# before asking the warm question, so the cold prompt stays a complete prefix of the probe.
+PROBE_REPLY = "Noted."
 
 # One opening line per case (33 of them): the first line of every prompt differs, so consecutive cases cannot share a
 # cached prefix. Sentence-level variety on purpose; a number at the end would still share a cached prefix.
@@ -357,9 +369,10 @@ def built():
 
 
 def build_case(tid):
-    """The case dict of a depth id, generated on demand: `smoke.build_messages` finds the text in `prompt`, so nothing
-    is built until the request is sent, and only for the case being sent. Memoised, unless it is longer than
-    MEMO_MAX_PROMPT_CHARS (see the constant). None for an id this suite does not have."""
+    """The case dict of a depth id, generated on demand: `smoke.build_messages` finds the text in `prompt` (the
+    cold case) or in `messages` (the warm probe, a follow-up turn on it), so nothing is built until the request is
+    sent, and only for the case being sent. Memoised, unless it is longer than MEMO_MAX_PROMPT_CHARS (see the
+    constant). None for an id this suite does not have."""
     case = _MEMO.get(tid)
     if case is not None:
         return case
@@ -371,15 +384,13 @@ def build_case(tid):
     opening = OPENINGS[SIZES.index(size) * len(POSITIONS) + POSITIONS.index(position)]
     text, code, _ = generate(cold, size, position)
     label = size_label(size)
-    prompt = "\n".join((opening, text, (WARM_QUESTION if warm else COLD_QUESTION)))
+    prompt = "\n".join((opening, text, COLD_QUESTION))
     case = {
         "id": tid,
         "type": "Depth recall (nominal %s)" % label,
         "system": SYSTEM,
-        "prompt": prompt,
         "is_json": False,
         "max_tokens": MAX_OUTPUT_TOKENS,
-        "prompt_tokens_est": estimate_tokens(len(SYSTEM) + len(prompt)),
         "prefill_seconds": prefill_seconds(estimate_tokens(target_chars(size))),
         "needle": code,
         "size": size,
@@ -389,7 +400,23 @@ def build_case(tid):
         "cold_prefill": not warm,
         "validator": _validator(code, label, position),
     }
-    if len(prompt) <= MEMO_MAX_PROMPT_CHARS:
+    if warm:
+        # The probe is a follow-up turn on the cold case, not a re-asked question: the cold prompt is a user
+        # message of its own (byte for byte, the replay page included), then the reply, then the warm question.
+        # A server that resumes from its saved state can then serve the probe from cache; a probe that only
+        # swapped the question diverges before the page and recomputes everything (flag_cold_probe says so).
+        messages = [{"role": "system", "content": SYSTEM},
+                    {"role": "user", "content": prompt},
+                    {"role": "assistant", "content": PROBE_REPLY},
+                    {"role": "user", "content": WARM_QUESTION.strip()}]
+        case["messages"] = messages
+        case["prompt_tokens_est"] = estimate_tokens(sum(len(m["content"]) for m in messages))
+        memo_chars = sum(len(m["content"]) for m in messages)
+    else:
+        case["prompt"] = prompt
+        case["prompt_tokens_est"] = estimate_tokens(len(SYSTEM) + len(prompt))
+        memo_chars = len(prompt)
+    if memo_chars <= MEMO_MAX_PROMPT_CHARS:
         _MEMO[tid] = case
     return case
 
@@ -407,14 +434,24 @@ def _validator(code, size_label, position):
     return validate
 
 
+def _cache_figures(metrics):
+    """(cached_tokens, prompt_tokens) when the server reported both, else None: the two depth cache flags judge the
+    same figures from opposite ends — a cold prefill is a bad measurement when it cached a lot, a probe when it
+    cached little."""
+    prompt = metrics.get("prompt_tokens") or 0
+    cached = metrics.get("cached_tokens")
+    if not prompt or cached is None:
+        return None
+    return cached, prompt
+
+
 def warm_prefill_hit(metrics):
     """(cached_tokens, prompt_tokens) when a request cached more than WARM_CACHE_RATIO of its own prompt, else None:
     a cache hit, which makes any prefill figure from it meaningless."""
-    prompt = metrics.get("prompt_tokens") or 0
-    cached = metrics.get("cached_tokens")
-    if not prompt or cached is None or cached <= WARM_CACHE_RATIO * prompt:
+    figs = _cache_figures(metrics)
+    if figs is None or figs[0] <= WARM_CACHE_RATIO * figs[1]:
         return None
-    return int(cached), int(prompt)
+    return int(figs[0]), int(figs[1])
 
 
 def warm_prefill_note(metrics):
@@ -423,6 +460,45 @@ def warm_prefill_note(metrics):
     if not hit:
         return None
     return "cache hit, not a cold prefill (cached %d of %d prompt tokens)" % hit
+
+
+def cold_probe_note(metrics):
+    """The flag line for a warm probe the server served cold, or None when it was served from cache or the server
+    reported no cache figures at all (nothing can be judged then)."""
+    figs = _cache_figures(metrics)
+    if figs is None:
+        return None
+    cached, prompt = figs
+    if cached >= PROBE_CACHE_RATIO * prompt:
+        return None
+    return "probe not served from cache (cached %d of %d prompt tokens)" % (int(cached), int(prompt))
+
+
+def _flag(tc, metrics, family_key, note_fn, code):
+    """Apply one depth cache flag after grading: the family's note once (a regrade does not repeat it), the reason
+    is the notes joined, and a PASS becomes a WARN because the measurement behind the note is a bad one. A FAIL
+    stays a FAIL: a missed code is the stronger finding."""
+    if not tc.get(family_key) or "error" in metrics or metrics.get("eval_result") == "SKIP":
+        return
+    note = note_fn(metrics)
+    if note:
+        if "notes" in metrics:
+            notes = list(metrics["notes"])
+        else:  # a result graded before notes existed: keep its reason as the validator's note
+            notes = grading.notes_from_reason(metrics.get("eval_result"), metrics.get("fail_reason"), validator=True)
+        notes = grading.dedupe_notes(notes + [grading.make_note(code, note)])
+        metrics["notes"] = notes
+        metrics["fail_reason"] = grading.notes_text(notes)
+        if metrics.get("eval_result") == "PASS":
+            metrics["eval_result"] = "WARN"
+
+
+def flag_cold_probe(tc, metrics):
+    """After grading, mark a depth warm probe the server did not serve from cache: a `cold_probe` note is added
+    (once, so a regrade does not repeat it), the reason is the notes joined, and a PASS becomes a WARN because the
+    cached figure is a second cold prefill in disguise. A FAIL stays a FAIL: a missed code is the stronger finding.
+    The cold cases measure prefill on purpose, so flag_warm_prefill is their flag, never this one."""
+    _flag(tc, metrics, "warm_probe", cold_probe_note, "cold_probe")
 
 
 def thinking_stop(tc, metrics, thinking):
@@ -442,26 +518,14 @@ def flag_warm_prefill(tc, metrics):
     (once, so a regrade does not repeat it), the reason is the notes joined, and a PASS becomes a WARN because the
     prefill figure is a bad measurement. A FAIL stays a FAIL: a missed code is the stronger finding. The warm probes
     measure the cache hit on purpose, so they are never flagged."""
-    if not tc.get("cold_prefill") or "error" in metrics or metrics.get("eval_result") == "SKIP":
-        return
-    note = warm_prefill_note(metrics)
-    if note:
-        if "notes" in metrics:
-            notes = list(metrics["notes"])
-        else:  # a result graded before notes existed: keep its reason as the validator's note
-            notes = grading.notes_from_reason(metrics.get("eval_result"), metrics.get("fail_reason"), validator=True)
-        notes = grading.dedupe_notes(notes + [grading.make_note("warm_prefill", note)])
-        metrics["notes"] = notes
-        metrics["fail_reason"] = grading.notes_text(notes)
-        if metrics.get("eval_result") == "PASS":
-            metrics["eval_result"] = "WARN"
+    _flag(tc, metrics, "cold_prefill", warm_prefill_note, "warm_prefill")
 
 
 def regrade(results):
     """Grade the stored results of a depth state again with the case's own validator, as the live run did (results of
     other cases, errors and SKIPs keep their verdicts). `results` {case id: metrics} is changed in place, and the
-    warm-prefill flag is applied again, so a cold case's note and WARN survive it. Only the ids in the state are
-    built, one at a time, and a large case is not kept (MEMO_MAX_PROMPT_CHARS)."""
+    warm-prefill and cold-probe flags are applied again, so a cold case's note and a probe's note and WARN survive
+    it. Only the ids in the state are built, one at a time, and a large case is not kept (MEMO_MAX_PROMPT_CHARS)."""
     for cid, m in results.items():
         if m.get("error") or m.get("eval_result") == "SKIP":
             continue
@@ -469,3 +533,4 @@ def regrade(results):
         if tc is not None:
             grade_into(tc, m)
             flag_warm_prefill(tc, m)
+            flag_cold_probe(tc, m)

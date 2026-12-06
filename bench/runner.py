@@ -542,6 +542,7 @@ def _grade_sent(tc, metrics, hist):
     parallel path."""
     _grade(tc, metrics)
     depth_cases.flag_warm_prefill(tc, metrics)  # a warm prefix is a bad prefill measurement: the reason says so
+    depth_cases.flag_cold_probe(tc, metrics)  # a probe the server did not serve from cache is not a cached figure
     if tc.get("prompt_tokens_counted") is not None:  # the exact count the fit test used: stored with the result
         metrics["prompt_tokens_counted"] = tc["prompt_tokens_counted"]
     prev = None if tc.get("kind") == "compaction" else hist.get("last", {}).get((tc.get("stream"), tc.get("epoch")))

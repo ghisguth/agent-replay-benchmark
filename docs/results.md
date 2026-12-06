@@ -84,6 +84,7 @@ names:
 | `edit_noop` | edit is a no-op |
 | `ref_diff` | differs from reference |
 | `warm_prefill` | cache hit on a cold prefill |
+| `cold_probe` | probe was a cold prefill |
 | `validator` | validator failed |
 
 - A request with two notes counts in both rows, so the rows' requests add up to more than the `WARN` + `FAIL` count.

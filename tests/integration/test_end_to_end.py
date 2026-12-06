@@ -410,8 +410,10 @@ class EndToEnd(unittest.TestCase):
             for pos in ("10", "50", "90"):
                 cold, warm = by_id["DP_%s_P%s" % (size, pos)], by_id["DW_%s_P%s" % (size, pos)]
                 self.assertEqual((cold["eval_result"], warm["eval_result"]), ("PASS", "PASS"), pos)
-                # same haystack, other question
-                self.assertLess(abs(cold["prompt_tokens"] - warm["prompt_tokens"]), 16, pos)
+                # the probe is a follow-up turn on the cold case: the same haystack plus the reply and the warm
+                # question, so its prompt is a little longer than the cold one's
+                self.assertGreater(warm["prompt_tokens"], cold["prompt_tokens"], pos)
+                self.assertLess(warm["prompt_tokens"] - cold["prompt_tokens"], 96, pos)
         self.assertIn("### Depth", r.stdout)
         self.assertIn("Cached TTFT p50", r.stdout)
 

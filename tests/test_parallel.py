@@ -324,6 +324,23 @@ class TestResumeAndDepthParallel(unittest.TestCase):
         self.assertEqual(got["eval_result"], "WARN")
         self.assertIn("warm_prefill", [n["code"] for n in got["notes"]])
 
+    def test_a_parallel_depth_run_flags_a_cold_probe(self):
+        tc = {"id": "depth-1", "stream": "main", "warm_probe": True, "validator": lambda text, metrics: (True, "ok")}
+        sent = {"text": "ok", "tokens": 1, "prompt_tokens": 1000, "cached_tokens": 0}
+        streams = [{"name": "main", "after_id": None, "cases": [tc]}]
+        ctx = SimpleNamespace(
+            test_cases=[tc], spinner=ProgressAnimation(), resume=None,
+            parallel_streams=streams, parallel_cfg={"n": 2, "streams": "clone"}, max_context=None, thinking=None,
+            reference=None, writer=None)
+        tr = SimpleNamespace(target={"name": "m"}, seed=None)
+        got = {}
+        with mock.patch.object(runner, "_send_case_parallel", return_value=dict(sent)), \
+                mock.patch.object(runner, "_record_case",
+                                  lambda ctx_, tr_, tc_, metrics, *a: got.update(metrics)):
+            runner._run_target_parallel(ctx, tr, {}, {"last": {}}, {}, None, False, None)
+        self.assertEqual(got["eval_result"], "WARN")
+        self.assertIn("cold_probe", [n["code"] for n in got["notes"]])
+
 
 if __name__ == "__main__":
     unittest.main()

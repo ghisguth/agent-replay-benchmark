@@ -304,11 +304,13 @@ def _sanity_answer(payload, tools, breaks=()):
     if marker in user:
         return user.split(marker, 1)[1], []
     # The toolcall suite (bench/cases/toolcall.py): the exact call its validator expects, taken from the case
-    # constants so a canned answer and the check can never disagree. --break spoils exactly one of them.
-    return _toolcall_write_answer(user, names, breaks)
+    # constants so a canned answer and the check can never disagree. --break spoils exactly one of them. The depth
+    # suite's needle answer sits at the end of that chain and needs the whole message list (a warm probe is a
+    # multi-message prompt), which is why the chain carries `msgs`.
+    return _toolcall_write_answer(msgs, user, names, breaks)
 
 
-def _toolcall_write_answer(user, names, breaks):
+def _toolcall_write_answer(msgs, user, names, breaks):
     """The right answer to a toolcall prompt that writes a file or builds a call (TL01-TL05), else the next group."""
     if "src/config_loader.py" in user and "write_file" in names:
         content = toolcall.TL01_CONTENT
@@ -323,10 +325,10 @@ def _toolcall_write_answer(user, names, breaks):
         return "", [_call(0, "write_file", {"path": toolcall.TL04_PATH, "content": toolcall.TL04_CONTENT})]
     if user.startswith("Submit the report") and "submit_report" in names:
         return "", [_call(0, "submit_report", dict(toolcall.TL05_ARGS))]
-    return _toolcall_schema_answer(user, names, breaks)
+    return _toolcall_schema_answer(msgs, user, names, breaks)
 
 
-def _toolcall_schema_answer(user, names, breaks):
+def _toolcall_schema_answer(msgs, user, names, breaks):
     """The right answer to a toolcall prompt about schemas and optional keys (TL06-TL09), else the next group."""
     if "stays untouched" in user and "pick_mode" in names:
         return "", [_call(0, "pick_mode", {"mode": "checkpoint", "path": "notes.txt"})]
@@ -341,10 +343,10 @@ def _toolcall_schema_answer(user, names, breaks):
         return "", [_call(0, "list_invoices", {"status": "open"})]
     if "How many days are in February in a leap year" in user:
         return "29", []
-    return _toolcall_result_answer(user, names, breaks)
+    return _toolcall_result_answer(msgs, user, names, breaks)
 
 
-def _toolcall_result_answer(user, names, breaks):
+def _toolcall_result_answer(msgs, user, names, breaks):
     """The right answer to a toolcall prompt with parallel calls or a tool result (TL10-TL16), else None."""
     if "Read package.json, tsconfig.json and README.md" in user and "read_file" in names:
         return "", [_call(i, "read_file", {"path": p}) for i, p in enumerate(toolcall.TL11_FILES)]
@@ -363,12 +365,16 @@ def _toolcall_result_answer(user, names, breaks):
     # The depth suite (bench/cases/depth.py): a generated haystack whose one needle line carries a code. Only its
     # two questions are answered this way, so a replay prompt that happens to hold a code-shaped word is not
     # mistaken for one; the code itself is read out of the prompt with the suite's own pattern, so the 18 cold
-    # cases and the --depth-warm probes of them (same text, another question) all get the right answer, and no case
-    # table is kept here.
+    # cases and the --depth-warm probes of them all get the right answer, and no case table is kept here. A warm
+    # probe is a follow-up turn on its cold case (the cold messages, a reply, the warm question), so its code is
+    # searched over every message's content, not only the last user message.
     if user.rstrip().endswith((depth_cases.COLD_QUESTION.strip(), depth_cases.WARM_QUESTION.strip())):
-        code = depth_cases.CODE_RE.search(user)
-        if code:
-            return code.group(0), []
+        for m in msgs:
+            content = m.get("content")
+            if isinstance(content, str):
+                code = depth_cases.CODE_RE.search(content)
+                if code:
+                    return code.group(0), []
     return None
 
 

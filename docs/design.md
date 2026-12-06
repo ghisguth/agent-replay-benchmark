@@ -113,7 +113,9 @@ is realistic, so speed and cache behaviour at depth are measured too.
   `(4096, 4096)` with `--thinking on`, on both the server-context and the `--max-context` test and for the `DW_`
   cases. The cap is sent from the run's `request_settings` (never written into the memoised case), so the header
   records what was sent; replay suites keep `SKIP_RESERVE`. `--depth-warm` (depth only) adds the `DW_`
-  family: a second question about each size's prompt, to measure the cached time to first token (its own column).
+  family: each probe is a follow-up turn on the cold case (the cold messages, an assistant "Noted.", the warm
+  question), so it contains the whole cold prompt and the server's replay page; a probe the server did not serve
+  from cache (under 80% cached) is a `cold_probe` WARN and is left out of the column.
 - A preset's `turns` is a rule, not a count. A range measured from the start of the selection (`quickstart`,
   `xlarge`/`236k` with `max_context` instead) is the same on any fixture; `compaction` is marked
   `landmark` and derived per fixture by `presets.selection_turns` (first compaction request of its own selection,
@@ -268,7 +270,8 @@ gitignored `--names` file. The user decides what session content may be publishe
     `thinking_repeat`, `reported_early`*, `stopped`*, `text_for_call`*, `report_parts`, `off_pattern`*,
     `compaction_heading`, `compaction_preamble`, `compaction_long`, `compaction_facts`, `edit_no_match`,
     `edit_unseen_file`, `path_unknown` (count only, no note), `edit_noop`, `ref_diff` (`--reference`),
-    `warm_prefill` (depth cold case with over 10% cached; a missed code stays FAIL and carries the note too).
+    `warm_prefill` (depth cold case with over 10% cached; a missed code stays FAIL and carries the note too),
+    `cold_probe` (depth warm probe the server served cold, under 80% cached; left out of the Cached TTFT column).
   - FAIL/WARN: `validator` (smoke/sanity/toolcall/math/reasoning/canary).
   - Codes marked `*` have `compares_with_recording=True`; `reference._kept_notes` filters by this flag while
     `build_checks.broken()` keeps only `off_pattern` WARNs usable (`code != "off_pattern"`). Legacy state files

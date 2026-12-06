@@ -8,13 +8,15 @@ prefill and the change per size are added; with `--depth-warm` the cached time t
 The sizes are nominal (cases/depth.py): the prompt column is what the server actually reported. A prefill figure
 marked `~` is the client clock, not a number the server measured; one marked `!` came from a request the server
 reported as a cache hit, which measures nothing (that case is a WARN with a `warm_prefill` note, and its found-at
-mark stays what the answer earned). The warm probes (`DW_...`) never enter the found-at columns or the
-prefill figures: they are the cached floor, on their own column."""
+mark stays what the answer earned). The warm probes (`DW_...`) never enter the found-at columns or the prefill
+figures: they are the cached floor, on their own column — and a probe the server did not serve from cache
+(a `cold_probe` WARN) is left out of that column, because it measured a second cold prefill."""
 
 from . import fmt as F
 from . import report
 from . import results as R
 from .cases import depth as cases
+from .cases import grading
 from .report import Cell, Table
 from .utils import same_suite
 
@@ -56,17 +58,29 @@ def _cold_group(results):
     return out
 
 
+def _cold_probe(result):
+    """Whether a result carries the cold_probe note: the probe was a cold prefill the server did not serve from
+    cache, so its time to first token is not a cached figure."""
+    return any(n.get("code") == "cold_probe" for n in grading.result_notes(result))
+
+
 def _warm_ttft(results):
-    """{size: median cached time to first token} over the warm probes, empty without them."""
-    by_size = {}
+    """({size: median cached time to first token}, dropped) over the warm probes: a probe carrying the cold_probe
+    note measured a second cold prefill, so it is left out — its size keeps the key with no figure, so the report's
+    column shows a dash for it — and `dropped` says whether any was."""
+    by_size, dropped = {}, False
     for m in _results_of(results):
         parsed = cases.parse_case_id(m.get("id") or "")
         if parsed is None or not parsed[2] or m.get("eval_result") == "SKIP" or m.get("error"):
             continue
+        if _cold_probe(m):
+            dropped = True
+            by_size.setdefault(parsed[0], [])
+            continue
         ttft = m.get("ttft_ms")
         if ttft is not None:
             by_size.setdefault(parsed[0], []).append(ttft)
-    return {size: F.p50(v) for size, v in by_size.items() if v is not None}
+    return {size: F.p50(v) for size, v in by_size.items()}, dropped
 
 
 def _p50(results, key):
@@ -101,7 +115,7 @@ def block(results, base_results=None):
     cold = _cold_group(results)
     if not cold:
         return None
-    warm = _warm_ttft(results)
+    warm, probes_cold = _warm_ttft(results)
     base = _cold_group(base_results or {})
     header = ["Size", "Found 10%", "Found 50%", "Found 90%", "Prompt", "TTFT p50", "Cold prefill tok/s"]
     aligns = ["l", "l", "l", "l", "r", "r", "r"]
@@ -147,4 +161,6 @@ def block(results, base_results=None):
     if flagged:
         note += (" a prefill marked ! came from a request the server reported as a cache hit (%s): its cold speed "
                  "means nothing, see the warm_prefill note of those cases." % ", ".join(flagged))
+    if probes_cold:
+        note += " a probe the server did not serve from cache (cold_probe) is left out of Cached TTFT."
     return [table, report.Note(note)]

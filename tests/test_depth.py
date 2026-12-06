@@ -150,17 +150,28 @@ class Generation(unittest.TestCase):
             self.assertEqual(len(depth.CODE_RE.findall(case["prompt"])), 1, tid)
             self.assertEqual(depth.CODE_RE.search(case["prompt"]).group(0), case["needle"])
 
-    def test_warm_probe_shares_the_haystack(self):
-        cold = depth.build_case("DP_016K_P10")
-        warm = depth.build_case("DW_016K_P10")
+    def test_warm_probe_is_a_follow_up_turn_on_the_cold_case(self):
+        # the probe is the cold case plus a reply and the warm question, so it contains the whole cold prompt:
+        # the server's replay page and all, and a hybrid server can resume from it (8k only: the shape is the
+        # same at every size, and a 16k case here would only be slower)
+        cold = depth.build_case("DP_008K_P10")
+        warm = depth.build_case("DW_008K_P10")
         self.assertTrue(cold["cold_prefill"])
         self.assertFalse(warm["cold_prefill"])
         self.assertEqual(warm["needle"], cold["needle"])
-        body = cold["prompt"].split("\n")[1:]
-        self.assertEqual(body[:len(cold["prompt"].split("\n")) - 2],
-                         warm["prompt"].split("\n")[1:-1])
+        self.assertEqual(depth.PROBE_REPLY, "Noted.")
+        self.assertNotIn("messages", cold)  # build_messages must not deep-copy the haystack
+        self.assertNotIn("prompt", warm)  # the warm case carries no prompt of its own
+        self.assertEqual(warm["messages"], [
+            {"role": "system", "content": depth.SYSTEM},
+            {"role": "user", "content": cold["prompt"]},
+            {"role": "assistant", "content": depth.PROBE_REPLY},
+            {"role": "user", "content": depth.WARM_QUESTION.strip()},
+        ])
         self.assertTrue(cold["prompt"].endswith(depth.COLD_QUESTION.strip()))
-        self.assertTrue(warm["prompt"].endswith(depth.WARM_QUESTION.strip()))
+        self.assertEqual(warm["prompt_tokens_est"],
+                         depth.estimate_tokens(sum(len(m["content"]) for m in warm["messages"])))
+        self.assertGreater(warm["prompt_tokens_est"], cold["prompt_tokens_est"])
 
 
 class Grading(unittest.TestCase):
@@ -316,6 +327,78 @@ class WarmPrefillFlag(unittest.TestCase):
             self.assertEqual(metrics["fail_reason"], "")
 
 
+class ColdProbeFlag(unittest.TestCase):
+    """The warm probe's opposite of flag_warm_prefill: a probe the server did not serve from cache measured a
+    second cold prefill, so its cached figure is a bad measurement (the live Splash runs behind this flag: cached
+    0 on about 14 of 33 probes when the probe diverged before the replay page)."""
+
+    def test_a_probe_the_server_did_not_serve_from_cache_becomes_a_warn(self):
+        case = depth.build_case("DW_008K_P10")
+        metrics = {"text": case["needle"], "prompt_tokens": 6299, "cached_tokens": 0}
+        smoke.grade_into(case, metrics)
+        self.assertEqual(metrics["eval_result"], "PASS")
+        depth.flag_cold_probe(case, metrics)
+        self.assertEqual(metrics["eval_result"], "WARN")
+        self.assertEqual([n["code"] for n in metrics["notes"]], ["cold_probe"])
+        self.assertEqual(metrics["fail_reason"], "probe not served from cache (cached 0 of 6299 prompt tokens)")
+        self.assertEqual(metrics["fail_reason"], grading.notes_text(metrics["notes"]))
+        depth.flag_cold_probe(case, metrics)  # applying it again adds nothing
+        self.assertEqual(len(metrics["notes"]), 1)
+
+    def test_a_missed_code_stays_a_fail_and_the_flag_follows_the_validator(self):
+        case = depth.build_case("DW_008K_P10")
+        metrics = {"text": "no idea", "prompt_tokens": 6299, "cached_tokens": 0}
+        smoke.grade_into(case, metrics)
+        depth.flag_cold_probe(case, metrics)
+        self.assertEqual(metrics["eval_result"], "FAIL")
+        self.assertEqual([n["code"] for n in metrics["notes"]], ["validator", "cold_probe"])
+        self.assertTrue(metrics["fail_reason"].startswith("Failed: code "), metrics["fail_reason"])
+
+    def test_the_cache_share_boundary_is_pinned(self):
+        # the rule is "under PROBE_CACHE_RATIO of the own prompt": at the ratio the probe was served from cache,
+        # a hair below it was not
+        case = depth.build_case("DW_008K_P10")
+        for cached, want in ((8000, False), (7990, True)):
+            metrics = {"eval_result": "PASS", "fail_reason": "", "prompt_tokens": 10000, "cached_tokens": cached}
+            self.assertEqual(bool(depth.cold_probe_note(metrics)), want, cached)
+            depth.flag_cold_probe(case, metrics)
+            self.assertEqual(metrics["eval_result"], "WARN" if want else "PASS", cached)
+            self.assertEqual(bool(metrics["fail_reason"]), want, cached)
+
+    def test_no_cache_figures_mean_no_flag(self):
+        # the server reports no cache: nothing can be judged, so a probe is never flagged
+        probe = depth.build_case("DW_008K_P10")
+        for cached in ({}, {"cached_tokens": None}):
+            metrics = dict({"eval_result": "PASS", "fail_reason": "", "prompt_tokens": 6299}, **cached)
+            depth.flag_cold_probe(probe, metrics)
+            self.assertEqual(metrics["fail_reason"], "")
+
+    def test_cold_cases_errors_and_skips_are_never_flagged(self):
+        cold = depth.build_case("DP_008K_P10")
+        for cached in (None, 0, 6299):
+            metrics = {"eval_result": "PASS", "fail_reason": "", "prompt_tokens": 6299, "cached_tokens": cached}
+            depth.flag_cold_probe(cold, metrics)
+            self.assertEqual(metrics["fail_reason"], "")
+        probe = depth.build_case("DW_008K_P10")
+        for bad in ({"error": "timeout", "prompt_tokens": 6299, "cached_tokens": 0},
+                    {"eval_result": "SKIP", "prompt_tokens": 6299, "cached_tokens": 0}):
+            metrics = dict(bad, fail_reason="")
+            depth.flag_cold_probe(probe, metrics)
+            self.assertEqual(metrics["fail_reason"], "")
+
+    def test_a_regrade_keeps_the_cold_probe_flag(self):
+        # the flag is applied after the validator, so a regrade has to re-apply it or the state loses it
+        results = {"DW_008K_P50": {"id": "DW_008K_P50", "text": depth.build_case("DW_008K_P50")["needle"],
+                                   "eval_result": "WARN", "fail_reason": "stale verdict",
+                                   "prompt_tokens": 6299, "cached_tokens": 0}}
+        for _ in range(2):  # idempotent: a second regrade must not add the note again
+            depth.regrade(results)
+            m = results["DW_008K_P50"]
+            self.assertEqual(m["eval_result"], "WARN")
+            self.assertEqual([n["code"] for n in m["notes"]], ["cold_probe"])
+            self.assertEqual(m["fail_reason"], "probe not served from cache (cached 0 of 6299 prompt tokens)")
+
+
 class LazyRegistry(unittest.TestCase):
     def test_import_builds_nothing(self):
         code = ("import sys; sys.path.insert(0, %r); "
@@ -461,6 +544,43 @@ class ReportBlock(unittest.TestCase):
         self.assertIn("Cached TTFT p50", header)
         self.assertEqual(str(row[header.index("Cached TTFT p50")]), F.ms(40.0))
 
+    def test_a_cold_probe_is_left_out_of_the_cached_column(self):
+        # a probe the server did not serve from cache measured a second cold prefill: its TTFT is not a cached
+        # figure, so the block leaves it out and says so in the note
+        cold_note = grading.make_note("cold_probe", "probe not served from cache (cached 0 of 6299 prompt tokens)")
+        res = [self.result("DP_016K_P50"),
+               self.result("DW_016K_P50", "WARN", ttft_ms=9000.0, notes=[cold_note]),
+               self.result("DW_016K_P10", "PASS", ttft_ms=40.0)]
+        table, note = depth_report.block(res)
+        header = [str(c) for c in table.header]
+        self.assertIn("Cached TTFT p50", header)
+        col = header.index("Cached TTFT p50")
+        self.assertEqual(str(table.rows[0][col]), F.ms(40.0))  # the flagged probe's 9 s is out of the median
+        self.assertIn("cold_probe", str(note))
+        self.assertIn("left out of Cached TTFT", str(note))
+
+    def test_a_size_whose_probes_were_all_cold_shows_a_dash(self):
+        cold_note = grading.make_note("cold_probe", "probe not served from cache (cached 0 of 6299 prompt tokens)")
+        res = [self.result("DP_016K_P50"), self.result("DW_016K_P50", "PASS", ttft_ms=40.0),
+               self.result("DP_032K_P50"), self.result("DW_032K_P50", "WARN", ttft_ms=9000.0, notes=[cold_note])]
+        table, note = depth_report.block(res)
+        header = [str(c) for c in table.header]
+        col = header.index("Cached TTFT p50")
+        self.assertEqual(str(table.rows[0][col]), F.ms(40.0))  # 16k: its probe was served from cache
+        self.assertEqual(str(table.rows[1][col]), F.DASH)  # 32k: every probe was left out
+        self.assertIn("left out of Cached TTFT", str(note))
+
+    def test_the_cached_column_stays_when_every_probe_was_cold(self):
+        # a fully cold size must not make the column vanish: the probe ran and was left out, so the row shows –
+        # and the note says why
+        cold_note = grading.make_note("cold_probe", "probe not served from cache (cached 0 of 6299 prompt tokens)")
+        res = [self.result("DP_016K_P50"), self.result("DW_016K_P50", "WARN", ttft_ms=9000.0, notes=[cold_note])]
+        table, note = depth_report.block(res)
+        header = [str(c) for c in table.header]
+        self.assertIn("Cached TTFT p50", header)
+        self.assertEqual(str(table.rows[0][header.index("Cached TTFT p50")]), F.DASH)
+        self.assertIn("left out of Cached TTFT", str(note))
+
     def test_a_cache_hit_marks_the_prefill(self):
         res = [self.result("DP_016K_P10", "PASS", cached_tokens=14000),
                self.result("DP_016K_P50", "PASS", cached_tokens=14000)]
@@ -604,8 +724,7 @@ class MockAnswers(unittest.TestCase):
 
     @staticmethod
     def payload(case):
-        return {"messages": [{"role": "system", "content": case["system"]},
-                             {"role": "user", "content": case["prompt"]}], "tools": []}
+        return {"messages": smoke.build_messages(case), "tools": []}
 
     def test_the_mock_answers_both_question_families(self):
         from tools import mock_server

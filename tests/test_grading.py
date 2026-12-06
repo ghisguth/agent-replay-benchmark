@@ -877,8 +877,10 @@ class NoteCodes(unittest.TestCase):
             self.assertEqual(fb, m["notes"], expected_code)
 
         # Every emitted replay code in CODES was covered; path_unknown is count-only (no note) with fallback support
+        # and warm_prefill/cold_probe are applied by the depth flags after grading, not by grade()
         # PASS carries no notes
-        replay_codes = {k for k in grading.CODES if k not in ("ref_diff", "validator", "warm_prefill", "path_unknown")}
+        replay_codes = {k for k in grading.CODES if k not in ("ref_diff", "validator", "warm_prefill",
+                                                              "path_unknown", "cold_probe")}
         self.assertEqual(seen, replay_codes)
         self.assertIn("path_unknown", grading.CODES)
         self.assertEqual(
