@@ -89,6 +89,22 @@ def run_discover(routes, *args):
         return out.getvalue(), code, list(srv.hits)
 
 
+class ContextLabel(unittest.TestCase):
+    def test_context_rounds_as_the_run_header_does(self):
+        # 868000 tokens is 847.66k: the run header (fmt.ctx_k) shows 848k, so discovery must not floor it to 847k
+        ctx = {"/v1/models": models("llamacpp", meta={"n_ctx": 868000}),
+               "/props": {**LLAMACPP["/props"], "default_generation_settings": {"n_ctx": 868000}}}
+        routes = {**LLAMACPP, **ctx}
+        with Mock(routes) as srv:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                discovery.discover_and_report([{"backend": "m", "base_url": srv.url}], None)
+        self.assertIn("[ctx 848k]", out.getvalue())
+        out, code, _ = run_discover(routes)
+        self.assertEqual(code, 0)
+        self.assertIn("context 848k", out)
+
+
 class DiscoverCommand(unittest.TestCase):
     def test_ollama(self):
         ps = load_data("ollama_ps.json")

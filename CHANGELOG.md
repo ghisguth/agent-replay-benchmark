@@ -3,6 +3,11 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
+## [Unreleased]
+
+- Discovery and `--discover` round the context size the way the run header does (an 868,000-token window shows
+  `848k` in both, not `847k` in discovery).
+
 ## [0.2.6] - 2026-12-06
 
 - The depth suite reaches 1M tokens:

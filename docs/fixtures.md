@@ -163,8 +163,9 @@ prefill ceilings are sized for a 100 tok/s server, so a slower one is not cut of
 3.2 characters per token, 10% under the nominal size, and the table reports the prompt tokens the server
 actually sent back. The ratio is below the usual 3.5 because some tokenizers (Qwen) count one token per digit, so
 the haystack's lines are mostly words and digits stay under 6% of the text. The size label in the report is nominal;
-the token column is the truth. Depth runs made before this sizing, at 3.5 characters per token, sent longer prompts
-and are not comparable size for size.
+the token column is the truth. The exact count below never resizes the prompt: every model is sent the same text, so
+a size compares across models and tokenizers, and its In column differs by tokenizer. Depth runs made before this
+sizing, at 3.5 characters per token, sent longer prompts and are not comparable size for size.
 
 When the server offers one, the run asks for the exact prompt count, trying in order: Splash's
 `/v1/chat/completions/count_tokens` (see `docs/servers/splash.md`), llama.cpp's
@@ -182,10 +183,10 @@ more than 10% of the prompt cached — the case is a WARN with a `warm_prefill` 
 `cache hit, not a cold prefill (cached N of M prompt tokens)` (a missed code stays a FAIL and carries the note too),
 and the depth table marks that size's prefill with `!`: the number measures nothing. `--max-context` and the
 server's own context window skip the sizes that do not fit, with a prompt + reserve rule: the reserve is 512 tokens
-with thinking off (the 64-token answer plus tokenizer overshoot, since the prompt size is an estimate) and the
-replay turn's 4096 with `--thinking on`. So `--max-context 32k` runs the 8k, 16k and 32k sizes with thinking off;
-the 32k size fits only by the character estimate, and a tokenizer that counts more tokens than that makes a 32k
-server reject it.
+with thinking off (the 64-token answer plus room for tokenizer overshoot when the prompt size is an estimate) and the
+replay turn's 4096 with `--thinking on`. So `--max-context 32k` runs the 8k, 16k and 32k sizes with thinking off.
+With an exact count the rule uses it; without one the 32k size fits only by the character estimate, and a tokenizer
+that counts more tokens than that makes a 32k server reject it.
 
 The time the suite needs at each size is not a number to write down: it is prompt tokens ÷ your prefill speed —
 measure it on the machine you run it on, then compare the two answers against the recall columns.

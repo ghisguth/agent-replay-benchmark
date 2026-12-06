@@ -8,7 +8,7 @@ endpoint actually reports.
 import json
 import urllib.request
 
-from . import backend, device
+from . import backend, device, fmt
 from .auth import auth_header
 from .colors import Clr
 from .tls import ssl_context, tls_reason
@@ -179,7 +179,7 @@ def _print_models(router, models, selected_ids, info, dev, root, ps, lm_models):
             if model_info and model.get("n_ctx") is None and model_info.get("context_length"):
                 model["n_ctx"] = model_info["context_length"]
         n_ctx = model.get("n_ctx")
-        ctx_str = f" {Clr.DIM}[ctx {n_ctx // 1024}k]{Clr.RST}" if n_ctx else ""
+        ctx_str = f" {Clr.DIM}[ctx {fmt.ctx_k(n_ctx)}]{Clr.RST}" if n_ctx else ""  # rounded, as the run header shows it
         if name in selected_ids:
             print(f"      {Clr.BGRN}✓{Clr.RST} {Clr.BLD}{name}{Clr.RST}{ctx_str}")
             lmstudio = kind == "lmstudio"
@@ -279,6 +279,6 @@ def describe_targets(targets):
         mi = t.get("model_info") or {}
         parts = [f"{k} {mi[k]}" for k in ("quant", "family", "runner", "format", "parameter_size") if mi.get(k)]
         ctx = t.get("n_ctx") or mi.get("context_length")
-        parts.insert(0, f"context {ctx // 1024}k" if ctx else "context -")
+        parts.insert(0, f"context {fmt.ctx_k(ctx)}" if ctx else "context -")
         print(f"  {Clr.BGRN}✓{Clr.RST} {t['name']}: " + ", ".join(parts))
     print()
