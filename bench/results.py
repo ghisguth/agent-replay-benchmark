@@ -10,6 +10,7 @@ import os
 from . import backend, report
 from . import fmt as F
 from . import stats as S
+from .cases import depth as depth_cases
 from .cases import grading
 from .colors import Clr
 from .report import Cell, Line, Note, Table
@@ -783,11 +784,23 @@ def stream_group(r):
 
 
 def prompt_tokens(r):
-    """Prompt token count of a result (live prompt_tokens, else recorded_prompt_tokens, else 0)."""
+    """Prompt token count of a result: the live `prompt_tokens` when the request ran (else `recorded_prompt_tokens`,
+    else 0). A SKIP sent nothing, so its live count is 0; it counts at the size it would have had: the recorded
+    count of a replay case, the exact (`prompt_tokens_counted`) or estimated (`prompt_tokens_est`) count of a
+    generated one, and for a depth SKIP from a state that stored neither, the estimate of its nominal size."""
+    if r.get("eval_result") == "SKIP":
+        return (r.get("recorded_prompt_tokens") or r.get("prompt_tokens_counted") or r.get("prompt_tokens_est")
+                or _depth_skip_estimate(r.get("id")))
     pt = r.get("prompt_tokens")
     if pt is not None:
         return pt
     return r.get("recorded_prompt_tokens") or 0
+
+
+def _depth_skip_estimate(tid):
+    """The estimate of a depth case's nominal size, 0 for an id that is not a depth case."""
+    parsed = depth_cases.parse_case_id(tid)
+    return depth_cases.estimate_tokens(depth_cases.target_chars(parsed[0])) if parsed else 0
 
 
 def _group_by_band(rs):

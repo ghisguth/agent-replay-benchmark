@@ -488,6 +488,26 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("| **1M**", r.stdout)  # the table lists every size up to 1M
         self.assertNotIn("DW_", r.stdout)  # no probes without --depth-warm
 
+    def test_depth_skips_count_in_the_band_of_their_size(self):
+        # A SKIP sent nothing (prompt_tokens 0) but the By context table bands it by the size it would have had: the
+        # 1m sizes above --max-context never sit in 0-32k.
+        srv = self.server()
+        state = self.path("depth-skip-band.jsonl")
+        r = self.run_ok(srv, "--preset", "depth-1m", "--max-context", "32k", "--report-format", "markdown",
+                        "--state-file", state)
+        skipped = [x for x in of_type(read_state(state), "result") if x["eval_result"] == "SKIP"]
+        self.assertEqual(len(skipped), 8)  # 64k and up
+        self.assertTrue(all(x["prompt_tokens"] == 0 and x["prompt_tokens_est"] > 50000 for x in skipped), skipped)
+        table = r.stdout.split("### By context")[1]
+        rows = {m.group(1): m.group(2).split("|") for m in re.finditer(r"^\| (\d+-\d+k)\s*\|(.*)$", table, re.M)}
+        for x in skipped:  # the SKIP sits in the 32k band of its estimated size (est // 32768), with no PASS beside it
+            lo = x["prompt_tokens_est"] // 32768 * 32
+            row = rows["%d-%dk" % (lo, lo + 32)]
+            self.assertEqual(row[0].strip(), "1", (x["id"], row))
+            self.assertEqual(row[4].strip(), "*1*", (x["id"], row))  # the SKIP column
+        self.assertEqual(rows["0-32k"][0].strip(), "3", rows)  # the three sizes that ran, and no SKIP
+        self.assertEqual(rows["0-32k"][4].strip(), "0", rows)
+
     def test_depth_1m_full_lists_all_33_cases(self):
         srv = self.server()
         state = self.path("depth-1m-full.jsonl")

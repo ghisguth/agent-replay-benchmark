@@ -91,6 +91,11 @@ def _skip_metrics(tc, reason):
     m = {"id": tc["id"], "eval_result": "SKIP", "fail_reason": reason, "notes": [], "text": "", "prompt_tokens": 0,
          "cached_tokens": None, **NO_METRICS}
     m.update(_replay_fields(tc))
+    if tc.get("fixture") is None:  # a generated case knows its size: the report bands the SKIP by it, not at 0
+        for key in ("prompt_tokens_counted", "prompt_tokens_est"):
+            if tc.get(key) is not None:
+                m[key] = tc[key]
+                break
     return m
 
 

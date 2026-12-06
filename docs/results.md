@@ -233,7 +233,9 @@ UD-Q4_K_M misses RS02 on every engine. On this canary the cliff for 27B sits bet
      machine; keepalives and unchanged progress heartbeats are excluded, and old states without gap data omit the gap
      rows.
 3. **By Context Breakdown Table**:
-   - Aggregates cases in 32k token context bands (`0-32k`, `32-64k`, `64-96k`, etc.; k = 1024). Shows verdict counts,
+   - Aggregates cases in 32k token context bands (`0-32k`, `32-64k`, `64-96k`, etc.; k = 1024). A SKIP counts in the
+     band of the prompt it would have sent (the recorded size of a replay case, the counted or estimated size of a
+     depth case), not in `0-32k`. Shows verdict counts,
      agreement rates (`Same tools %`, `In line %`, and `On target`, or with `--reference`: `Same targets %`,
      `Same calls %`, and `Same step %` when `--match step`), `Edit no-match` when any edit missed seen text, `Ctx ok %`,
      `Reasoning share` (when reasoning is present), decode and prefill speeds, with `pct% (lo-hi) · k/n` share cells and

@@ -304,6 +304,33 @@ class BandLabelTests(unittest.TestCase):
         self.assertEqual(R.band_label(131072), "128-160k")
 
 
+class SkipBandTests(unittest.TestCase):
+    """A SKIP sent nothing (live prompt_tokens 0): the By context table bands it by the size it would have had."""
+
+    def test_depth_skip_bands_by_its_counted_size(self):
+        r = {"id": "DP_064K_P50", "eval_result": "SKIP", "prompt_tokens": 0, "prompt_tokens_counted": 99062,
+             "prompt_tokens_est": 70000}
+        self.assertEqual(R.prompt_tokens(r), 99062)
+        self.assertEqual([label for label, _ in R.band_groups([r], include_skip=True)], ["96-128k"])
+
+    def test_depth_skip_bands_by_its_estimate_without_a_count(self):
+        r = {"id": "DP_128K_P50", "eval_result": "SKIP", "prompt_tokens": 0, "prompt_tokens_est": 140000}
+        self.assertEqual([label for label, _ in R.band_groups([r], include_skip=True)], ["128-160k"])
+
+    def test_replay_skip_bands_by_its_recorded_size(self):
+        r = {"id": "R001_main_e0_t000", "stream": "main", "eval_result": "SKIP", "prompt_tokens": 0,
+             "recorded_prompt_tokens": 150000}
+        self.assertEqual([(sg, label) for sg, label, _ in R.breakdown_groups([r])], [("main", "128-160k")])
+
+    def test_old_depth_skip_bands_by_the_estimate_of_its_nominal_size(self):
+        r = {"id": "DP_512K_P50", "eval_result": "SKIP", "prompt_tokens": 0}
+        self.assertEqual([label for label, _ in R.band_groups([r], include_skip=True)], ["448-480k"])
+
+    def test_a_ran_result_still_bands_by_its_live_count(self):  # passes-at-base: the ran path is untouched
+        r = {"id": "DP_064K_P50", "eval_result": "PASS", "prompt_tokens": 10000, "prompt_tokens_est": 70000}
+        self.assertEqual(R.prompt_tokens(r), 10000)
+
+
 class MergedTableTests(unittest.TestCase):
     def test_merged_table_without_baseline(self):
         res = [
