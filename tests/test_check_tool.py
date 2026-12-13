@@ -227,6 +227,25 @@ class MarkdownTest(RepoCase):
         self.base = self.repo.git("rev-parse", "HEAD")
         self.assertEqual(self.fails(self.run_check(check.check_markdown, OLD_md="word " * 30 + "\nshort\n")), [])
 
+    def test_wrap_text_splits_wide_lines_outside_code_spans_and_keeps_prefixes(self):
+        wide = "> - " + ("word " * 20) + "`a long code span that must stay intact` tail words here\n"
+        new, count = check.wrap_text("# " + ("h " * 70) + "\n" + wide + "| " + ("c " * 70) + "|\n")
+        self.assertEqual(count, 1)
+        lines = new.splitlines()
+        self.assertEqual(lines[0], "# " + ("h " * 70))
+        self.assertTrue(all(line.startswith("> ") for line in lines[1:-1]))
+        self.assertTrue(all(line.count("`") % 2 == 0 for line in lines[1:-1]))
+        self.assertEqual(lines[-1], "| " + ("c " * 70) + "|")
+
+    def test_check_wrap_rewrites_file_and_lints_clean(self):
+        path = os.path.join(self.repo.path, "NOTES.md")
+        self.repo.write("NOTES.md", "word " * 30 + "\n")
+        found = check.check_wrap(self.repo.path, [path])
+        self.assertEqual(self.fails(found), [])
+        self.assertIn("1 lines wrapped", found[0][4])
+        with open(path, encoding="utf-8") as f:
+            self.assertTrue(all(len(line) <= 120 for line in f.read().splitlines()))
+
 
 class AstCheckTest(RepoCase):
     """The AST checks on bench/, tools/ and replay_bench.py."""
@@ -1050,11 +1069,20 @@ class BaseAndStampTest(RepoCase):
         self.assertFalse(check.check_stamp(self.repo.path, self.verdict("Verdict: CODE-GO\n"))[0])
 
     def test_stamp_records_head_for_both_spellings(self):
-        for text in ("**Verdict:** CODE-GO\n", "Verdict: CODE-GO\n", "**Verdict: CODE-GO**\n"):
+        for text in ("**Verdict:** CODE-GO\n**Experiment:** broke X\n",
+                     "Verdict: CODE-GO\nExperiment: broke X\n",
+                     "**Verdict: CODE-GO**\n**Experiment:** broke X\n"):
             self.assertTrue(check.check_stamp(self.repo.path, self.verdict(text))[0], text)
         self.assertEqual(check.read_arb(self.repo.path, "code-go"), self.base)
 
-    def prepare_report(self, quote="the experiment ran for three minutes straight"):
+    def test_stamp_and_verdict_refuse_missing_experiment(self):
+        path = self.verdict("**Verdict:** CODE-GO\n")
+        ok, message = check.check_stamp(self.repo.path, path)
+        self.assertFalse(ok)
+        self.assertIn("Experiment:", message)
+        self.assertEqual(len(self.fails(check.check_verdict(path), "verdict")), 1)
+
+    def prepare_report(self, quote="the experiment ran for three minutes straight and nothing broke"):
         """Markers, falsifier files and a report; returns (report path, run dir)."""
         run_dir = os.path.join(self.scratch, "run")
         os.makedirs(run_dir)
@@ -1068,7 +1096,7 @@ class BaseAndStampTest(RepoCase):
                 f.write(text)
         report = os.path.join(self.scratch, "report.md")
         with open(report, "w", encoding="utf-8") as f:
-            f.write('Done at %s.\n\n> "%s"\n' % (head[:8], quote))
+            f.write('Done at %s.\n\n> **Experiment:** *"%s"*\n' % (head[:8], quote))
         return report, run_dir
 
     def test_a_complete_report_passes(self):
@@ -1089,7 +1117,22 @@ class BaseAndStampTest(RepoCase):
     def test_a_mismatched_quote_fails(self):
         report, run_dir = self.prepare_report(quote="something the falsifier never wrote down")
         found = self.fails(check.check_report(self.repo.path, report, run_dir), "report")
-        self.assertEqual([f[4].split(":")[0] for f in found], ["quote not found in the falsifier files"])
+        self.assertTrue(any(f[4].startswith("quote not found in the falsifier files:") for f in found))
+
+    def test_truncated_experiment_fails(self):
+        report, run_dir = self.prepare_report(quote="the experiment ran for three minutes")
+        found = self.fails(check.check_report(self.repo.path, report, run_dir), "report")
+        self.assertTrue(any("whole paragraph" in f[4] for f in found))
+
+    def test_report_refuses_unreachable_commit_sha(self):
+        self.repo.git("checkout", "-q", "-b", "side")
+        side_sha = self.repo.commit("chore: side branch", side_txt="x\n")
+        self.repo.git("checkout", "-q", "main")
+        report, run_dir = self.prepare_report()
+        with open(report, "a", encoding="utf-8") as f:
+            f.write("Also see %s.\n" % side_sha[:8])
+        found = self.fails(check.check_report(self.repo.path, report, run_dir), "report")
+        self.assertTrue(any(side_sha[:8] in f[4] and "not reachable" in f[4] for f in found))
 
     def test_code_changed_after_the_stamp_fails(self):
         report, run_dir = self.prepare_report()
@@ -1097,7 +1140,8 @@ class BaseAndStampTest(RepoCase):
         head = check.head_sha(self.repo.path)
         check.write_arb(self.repo.path, "check-task.pass", head)
         with open(report, "w", encoding="utf-8") as f:
-            f.write("at %s\n" % head[:8])
+            f.write('at %s\n> **Experiment:** *"the experiment ran for three minutes straight and nothing broke"*\n'
+                    % head[:8])
         found = self.fails(check.check_report(self.repo.path, report, run_dir), "report")
         self.assertEqual([f[2] for f in found], ["bench/more.py"])
 

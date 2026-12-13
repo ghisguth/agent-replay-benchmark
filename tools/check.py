@@ -10,7 +10,9 @@ Usage: check.py COMMAND [--base SHA] [options]       (exit 0 green, 1 a check fa
   task [--expect-changes K]   minutes: quick, then tests (3.15 and 3.9), integration, tree unchanged, build_checks,
                               invariants against BASE, autosquash; writes arb/check-task.pass
   release                     task with BASE = merge-base HEAD main, plus fixup and CHANGELOG checks
-  stamp FILE                  record HEAD in arb/code-go when FILE (a falsifier verdict) says CODE-GO
+  wrap FILE [FILE ...]        split Markdown prose lines over 120 columns in place, then lint the files
+  verdict FILE                read-only: check FILE has Verdict: CODE-GO and Experiment:
+  stamp FILE                  record HEAD in arb/code-go when FILE (a falsifier verdict) passes verdict checks
   report FILE --run-dir DIR   validate a task report against the marker, the stamp and the falsifier files in DIR
 
 BASE comes from --base, the BASE environment variable, <git dir>/arb/base, else the merge base with main. Old code is
@@ -64,7 +66,12 @@ LONG_OPTION = re.compile(r"^--[a-z0-9][a-z0-9-]*$")
 URL = re.compile(r"https?://\S+")
 REF_LINK = re.compile(r"\[([^\]\n]+)\]\[([^\]\n]*)\]")
 VERDICT_GO = re.compile(r"^\W*Verdict:\W*CODE-GO\b", re.MULTILINE)
-EXPERIMENT = re.compile(r"^\s*(?:\*\*Experiment:\*\*|Experiment:)", re.MULTILINE)
+EXPERIMENT = re.compile(r"^\s*(?:\*\*Experiment:\*\*|Experiment:)\s*\S", re.MULTILINE)
+EXPERIMENT_PARAGRAPH = re.compile(r"^\s*(?:\*\*Experiment:\*\*|Experiment:)(.*?)(?=^\s*$|^#|^\*\*[^*\n]+:\*\*|\Z)",
+                                  re.MULTILINE | re.DOTALL)
+REPORT_EXPERIMENT = re.compile(r"^>\s*\*\*Experiment:\*\*(.*)$")
+REPORT_FIELD = re.compile(r"^>\s*\*\*[^*\n]+:\*\*")
+WRAP_PREFIX = re.compile(r"^((?:>\s?)*)(\s*)((?:[-*+]|\d+[.)])\s+)?")
 QUOTES = (re.compile(r"""^\s*>\s*["“]([^"”\n]{20,})["”]""", re.MULTILINE),
           re.compile(r"""\*["“]([^"”\n]{20,})["”]\*"""))
 ALLOWED_EMAIL = ("example.com", "users.noreply.github.com")
@@ -93,7 +100,7 @@ MEANINGS = {
                     "fix it (C901: split it)"),
     "noqa": ("a noqa comment is bare or has no reason", "name the rule codes and write a reason after them"),
     "arb-allow": ("an arb-allow comment has no reason or an unknown check", "write: <check> <reason>"),
-    "markdown": ("a Markdown line is too wide, has trailing space or a split code span", "re-wrap it to 120"),
+    "markdown": ("Markdown line >120, trailing space or split span", "run tools/check.py wrap <file>"),
     "alias": ("a module-level name only renames another name", "use the original name where it is needed"),
     "test-only": ("a new top-level name is used by tests only, or nowhere", "use it in the product or delete it"),
     "dup-const": ("a constant is already defined in another bench/ module", "import the existing one"),
@@ -118,6 +125,7 @@ MEANINGS = {
     "release-history": ("fixup or merge commits are left", "autosquash before shipping"),
     "changelog": ("the CHANGELOG heading is not the pyproject version", "make them the same version"),
     "agents-size": ("AGENTS.md is over the 24,000 bytes the rule loaders accept", "shorten AGENTS.md"),
+    "verdict": ("verdict file lacks CODE-GO or Experiment", "keep Verdict: CODE-GO and Experiment: lines"),
     "report": ("the task report does not match the markers or falsifier files", "run check-task, stamp CODE-GO"),
 }
 TEST_RUNNER = """
@@ -715,18 +723,89 @@ def reference_definitions(lines):
     return names
 
 
+def too_wide(line):
+    """True when the width rule flags a prose line (URLs do not count, table rows are exempt)."""
+    return len(URL.sub("", line)) > MARKDOWN_WIDTH and not line.startswith("|")
+
+
+def wrap_line(line, width=MARKDOWN_WIDTH):
+    """One prose line split at spaces outside code spans, each piece within width where a space allows; continuation
+    lines keep quote markers and indent under list markers. Headings stay whole."""
+    if line.lstrip().startswith("#"):
+        return [line]
+    quote, indent, marker = WRAP_PREFIX.match(line).groups()
+    head = quote + indent + (marker or "")
+    follow = quote + indent + " " * len(marker or "")
+    text, out, prefix = line[len(head):], [], head
+    while len(prefix) + len(text) > width:
+        ticks, cuts = 0, []
+        for i, char in enumerate(text):
+            ticks += char == "`"
+            if char == " " and ticks % 2 == 0 and i > 0:
+                cuts.append(i)
+        fits = [i for i in cuts if len(prefix) + i <= width]
+        if not fits and not cuts:
+            break
+        cut = fits[-1] if fits else cuts[0]
+        out.append((prefix + text[:cut]).rstrip())
+        text, prefix = text[cut:].lstrip(" "), follow
+    return out + [(prefix + text).rstrip() if out else prefix + text]
+
+
+def wrap_text(text):
+    """(new text, lines wrapped) of a Markdown file: only prose lines the width rule flags are split; code fences,
+    front matter, table rows and headings stay as they are."""
+    lines = text.split("\n")
+    scan = markdown_scan(lines)
+    out, wrapped = [], 0
+    for n, line in enumerate(lines, 1):
+        if not scan.get(n, (line, True))[1] and too_wide(line):
+            pieces = wrap_line(line)
+            wrapped += len(pieces) > 1
+            out += pieces
+        else:
+            out.append(line)
+    return "\n".join(out), wrapped
+
+
+def markdown_findings(path, lines, numbers):
+    """Markdown findings for the given line numbers of one file."""
+    scan = markdown_scan(lines)
+    definitions = reference_definitions(lines)
+    found = []
+    for n in numbers:
+        line, fenced = scan.get(n, ("", True))
+        if not fenced:
+            found += [fail("markdown", path, n, p) for p in markdown_line_problems(line, definitions)]
+    return found
+
+
+def check_wrap(repo, paths):
+    """check.py wrap: split too-wide prose lines of each Markdown file in place, then lint the whole file."""
+    found = []
+    for path in paths:
+        full = os.path.join(os.getcwd(), path)
+        rel = os.path.relpath(os.path.realpath(full), os.path.realpath(repo)).replace(os.sep, "/")
+        rel = path if rel.startswith("../") else rel
+        if not path.endswith(".md") or not os.path.isfile(full):
+            found.append(fail("markdown", rel, 0, "not a Markdown file"))
+            continue
+        text = read_text_file(full)
+        new, wrapped = wrap_text(text)
+        if new != text:
+            with open(full, "w", encoding="utf-8") as f:
+                f.write(new)
+        lines = new.splitlines()
+        found.append(info("markdown", "%s: %d lines wrapped" % (rel, wrapped)))
+        found += markdown_findings(rel, lines, range(1, len(lines) + 1))
+    return found
+
+
 def check_markdown(ctx):
     """Added lines of changed Markdown files."""
     found = []
     for path in ctx.changed(lambda p: p.endswith(".md")):
-        lines = ctx.lines(path) or []
-        scan = markdown_scan(lines)
-        definitions = reference_definitions(lines)
-        for n in sorted(ctx.added[path]):
-            line, fenced = scan.get(n, ("", True))
-            if fenced:
-                continue
-            found += [fail("markdown", path, n, p) for p in markdown_line_problems(line, definitions)]
+        found += markdown_findings(path, ctx.lines(path) or [], sorted(ctx.added[path]))
     return found
 
 
@@ -1655,13 +1734,25 @@ def finish_task(report, repo):
     return report.finish()
 
 
+def check_verdict(verdict_file, check="verdict", label=None):
+    """Read-only lint of a falsifier verdict file: must exist and carry Verdict: CODE-GO and Experiment:."""
+    text = read_text_file(verdict_file)
+    path = label or verdict_file
+    found = []
+    if not VERDICT_GO.search(text):
+        found.append(fail(check, path, 0, "missing, or no 'Verdict: CODE-GO' line"))
+    if not EXPERIMENT.search(text):
+        found.append(fail(check, path, 0, "no 'Experiment:' line"))
+    return found
+
+
 def check_stamp(repo, verdict_file):
-    """Record HEAD as CODE-GO when the falsifier verdict file says so; returns (ok, message)."""
+    """Record HEAD as CODE-GO when the falsifier verdict file passes check_verdict; returns (ok, message)."""
     if is_dirty(repo):
         return False, "the tree is dirty: commit first, the stamp is for HEAD"
-    with open(verdict_file, encoding="utf-8") as f:
-        if not VERDICT_GO.search(f.read()):
-            return False, "%s has no 'Verdict: CODE-GO' line" % verdict_file
+    problems = check_verdict(verdict_file)
+    if problems:
+        return False, "%s: %s" % (verdict_file, "; ".join(p[4] for p in problems))
     write_arb(repo, "code-go", head_sha(repo))
     return True, "code-go recorded for %s" % head_sha(repo)[:8]
 
@@ -1669,6 +1760,62 @@ def check_stamp(repo, verdict_file):
 def normalise_space(text):
     """Whitespace-normalised text, for quote matching."""
     return " ".join(text.split())
+
+
+def experiment_paragraph(text):
+    """The text after 'Experiment:' in a falsifier file, up to a blank line, heading or next field."""
+    m = EXPERIMENT_PARAGRAPH.search(text)
+    return normalise_space(m.group(1)) if m else ""
+
+
+def report_experiment(body):
+    """The report's '> **Experiment:**' blockquote (without '>' prefixes or outer *\"...\"*), or None."""
+    taken = None
+    for line in body.splitlines():
+        if taken is None:
+            m = REPORT_EXPERIMENT.match(line)
+            if m:
+                taken = [m.group(1)]
+        elif line.startswith(">") and not REPORT_FIELD.match(line):
+            taken.append(line[1:])
+        else:
+            break
+    if taken is None:
+        return None
+    text = normalise_space(" ".join(taken))
+    for opening, closing in (('*"', '"*'), ("*“", "”*"), ('"', '"')):
+        if text.startswith(opening) and text.endswith(closing) and len(text) >= len(opening) + len(closing):
+            return text[len(opening):-len(closing)].strip()
+    return text
+
+
+def experiment_findings(path, body, falsifier_text):
+    """The report's '> **Experiment:**' must match the falsifier's whole Experiment paragraph."""
+    expected = experiment_paragraph(falsifier_text)
+    if not expected:
+        return []
+    quoted = report_experiment(body)
+    if quoted is None:
+        return [fail("report", path, 0, "the report has no '> **Experiment:**' line")]
+    if quoted != expected:
+        return [fail("report", path, 0, "the report's Experiment does not match falsifier-code.md's whole paragraph")]
+    return []
+
+
+def unreachable_commit_findings(repo, path, body, head):
+    """Any 7-40 hex token outside blockquotes that resolves to a commit not reachable from HEAD fails."""
+    found, seen = [], set()
+    for n, line in enumerate(body.splitlines(), 1):
+        if line.lstrip().startswith(">"):
+            continue
+        for sha in re.findall(r"\b[0-9a-f]{7,40}\b", line):
+            if sha in seen or sha.isdigit() or head.startswith(sha):
+                continue
+            seen.add(sha)
+            kind = git(repo, "cat-file", "-t", sha, check=False).stdout.strip()
+            if kind == "commit" and git(repo, "merge-base", "--is-ancestor", sha, head, check=False).returncode != 0:
+                found.append(fail("report", path, n, "commit %s is not reachable from HEAD (%s)" % (sha, head[:8])))
+    return found
 
 
 def read_text_file(path):
@@ -1694,23 +1841,18 @@ def check_report_markers(repo, head):
 
 def check_report_files(run_dir):
     """falsifier-code.md must exist and carry the CODE-GO verdict and an experiment."""
-    code = read_text_file(os.path.join(run_dir, "falsifier-code.md"))
-    found = []
-    if not VERDICT_GO.search(code):
-        found.append(fail("report", "falsifier-code.md", 0, "missing, or no 'Verdict: CODE-GO' line"))
-    if not EXPERIMENT.search(code):
-        found.append(fail("report", "falsifier-code.md", 0, "no 'Experiment:' line"))
-    return found
+    return check_verdict(os.path.join(run_dir, "falsifier-code.md"), check="report", label="falsifier-code.md")
 
 
 def check_report(repo, report_file, run_dir):
-    """Validate a task report: markers, falsifier files, quoted spans and HEAD's sha."""
+    """Validate a task report: markers, falsifier files, quoted spans, Experiment paragraph and commit SHAs."""
     head = head_sha(repo)
     body = read_text_file(report_file)
     found = check_report_markers(repo, head) + check_report_files(run_dir)
     if not body:
         return found + [fail("report", report_file, 0, "report is missing or empty")]
-    evidence = normalise_space(read_text_file(os.path.join(run_dir, "falsifier-code.md")))
+    falsifier_text = read_text_file(os.path.join(run_dir, "falsifier-code.md"))
+    evidence = normalise_space(falsifier_text)
     for pattern in QUOTES:
         for m in pattern.finditer(body):
             if normalise_space(m.group(1)) not in evidence:
@@ -1719,6 +1861,8 @@ def check_report(repo, report_file, run_dir):
     shas = re.findall(r"\b[0-9a-f]{7,40}\b", body)
     if not any(head.startswith(s) for s in shas):
         found.append(fail("report", report_file, 0, "the report does not contain HEAD's sha (%s)" % head[:8]))
+    found += experiment_findings(report_file, body, falsifier_text)
+    found += unreachable_commit_findings(repo, report_file, body, head)
     return found
 
 
@@ -1745,6 +1889,10 @@ def build_parser():
         cmd.add_argument("-v", "--verbose", action="store_true", help="show every finding, not 10 per check")
         cmd.add_argument("--expect-changes", help="comma-separated change kinds the invariants may show: %s" %
                          ",".join(CHANGE_KINDS))
+    wrap = sub.add_parser("wrap", help="split Markdown lines over 120 columns in place, then lint the files")
+    wrap.add_argument("files", nargs="+", help="Markdown files")
+    verdict = sub.add_parser("verdict", help="read-only: check a falsifier verdict file")
+    verdict.add_argument("file", help="falsifier verdict file")
     stamp = sub.add_parser("stamp", help="record HEAD as code-go from a falsifier verdict file")
     stamp.add_argument("file", help="falsifier verdict file")
     rep = sub.add_parser("report", help="validate a task report")
@@ -1813,6 +1961,15 @@ def main(argv=None):
     try:
         if args.command == "start":
             return command_start(repo, args)
+        if args.command == "wrap":
+            report = Report()
+            report.run(["markdown"], check_wrap, repo, args.files,
+                       doing="split too-wide Markdown lines, then lint the whole file")
+            return report.finish()
+        if args.command == "verdict":
+            report = Report()
+            report.run(["verdict"], check_verdict, args.file, doing="verdict file as stamp reads it")
+            return report.finish()
         if args.command == "stamp":
             ok, message = check_stamp(repo, args.file)
             sys.stdout.write("check: %s\n" % message)
