@@ -1,0 +1,45 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(make check*)",
+      "Bash(make test*)",
+      "Bash(make integration)",
+      "Bash(make lint)",
+      "Bash(make help)",
+      "Bash(.venv/bin/python tools/check.py *)",
+      "Bash(.venv/bin/python -m unittest *)",
+      "Bash(.venv/bin/ruff *)",
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)",
+      "Bash(git show*)",
+      "Bash(git blame*)",
+      "Bash(git grep*)",
+      "Bash(git add *)",
+      "Bash(git commit -m *)",
+      "Bash(git commit --fixup=*)",
+      "Bash(git worktree add /tmp/agent-replay-benchmark/*)",
+      "Bash(git worktree add --detach /tmp/agent-replay-benchmark/*)",
+      "Bash(git worktree remove *)",
+      "Bash(git rev-parse*)",
+      "Edit(//tmp/agent-replay-benchmark/*/worktrees/falsify-*/**)",
+      "Edit(//private/tmp/agent-replay-benchmark/*/worktrees/falsify-*/**)",
+      "Bash(git -C /tmp/agent-replay-benchmark/*/worktrees/falsify-* restore *)",
+      "Bash(git -C /tmp/agent-replay-benchmark/*/worktrees/falsify-* status*)",
+      "Bash(git -C /tmp/agent-replay-benchmark/*/worktrees/falsify-* diff*)",
+      "Bash(git -C /tmp/agent-replay-benchmark/*/worktrees/falsify-* checkout --detach *)",
+      "Bash(git -C /private/tmp/agent-replay-benchmark/*/worktrees/falsify-* restore *)",
+      "Bash(git -C /private/tmp/agent-replay-benchmark/*/worktrees/falsify-* status*)",
+      "Bash(git -C /private/tmp/agent-replay-benchmark/*/worktrees/falsify-* diff*)",
+      "Bash(git -C /private/tmp/agent-replay-benchmark/*/worktrees/falsify-* checkout --detach *)"
+    ],
+    "deny": [
+      "Bash(git push*)",
+      "Bash(git commit --amend*)",
+      "Bash(git rebase*)",
+      "Bash(git reset --hard*)",
+      "Bash(git checkout -- *)",
+      "Bash(git clean*)"
+    ]
+  }
+}
