@@ -539,6 +539,10 @@ class ContentTest(RepoCase):
         found = self.run_check(check.check_tests_changed, bench__grading_py="X = 2\n", tests__test_x_py="pass\n")
         self.assertEqual(found, [])
 
+    def test_comment_only_bench_change_without_a_test_passes(self):
+        found = self.run_check(check.check_tests_changed, bench__grading_py="# clarify\n\nX = 1\n")
+        self.assertEqual(found, [])
+
 
 class TestsFailAtBaseTest(RepoCase):
     """New tests must fail on the base commit."""
@@ -566,9 +570,26 @@ class TestsFailAtBaseTest(RepoCase):
         self.assertEqual(len(self.fails(found, "tests-fail-at-base")), 1)
         self.assertIn("test_calc.CalcTest.test_x", found[0][4])
 
-    def test_a_reasoned_waiver_is_accepted(self):
+    def test_a_reasoned_waiver_is_accepted_and_counted_apart(self):
         found = self.run_base_check(self.TEMPLATE % ("    # passes-at-base: pins the old behaviour\n", -1))
         self.assertEqual(self.fails(found), [])
+        self.assertIn("0 tests fail at BASE, 1 waived", found[0][4])
+
+    def test_test_only_change_returns_info_without_failing(self):
+        self.repo.write("calc.py", "def add(a, b):\n    return a - b\n")
+        found = self.run_base_check(self.TEMPLATE % ("", -1))
+        self.assertEqual(self.fails(found), [])
+        self.assertIn("test-only change", found[0][4])
+
+    def test_run_quick_includes_tests_fail_at_base(self):
+        self.repo.write("tests/test_calc.py", self.TEMPLATE % ("", -1))
+        out = io.StringIO()
+        report = check.Report(out=out)
+        with unittest.mock.patch.object(check, "venv_tools", return_value=(sys.executable, "ruff")), \
+                unittest.mock.patch.object(check, "QUICK_CHECKS", ()), \
+                unittest.mock.patch.object(check, "WORK_DIR", os.path.join(self.scratch, "wt")):
+            check.run_quick(report, self.repo.path, self.base)
+        self.assertEqual(report.counts["tests-fail-at-base"]["FAIL"], 1)
 
     def test_an_edited_existing_test_is_not_held_to_it(self):
         self.repo.commit("chore: old test", tests__test_calc_py=self.TEMPLATE % ("", -1))

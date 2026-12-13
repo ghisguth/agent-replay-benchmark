@@ -5,9 +5,10 @@ Usage: check.py COMMAND [--base SHA] [options]       (exit 0 green, 1 a check fa
                               start a task (`make start-task`): refuse a dirty tree, write BASE (default HEAD) to
                               <git dir>/arb/base, clear the last task's check-task.pass and code-go, make the work
                               folders (runs/, briefs/, worktrees/) and, with --name, the run dir runs/ID/ (printed R=)
-  quick                       seconds: repo ruff, strict ruff, noqa and markdown hygiene, AST checks, history, content
+  quick                       seconds: repo ruff, strict ruff, noqa and markdown hygiene, AST checks, history, content,
+                              new tests fail at BASE
   task [--expect-changes K]   minutes: quick, then tests (3.15 and 3.9), integration, tree unchanged, build_checks,
-                              tests fail at BASE, invariants against BASE, autosquash; writes arb/check-task.pass
+                              invariants against BASE, autosquash; writes arb/check-task.pass
   release                     task with BASE = merge-base HEAD main, plus fixup and CHANGELOG checks
   stamp FILE                  record HEAD in arb/code-go when FILE (a falsifier verdict) says CODE-GO
   report FILE --run-dir DIR   validate a task report against the marker, the stamp and the falsifier files in DIR
@@ -111,7 +112,7 @@ MEANINGS = {
     "integration": ("an integration test fails against the mock server", "run make integration, fix the first"),
     "tree-unchanged": ("running the tests changed files in the tree", "stop the test writing into the tree"),
     "build-checks": ("tools/build_checks.py changed the tree: the sidecar is stale", "run it, commit the result"),
-    "tests-fail-at-base": ("a new test passes at BASE, so it tests nothing", "make it fail without the change"),
+    "tests-fail-at-base": ("a new test passes at BASE", "make it fail there, or add '# passes-at-base: reason'"),
     "invariants": ("verdicts, reasons or JSON of shipped runs differ from BASE", "if intended, set EXPECT_CHANGES"),
     "autosquash": ("the fixups do not squash cleanly into their targets", "make each fixup touch its target's lines"),
     "release-history": ("fixup or merge commits are left", "autosquash before shipping"),
@@ -1111,9 +1112,16 @@ def check_redact(ctx):
     return found
 
 
+def has_code_change(ctx, path):
+    """True when a file's added lines include something other than blank lines and '#' comments (docstrings count)."""
+    lines = ctx.lines(path) or []
+    return any(lines[n - 1].strip() and not lines[n - 1].lstrip().startswith("#")
+               for n in ctx.added.get(path, ()) if 1 <= n <= len(lines))
+
+
 def check_tests_changed(ctx):
-    """bench/ or replay_bench.py changed but no test did."""
-    code = any(p.startswith("bench/") or p == "replay_bench.py" for p in ctx.added)
+    """bench/ or replay_bench.py changed (not comment-only) but no test did."""
+    code = any((p.startswith("bench/") or p == "replay_bench.py") and has_code_change(ctx, p) for p in ctx.added)
     if code and not any(p.startswith("tests/") for p in ctx.added):
         return [fail("tests-changed", "", 0, "bench/ or replay_bench.py changed but no file under tests/ did")]
     return []
@@ -1166,11 +1174,13 @@ def venv_tools(repo):
 
 
 def run_quick(report, repo, base):
-    """The quick level: every style, history and content check on the change since base; returns the Ctx."""
-    _, ruff = venv_tools(repo)
+    """The quick level: style, history, content and new-tests-at-BASE checks on the change since base; returns Ctx."""
+    python, ruff = venv_tools(repo)
     ctx = Ctx(repo, base, ruff=ruff)
     for names, func, doing in QUICK_CHECKS:
         report.run(names, func, ctx, doing=doing)
+    report.run(["tests-fail-at-base"], lambda: check_tests_fail_at_base(ctx, python, step=report.step),
+               doing="new tests against a BASE worktree")
     return ctx
 
 
@@ -1311,14 +1321,18 @@ def skip_step(doing):
 
 
 def check_tests_fail_at_base(ctx, python, work_root=WORK_DIR, step=skip_step):
-    """Every new or changed test must fail at BASE; one that passes there tests nothing of the change."""
+    """Every new or changed test must fail at BASE; one that passes there tests nothing of the change. A test-only
+    change (every changed path under tests/) is INFO: BASE with the changed tests copied in is HEAD."""
     tests = {}
     for path in ctx.changed(lambda p: p.startswith("tests/") and p.endswith(".py")):
         tests[path] = changed_test_methods(ctx, path)
     ids = [(path, test, line) for path, methods in tests.items() for test, line in methods]
     if not ids:
         return [info("tests-fail-at-base", "no new or changed tests")]
-    found = []
+    if all(p.startswith("tests/") for p in ctx.added):
+        return [info("tests-fail-at-base", "test-only change, %d new tests: red at BASE cannot apply (BASE with the "
+                     "changed tests is HEAD)" % len(ids))]
+    found, waived_count = [], 0
     step("creating a worktree of BASE %s and running %d new tests there" % (ctx.base[:8], len(ids)))
     with throwaway_worktree(ctx.repo, ctx.base, work_root) as root:
         copy_tests(ctx.repo, root, ctx.changed(lambda p: p.startswith("tests/") and os.path.isfile(
@@ -1327,10 +1341,14 @@ def check_tests_fail_at_base(ctx, python, work_root=WORK_DIR, step=skip_step):
             module_ids = [test for p, test, _ in ids if p == path]
             passed = run_tests_at(python, root, module_ids) if module_ids else set()
             for test, line in tests[path]:
-                if test in passed and not waived(ctx.lines(path) or [], line):
-                    found.append(fail("tests-fail-at-base", path, line, "%s passes at BASE: it does not test the "
-                                      "change (or add '# passes-at-base: reason')" % test))
-    return found or [info("tests-fail-at-base", "%d tests fail at BASE" % len(ids))]
+                if test in passed:
+                    if waived(ctx.lines(path) or [], line):
+                        waived_count += 1
+                    else:
+                        found.append(fail("tests-fail-at-base", path, line, "%s passes at BASE: it does not test the "
+                                          "change (or add '# passes-at-base: reason')" % test))
+    return found or [info("tests-fail-at-base", "%d tests fail at BASE, %d waived (passes-at-base)" %
+                          (len(ids) - waived_count, waived_count))]
 
 
 def state_rels(root, folder):
@@ -1617,8 +1635,6 @@ def run_task(report, repo, base, expect):
     report.run(["tree-unchanged"], snapshot_findings, "tree-unchanged", before, tree_snapshot(repo), "the tests",
                doing="git status and file hashes against the start of the tests")
     report.run(["build-checks"], check_build_checks, repo, python, doing="tools/build_checks.py, then git status")
-    report.run(["tests-fail-at-base"], lambda: check_tests_fail_at_base(ctx, python, step=report.step),
-               doing="new tests against a BASE worktree")
     report.run(["invariants"], lambda: check_invariants(ctx, python, expect, report.verbose, step=report.step),
                doing="verdicts, reasons and JSON of the shipped runs against BASE")
     report.run(["autosquash"], lambda: check_autosquash(ctx, step=report.step),
