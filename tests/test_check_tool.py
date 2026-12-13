@@ -1167,6 +1167,41 @@ class BaseAndStampTest(RepoCase):
         found = [f[4] for f in self.fails(check.check_report(self.repo.path, report, run_dir))]
         self.assertTrue(any("Experiment:" in m for m in found))
 
+    def test_red_run_kept_and_unchanged_rerun_requires_gate_reruns_cause(self):
+        check.write_arb(self.repo.path, "base", self.base)
+        rep = check.Report(out=io.StringIO())
+        rep.run(["tests"], lambda: [check.fail("tests", "", 0, "1 failed")])
+        kept = check.keep_red_run(self.repo.path, "task", self.base, rep, "failed output\n")
+        self.assertTrue(os.path.isfile(kept))
+        log_name = os.path.basename(kept)
+        report, run_dir = self.prepare_report()
+        found = self.fails(check.check_report(self.repo.path, report, run_dir), "report")
+        self.assertTrue(any(log_name in f[4] and "Gate reruns" in f[4] for f in found))
+        with open(report, "a", encoding="utf-8") as f:
+            f.write("\n## Gate reruns\n- %s:\n" % log_name)
+        self.assertTrue(self.fails(check.check_report(self.repo.path, report, run_dir), "report"))
+        with open(report, "a", encoding="utf-8") as f:
+            f.write("- %s: transient port conflict on mock server\n" % log_name)
+        self.assertEqual(self.fails(check.check_report(self.repo.path, report, run_dir), "report"), [])
+
+    def test_start_task_sweeps_stale_scratch_worktrees_and_keeps_others(self):
+        wt_root = os.path.join(self.scratch, "work", os.path.basename(self.repo.path), "worktrees")
+        os.makedirs(wt_root)
+        falsify_wt = os.path.join(wt_root, "falsify-old")
+        undo_dir = os.path.join(wt_root, "undo-leftover")
+        keep_wt = os.path.join(wt_root, "inspect-base")
+        self.repo.git("worktree", "add", "--detach", falsify_wt, "HEAD")
+        self.repo.git("worktree", "add", "--detach", keep_wt, "HEAD")
+        os.makedirs(undo_dir)
+        args = check.build_parser().parse_args(["start"])
+        with unittest.mock.patch.object(check, "WORK_ROOT", os.path.join(self.scratch, "work")):
+            code = check.command_start(self.repo.path, args)
+        self.assertEqual(code, 0)
+        self.assertFalse(os.path.exists(falsify_wt))
+        self.assertFalse(os.path.exists(undo_dir))
+        self.assertTrue(os.path.exists(keep_wt))
+        self.repo.git("worktree", "remove", "--force", keep_wt)
+
 
 class ReleaseChecksTest(RepoCase):
     """CHANGELOG against pyproject, AGENTS.md size, fixup subjects."""

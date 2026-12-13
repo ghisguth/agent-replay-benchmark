@@ -6,6 +6,7 @@ __pycache__/
 reports/
 states/
 logs/
+*.log
 # raw inputs (omp sessions, proxy dumps, server logs): never committed
 sources/
 /captures/

@@ -28,9 +28,11 @@ import argparse
 import ast
 import concurrent.futures
 import contextlib
+import datetime
 import difflib
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -72,6 +74,10 @@ EXPERIMENT_PARAGRAPH = re.compile(r"^\s*(?:\*\*Experiment:\*\*|Experiment:)(.*?)
 REPORT_EXPERIMENT = re.compile(r"^>\s*\*\*Experiment:\*\*(.*)$")
 REPORT_FIELD = re.compile(r"^>\s*\*\*[^*\n]+:\*\*")
 WRAP_PREFIX = re.compile(r"^((?:>\s?)*)(\s*)((?:[-*+]|\d+[.)])\s+)?")
+ANSI = re.compile(r"\033\[[0-9;]*m")
+RED_LEVELS = {"task": "check-task", "release": "check-release"}
+RED_HEADER = re.compile(r"^RED (check-task|check-release) head=([0-9a-f]{40}) base=([0-9a-f]{40}) checks=(\S*)$")
+SCRATCH_WT_PREFIX = ("falsify-", "undo-")
 QUOTES = (re.compile(r"""^\s*>\s*["“]([^"”\n]{20,})["”]""", re.MULTILINE),
           re.compile(r"""\*["“]([^"”\n]{20,})["”]\*"""))
 ALLOWED_EMAIL = ("example.com", "users.noreply.github.com")
@@ -1844,8 +1850,118 @@ def check_report_files(run_dir):
     return check_verdict(os.path.join(run_dir, "falsifier-code.md"), check="report", label="falsifier-code.md")
 
 
+class Tee:
+    """A stream that writes to a terminal or pipe and keeps a copy (the report of a gate run, for its RED log)."""
+
+    def __init__(self, stream):
+        """Write through to stream; the copy starts empty."""
+        self.stream = stream
+        self.copy = io.StringIO()
+
+    def write(self, text):
+        """Write to both."""
+        self.copy.write(text)
+        return self.stream.write(text)
+
+    def flush(self):
+        """Flush the stream."""
+        self.stream.flush()
+
+    def isatty(self):
+        """As the stream: Report draws its live line only on a terminal."""
+        return self.stream.isatty()
+
+
+def red_dir(repo):
+    """Where a RED gate run's report is kept (inside the repo's arb marker folder)."""
+    return arb_file(repo, "red")
+
+
+def keep_red_run(repo, level, base, report, text):
+    """Write a RED gate run's report under a unique name so a rerun never overwrites it; returns the path."""
+    head = head_sha(repo)
+    failed = [name for name in report.order if report.counts[name]["FAIL"]]
+    plain = "\n".join(line.rpartition("\r")[2] for line in ANSI.sub("", text).split("\n"))
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    folder = red_dir(repo)
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "%s.red-%s-%s.log" % (RED_LEVELS[level], head[:8], stamp))
+    resolved = git(repo, "rev-parse", base).stdout.strip()
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("RED %s head=%s base=%s checks=%s\n%s\n" % (RED_LEVELS[level], head, resolved, ",".join(failed), plain))
+    return path
+
+
+def red_runs(repo, base):
+    """[{name, path, head, checks}] of kept RED gate runs matching base."""
+    if not base:
+        return []
+    folder = red_dir(repo)
+    resolved = git(repo, "rev-parse", base, check=False).stdout.strip() or base
+    runs = []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        full = os.path.join(folder, name)
+        if not os.path.isfile(full):
+            continue
+        with open(full, encoding="utf-8", errors="replace") as f:
+            found = RED_HEADER.match(f.readline().rstrip("\n"))
+        if found and found.group(3) == resolved:
+            runs.append({"name": name, "path": full, "head": found.group(2),
+                         "checks": [c for c in found.group(4).split(",") if c]})
+    return runs
+
+
+def gate_rerun_problems(runs, head, text):
+    """A kept RED run at HEAD means an unchanged rerun later went GREEN: require a '## Gate reruns' line naming the
+    log with a non-empty cause."""
+    section = re.search(r"^## Gate reruns\s*$(.*?)(?=^## |\Z)", text, re.MULTILINE | re.DOTALL)
+    lines = section.group(1).splitlines() if section else []
+    problems = []
+    for run in [r for r in runs if head and r["head"] == head]:
+        explained = False
+        for line in lines:
+            if run["name"] in line:
+                rest = re.sub(r"[-*`:\s—–]+", "", line.replace(run["name"], ""))
+                if rest:
+                    explained = True
+                    break
+        if not explained:
+            problems.append("%s went RED (%s) at %s, then GREEN with no change: name it under '## Gate reruns' "
+                            "with a cause" % (run["name"], ", ".join(run["checks"]) or "?", run["head"][:8]))
+    return problems
+
+
+def sweep_scratch_worktrees(repo, work_dir):
+    """Remove leftover falsify-* and undo-* worktrees under work_dir (git-registered or leftover dirs); returns
+    (removed_names, stuck_names)."""
+    if not os.path.isdir(work_dir):
+        return [], []
+    real_dir = os.path.realpath(work_dir)
+    targets = set()
+    porcelain = git(repo, "worktree", "list", "--porcelain", check=False).stdout
+    for line in porcelain.splitlines():
+        if line.startswith("worktree "):
+            wt = os.path.realpath(line[9:].strip())
+            if os.path.dirname(wt) == real_dir and os.path.basename(wt).startswith(SCRATCH_WT_PREFIX):
+                targets.add(wt)
+    for name in os.listdir(work_dir):
+        if name.startswith(SCRATCH_WT_PREFIX):
+            targets.add(os.path.join(real_dir, name))
+    removed, stuck = [], []
+    for path in sorted(targets):
+        git(repo, "worktree", "remove", "--force", path, check=False)
+        shutil.rmtree(path, ignore_errors=True)
+        if os.path.exists(path):
+            stuck.append(os.path.basename(path))
+        else:
+            removed.append(os.path.basename(path))
+    if targets:
+        git(repo, "worktree", "prune", check=False)
+    return removed, stuck
+
+
 def check_report(repo, report_file, run_dir):
-    """Validate a task report: markers, falsifier files, quoted spans, Experiment paragraph and commit SHAs."""
+    """Validate a task report: markers, falsifier files, quoted spans, Experiment paragraph, SHAs and gate reruns."""
     head = head_sha(repo)
     body = read_text_file(report_file)
     found = check_report_markers(repo, head) + check_report_files(run_dir)
@@ -1863,6 +1979,8 @@ def check_report(repo, report_file, run_dir):
         found.append(fail("report", report_file, 0, "the report does not contain HEAD's sha (%s)" % head[:8]))
     found += experiment_findings(report_file, body, falsifier_text)
     found += unreachable_commit_findings(repo, report_file, body, head)
+    for problem in gate_rerun_problems(red_runs(repo, read_arb(repo, "base")), head, body):
+        found.append(fail("report", report_file, 0, problem))
     return found
 
 
@@ -1921,6 +2039,12 @@ def command_start(repo, args):
     work = os.path.join(WORK_ROOT, os.path.basename(repo))
     for folder in TASK_FOLDERS:
         os.makedirs(os.path.join(work, folder), exist_ok=True)
+    removed, stuck = sweep_scratch_worktrees(repo, os.path.join(work, "worktrees"))
+    if removed:
+        sys.stdout.write("check: removed stale scratch worktrees: %s\n" % ", ".join(removed))
+    if stuck:
+        sys.stdout.write("check: refusing to start: could not remove scratch worktrees: %s\n" % ", ".join(stuck))
+        return 1
     sys.stdout.write("work: %s (%s)\n" % (work, ", ".join(f + "/" for f in TASK_FOLDERS)))
     if name:
         run_dir = os.path.join(work, "runs", name)
@@ -1940,8 +2064,9 @@ def command_levels(repo, args):
         base, source = proc.stdout.strip(), "merge-base HEAD main (release)"
     else:
         base, source = resolve_base(repo, args.base)
-    sys.stdout.write("BASE: %s (%s)\n" % (base, source))
-    report = Report(verbose=args.verbose)
+    out = Tee(sys.stdout)
+    out.write("BASE: %s (%s)\n" % (base, source))
+    report = Report(out=out, verbose=args.verbose)
     if args.command == "quick":
         run_quick(report, repo, base)
         return report.finish()
@@ -1950,7 +2075,11 @@ def command_levels(repo, args):
         ctx = Ctx(repo, base, added={})
         report.run(["release-history"], check_release_history, ctx, doing="fixup and merge commits in BASE..HEAD")
         report.run(["changelog"], check_changelog, ctx, doing="CHANGELOG.md heading against pyproject.toml")
-    return finish_task(report, repo)
+    code = finish_task(report, repo)
+    if report.failures() and args.command in RED_LEVELS:
+        kept = keep_red_run(repo, args.command, base, report, out.copy.getvalue())
+        sys.stdout.write("note: kept this RED run's report at %s\n" % kept)
+    return code
 
 
 def main(argv=None):
