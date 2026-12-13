@@ -3,8 +3,11 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
-## [Unreleased]
+## [0.2.7] - 2026-12-13
 
+- Maintainer tools and CI: `make check` gains Markdown wrapping (`tools/check.py wrap`) and a tests-fail-at-base
+  gate; RED check-task logs are kept in `arb/red/`; the arb-* agent workflow (skills, subagent definitions and
+  AGENTS.md) is updated for OMP.
 - Discovery and `--discover` round the context size the way the run header does (an 868,000-token window shows
   `848k` in both, not `847k` in discovery).
 - A `depth-1m-full` sample run: Qwen4-35B-A3B UD-Q8_K_XL on Splash 1.7.7, 33 PASS up to 793,333 real tokens, cold
