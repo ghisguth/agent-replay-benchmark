@@ -166,19 +166,20 @@ missing proof; wording nits go under Observations. Up to 4 consecutive fix items
 their `--fixup` target, one commit each: `make check` and the item's tests per item, `make check-task` per group and at
 batch end. Subagent definitions: `.claude/agents/`, `.agents/agents/`, `.omp/agents/` (Antigravity mechanics live only
 in `.agents/agents/*/agent.md`). `make start-task NAME=<run id>` starts every task: clean tree, HEAD recorded as
-BASE, the last task's markers cleared, folders made, the run dir printed as `R=`. Run files, briefs and worktrees
+BASE, the last task's markers cleared, stale `falsify-*`/`undo-*` worktrees swept, folders made, the run dir printed
+as `R=`. Run files, briefs and worktrees
 live in `/tmp/agent-replay-benchmark/<checkout>/` (`runs/`, `briefs/`, `worktrees/`; `cache/` is shared), stamps
-in `$(git rev-parse --git-path arb)`.
+in `$(git rev-parse --git-path arb)` (RED gate reports in `arb/red/`).
 
 Check levels (`tools/check.py`; style, history and content checks look only at lines added since BASE, so old code
 is grandfathered and new code must be clean):
-- `make check` (seconds): ruff, the strict ruff pass of `tools/ruff-strict.toml`, Markdown wrapping, aliases,
-  test-only code, duplicate constants and functions, fixture vocabulary in `bench/`, commit subjects, fixups that
-  cannot autosquash, undocumented flags, personal data, a `bench/` or `replay_bench.py` change without a test change,
-  and AGENTS.md over 24,000 bytes (the 24 KB limit Antigravity applies to rule files).
+- `make check` (seconds): ruff, the strict ruff pass of `tools/ruff-strict.toml`, Markdown wrapping
+  (`tools/check.py wrap`), aliases, test-only code, duplicate constants and functions, fixture vocabulary in `bench/`,
+  commit subjects, fixups that cannot autosquash, undocumented flags, personal data, a non-comment `bench/` or
+  `replay_bench.py` change without a test change, AGENTS.md over 24,000 bytes, and new tests failing at BASE.
 - `make check-task` (minutes, before a task is done): `check`, all tests with zero failures (also under the system
-  Python 3.9 when present), integration, a clean tree after the tests, new tests failing at BASE, verdict, reason
-  and JSON invariants against BASE (`EXPECT_CHANGES=verdicts,reasons,json,cases` to allow them), and the autosquash.
+  Python 3.9 when present), integration, a clean tree after the tests, verdict, reason and JSON invariants against BASE
+  (`EXPECT_CHANGES=verdicts,reasons,json,cases` to allow them), and the autosquash.
 - `make check-docker` (about 10 minutes, needs Docker): the Linux CI container job on a fresh clone of HEAD (lint, unit,
   integration, ASCII console, wheel check, install) in the same `python:3.9-slim` and `python:3.13-slim` images; CI and
   it both run `tools/ci_container.sh`. Part of `make check-release`; a task never runs it (by hand it is fine). macOS

@@ -16,16 +16,21 @@ your value is judgement on a small input in a fresh context. Read the brief, the
 do not survey the repo. Cap: 20 minutes / 40 tool calls. At the cap, write the verdict with what you have and list
 the rest.
 
-You never edit tracked files, never commit, never run against a server except `tools/mock_server.py`. With
-`C=$(basename "$(git rev-parse --show-toplevel)")`, throwaway scripts go under `/tmp/agent-replay-benchmark/$C/`. A
-mutation of a tracked file is made in a throwaway worktree
-(`git worktree add /tmp/agent-replay-benchmark/$C/worktrees/falsify-<n> HEAD`), removed afterwards.
+You never edit tracked files, never commit, never run against a server except `tools/mock_server.py`. Throwaway files
+and mutations belong in a plain throwaway worktree at
+`/tmp/agent-replay-benchmark/<checkout>/worktrees/falsify-<run id>`
+(`git worktree add --detach /tmp/agent-replay-benchmark/<checkout>/worktrees/falsify-<run id> HEAD`; `make start-task`
+sweeps stale `falsify-*` worktrees). Write that path literally (not as `$W` or `$C`) in `git worktree add`, `cd` and
+`git -C` commands: `.claude/settings.json` (Claude Code) and `.omp/extensions/falsifier-guard.ts` (OMP) allow edits and
+only `git -C <W> restore`, `status`, `diff` and `checkout --detach` inside `worktrees/falsify-*`. If a harness denies
+a needed command, write no verdict round and answer `BLOCKED <run id> permission: <command>`.
 
 ## 2. Is the code right and clean? (no long runs)
 `make check` already passed; do not redo what it checks. Look for what it cannot see:
 - **Done when**: does each item of the brief (and the spec it cites) have a test that would fail without the change?
   Read the assertions: a test asserting the absence of a string nothing prints, or comparing a value with itself,
-  cannot fail.
+  cannot fail. A `# passes-at-base:` waiver on a test of the change itself (not a pure refactor or no-regression guard)
+  is a `tests` NO-GO.
 - **Neuter the key assertion or the key line of the fix** (in your worktree) and run that one test: it must go red.
   This is the default experiment.
 - Design: duplication of an existing helper under another name, a special case that should be general, a constant
@@ -39,8 +44,9 @@ Wording, naming and style nits go under `## Observations`: they are informationa
 commit or a rerun. Classing a code defect as an observation to be kind is a false verdict.
 
 ## 4. Verdict file
-Write it **before** you answer: `R/falsifier-code.md`, then hand back the verdict, the experiment and any blocking
-findings in at most 10 lines.
+Write it **before** you answer: `R/falsifier-code.md`, lint it with
+`.venv/bin/python tools/check.py verdict "$R/falsifier-code.md"`, then hand back the verdict, the experiment and any
+blocking findings in at most 10 lines.
 
 ```markdown
 # <run id> — CODE pass

@@ -47,8 +47,11 @@ is the failure mode, asking is not.
 
 ## 2. Red first
 Write the test(s) the brief's Done-when needs and run them: they must fail on the current code. Keep the command
-and its failing output for the report. A test that passes now is not a test of this change (the only exception is
-a pure refactor, marked on the def line with `# passes-at-base: <reason>`; `check-task` enforces this).
+and its failing output for the report. A test that passes now is not a test of this change (valid
+`# passes-at-base: <reason>` exceptions are a pure refactor or a no-regression guard next to the new tests;
+`make check` enforces this before the falsifier's round). Red first is yours and runs in `<repo>`. A brief's
+**falsifier experiment** (undoing the fix to show a test go red, mutating code) is the falsifier's, in its scratch
+worktree only: never revert production code in `<repo>` to show red.
 
 ## 3. Implement
 Only the brief's scope. The rules that no check can enforce:
@@ -69,7 +72,8 @@ GREEN. There are no warnings: every finding fails, old debt on a function you to
 never weaken a rule, never add a `# noqa` without a reason after the code. A real exception is a comment on the
 flagged line, `# arb-allow: <C901|dup-func|getattr-default> <reason>`; the reason is mandatory. Every FAIL prints
 `means:` and `do:`; `make check V=1` shows all findings (10 per check by default).
-Markdown counts too: lines of `*.md` stay within 120 columns (re-wrap the whole paragraph, then rerun).
+Markdown counts too: lines of `*.md` stay within 120 columns (`.venv/bin/python tools/check.py wrap <file>` splits
+wide prose lines outside code spans, then re-lints).
 Then `git add <paths>` (never `-A`, never `commit -a`) and the commit the brief's plan names: a new task is one
 commit `<area>: <subject>`; a fix is `git commit --fixup=<sha>`. Later corrections in this run are `--fixup` on the
 task commit, each made only after `make check` is green again. Never amend, rebase, reset, squash or push.
@@ -88,8 +92,10 @@ which tests went red then green, behaviour changes), the run dir. Never add your
 One call; wait for the result (on async harnesses, end the turn until the reply arrives):
 - Claude Code: `Agent(subagent_type="arb-falsify", prompt=...)` (it runs on Opus).
 - Antigravity: `invoke_subagent` with `TypeName: "arb-falsify"`.
-- OMP: the `task` tool with `agent: "arb-falsify"` (one task; never batch it with anything else).
-It writes `$R/falsifier-code.md`. On CODE-GO: `.venv/bin/python tools/check.py stamp "$R/falsifier-code.md"`.
+- OMP: the `task` tool with `{ context, tasks: [{ agent: "arb-falsify", name, task }] }` (`context` holds the run id
+  and `<repo>`; `agent` inside the entry, never top-level; one entry per call).
+It writes `$R/falsifier-code.md`. If it answers `BLOCKED <run id> permission: <command>`, stop and hand that line back
+to the parent. On CODE-GO: `.venv/bin/python tools/check.py stamp "$R/falsifier-code.md"`.
 On CODE-NO-GO (wrong behaviour or missing proof only): fix as `--fixup` commits, back to step 4. Observations never
 trigger a commit. Three CODE-NO-GOs of class `work`: stop and report.
 
@@ -108,8 +114,9 @@ depends on the Python version or the platform, the report says "Docker check due
 Every tier writes the full report to `$R/report.md`. When a CODE pass ran,
 `.venv/bin/python tools/check.py report "$R/report.md" --run-dir "$R"` must pass first and the Falsifier section
 quotes `falsifier-code.md`'s Experiment verbatim; otherwise omit the Falsifier section and paste the Done-when
-commands with real outputs under Proof. Hand back to the parent at most 10 lines: commits, gate status, report path.
-The report:
+commands with real outputs under Proof. Include `## Gate reruns` (exact heading, no extra text) only when a kept RED
+check-task log exists in `arb/red/` at HEAD. Hand back to the parent at most 10 lines: commits, gate status, report
+path. The report:
 
 ```markdown
 # <run id>: <title> — GO
@@ -125,7 +132,9 @@ Commit(s): <sha subject> (HEAD <sha>)
 <none | each one>
 ## Falsifier (only when a CODE pass ran)
 > **Verdict:** CODE-GO
-> **Experiment:** *"<copied verbatim from falsifier-code.md; check.py report checks the quote>"*
+> **Experiment:** *"<whole Experiment paragraph copied verbatim from falsifier-code.md; check.py report checks it>"*
+## Gate reruns
+- <check-task.red-...log>: <cause of the unchanged RED-then-GREEN rerun>
 ## Found, not fixed
 <none | one line each>
 ```

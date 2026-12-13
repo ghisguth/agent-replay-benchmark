@@ -67,7 +67,8 @@ runs on fix items by default; a spec item gets at most one CODE pass.
       `.venv/bin/python tools/check.py report <run dir>/report.md --run-dir <run dir>` passes too.
    3. T0-only items: `git diff --name-only <group start>..` lists no `.py`, `.agents/`, `.claude/`, `.omp/` or
       config file.
-   The implementer says the item outgrew its tier: re-plan it at the higher tier and run it again from step 1.
+   The implementer says the item outgrew its tier: re-plan it at the higher tier and run it again from step 1. If it
+   hands back `BLOCKED <run id> permission: <command>`, mark the item `blocked` and ask the user.
    Any failure: send the same implementer one message with the exact failure (or spawn a fresh one with the brief and
    the failure). Two failed rounds on one item: mark it `failed`, keep its commits, move on.
 4. Update `plan.md`: `done <sha>` / `blocked` / `failed`, with one line of why.
@@ -80,7 +81,8 @@ reply arrives):
   `TypeName: "arb-brief"` or `"arb-implement"` (or `send_message` to an idle implementer's `conversationId` on a
   retry), then end the turn until the `send_message` hand-back of at most 10 lines arrives. The orchestrator runs on
   the main agent, which has no `agent.md` of its own, so this note lives here.
-- OMP: the `task` tool with `agent: "arb-implement"` (briefs: `agent: "task"` told to read `skill://arb-brief`).
+- OMP: the `task` tool with `{ context, tasks: [{ agent: "arb-implement", name, task }] }` (briefs:
+  `agent: "arb-brief"`; `agent` inside each `tasks[]` entry, never top-level).
   OMP allows up to 3 concurrent subagents (`.omp/config.yml`), but use one. A second or third is allowed only for
   independent **read-only** work (a brief for the next item while nothing is being written, a log search). Never two
   agents that write files or commit at the same time, and never let a subagent spawn its own subagents.

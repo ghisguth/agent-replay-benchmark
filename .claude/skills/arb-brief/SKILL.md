@@ -31,7 +31,6 @@ Exactly one file: `/tmp/agent-replay-benchmark/$C/briefs/<NN>-<slug>.md` with
 ```markdown
 # <NN>: <title>
 Source: <spec path | issue text | commit>   Base: <git rev-parse HEAD when written>
-Repo: <git rev-parse --show-toplevel>
 
 ## Goal
 <two sentences: what the user gets>
@@ -44,7 +43,9 @@ Repo: <git rev-parse --show-toplevel>
 
 ## Done when
 - [ ] <command> prints <expected>              (every spec "Done when" item, literally)
-- [ ] a test that fails on Base and passes after (named)
+- [ ] a test that fails on Base and passes after (named): the implementer's red first
+- [ ] Falsifier experiment (its scratch worktree only): <what to undo or mutate, which test must go red>; never
+      called a "red proof", which reads as the implementer's step
 - [ ] `make check` then `make check-task` green
 
 ## Scope
