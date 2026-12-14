@@ -22,6 +22,11 @@ TARGET = "bench/report.py"
 SHA = "817487ecd4ffe056fce752eff52c73023fb1ab00"
 
 
+def setUpModule():
+    if os.name != "posix":
+        raise unittest.SkipTest("OMP falsifier guard checks POSIX /tmp paths")
+
+
 class GuardCase(unittest.TestCase):
     """decide() wrapped for bash, edit and write against a temporary repo path."""
 
