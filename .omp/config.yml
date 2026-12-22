@@ -4,6 +4,7 @@
 task:
   # Each agent's `thinking-level` in .omp/agents/ is final (arb-implement, arb-brief, arb-falsify xhigh): a caller
   # cannot override it per spawn.
+  capEffortAtParent: false
   enableEffort: false
   # The task widget shows the model each subagent resolved to.
   showResolvedModelBadge: true
