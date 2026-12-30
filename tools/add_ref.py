@@ -57,7 +57,7 @@ STATES_DIR = os.path.join(ROOT, "states")
 HOSTS_FILE = os.path.join(ROOT, "sources", "hosts.json")
 
 # Allowed scan hits, by pattern name: a predicate on the matched value.
-FOOD_WORDS = {"sambal"}
+FOOD_WORDS = {"jambalaya", "sambal", "sambal-olek"}  # recipe words of conv-3; "mba" in them reads as a MacBook Air host
 ALLOWED = {
     "secret:hex40+": lambda v: True,  # the fixture sha256, build ids
     "id:home path": lambda v: v == "/Users/standard.analyst",  # the fixture's redacted home

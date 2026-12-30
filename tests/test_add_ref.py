@@ -96,6 +96,11 @@ class AddRefTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertFalse(os.path.exists(self.refs))
 
+    def test_recipe_words_are_not_host_names_but_a_macbook_air_host_is(self):
+        self.assertEqual(add_ref.blocked_hits("diced tomatoes in jambalaya, sambal-olek key, sambal"), [])
+        for host in ("bobs-mba", "jambalaya-mba", "mba-sambal"):
+            self.assertEqual(add_ref.blocked_hits("ssh %s ok" % host), [("id:hostname", host, 1)])
+
     def test_sample_copies_without_rebuilding_checks(self):
         self.write(state_text())
         checks = os.path.join(self.tmp.name, "fx.checks.json")
