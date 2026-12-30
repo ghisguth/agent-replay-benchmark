@@ -3,7 +3,7 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
-## [Unreleased]
+## [0.2.8] - 2026-12-30
 
 - Two more reference runs, both `coding-full` and each the first of a new model family: Muse-Glimmer-1.5-30B Q8_0 at
   reasoning effort xhigh, and NemoChonk-Nano-95B-A7B-Preview UD-Q8_K_XL. `fixtures/refs/` holds 18 runs of 7 models from
