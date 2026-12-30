@@ -668,8 +668,9 @@ class ModelKey(unittest.TestCase):
             self.assertEqual(state.model_key(model), family, model)
 
     def test_every_reference_run_keeps_its_model_key(self):
-        # the five reference models of fixtures/refs/README.txt, as the key gave them before it moved to bench
-        keys = {"qwen3.8-27b", "qwen3.8-flash-next", "inkling-2-mini", "ornith-1.5-122b", "qwen4-35b-a3b"}
+        # the seven reference models of fixtures/refs/README.txt
+        keys = {"qwen3.8-27b", "qwen3.8-flash-next", "inkling-2-mini", "ornith-1.5-122b", "qwen4-35b-a3b",
+                "muse-glimmer-1.5-30b", "nemochonk-nano-95b-a7b-preview"}
         runs = utils.state_files(paths.REFS_DIR)
         self.assertGreaterEqual(len(runs), 11)
         for path in runs:

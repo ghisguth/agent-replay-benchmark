@@ -3,6 +3,20 @@
 All notable changes to `agent-replay-benchmark` are documented here. Entries cover public behaviour (CLI flags, output
 and state formats, fixtures).
 
+## [Unreleased]
+
+- Two more reference runs, both `coding-full` and each the first of a new model family: Muse-Glimmer-1.5-30B Q8_0 at
+  reasoning effort xhigh, and NemoChonk-Nano-95B-A7B-Preview UD-Q8_K_XL. `fixtures/refs/` holds 18 runs of 7 models from
+  5 families, and no turn draws all its reference answers from one family any more (9 did).
+- Accepted first steps (behaviour change): 21 turns accept one or two more steps, so 119 of 469 turns accept more than
+  the recording's own step (98 before). Compaction facts are 55 (were 56). Regrading the 89 runs shipped in 0.2.7 moves
+  21 verdicts from WARN to PASS and changes 3 reasons; no PASS becomes WARN and no FAIL appears or disappears.
+- Eleven more samples:
+  - `coding-full`: Muse-Glimmer-1.5-30B UD-Q4_K_XL, Qwen4-35B-A3B UD-Q8_K_XL and its fine-tune ThinkingCap Q8_0 (all
+    three at effort xhigh), the fine-tune Swift Q8_K_XL, and Qwen4-35B-A3B GSQ-RCO Q2_K_XL.
+  - `coding-large`: Muse-Glimmer-1.5-30B Q8_0 and UD-Q4_K_XL (effort xhigh) and Q4_K (MacBook Air M4 32GB),
+    NemoChonk-Nano-95B-A7B-Preview UD-Q8_K_XL, UD-Q4_K_XL and UD-IQ3_XXS.
+
 ## [0.2.7] - 2026-12-13
 
 - Maintainer tools and CI: `make check` gains Markdown wrapping (`tools/check.py wrap`) and a tests-fail-at-base

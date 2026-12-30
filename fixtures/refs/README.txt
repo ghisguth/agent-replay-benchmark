@@ -14,7 +14,7 @@ Answers that are FAIL, or WARN for anything but "off pattern", do not add to "ac
 A run note (--run-note, e.g. MTP, DFlash2) is part of the header and stays when a file is added; the two llama.cpp Q8_0 runs carry MTP and DFlash2.
 
 ### Reference set in numbers (written by tools/build_checks.py --write-readme; do not edit this block)
-5 reference models, from 3 families (inkling, ornith, qwen).
+7 reference models, from 5 families (inkling, muse, nemochonk, ornith, qwen).
 
 One of these models (qwen3.8-flash-next) is the recording's own: its runs re-answer turns the recording has already
 answered, so a turn below with answers from two or more reference models may have the recording's model as one of
@@ -23,13 +23,10 @@ them, and the two-model rule there counts the recording agreeing with itself.
 469 of 469 graded turns have answers from two or more reference models, so only those can accept a step the recording
 did not take; 0 have no reference answer at all.
 
-9 of the 469 graded turns get all their reference answers from one family, so the two-model rule there counts that
-family twice.
-
 "in line with reference models" can fail on 224 of 469 turns: on the rest the recording took a `look` step, and `look`
 is accepted everywhere.
 
-7 of 16 runs cover the whole fixture (`full`); the rest stop at a context limit, so they never reach the subagent
+9 of 18 runs cover the whole fixture (`full`); the rest stop at a context limit, so they never reach the subagent
 turns or the 141 turns after the compaction.
 
 ### End of the reference set numbers

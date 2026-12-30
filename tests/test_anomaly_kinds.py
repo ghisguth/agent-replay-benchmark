@@ -354,7 +354,7 @@ class Shipped(unittest.TestCase):
                 self.assertIn(band, header)
         self.assertRegex(md, r"read unknown key 'limit' \(omp drops it\) +\| +11 \|")
         self.assertIn("2 more kinds of problem not shown.", md)
-        self.assertIn("… and 33 more (schema 24 · off_pattern 6 · edit_no_match 5)", md)
+        self.assertIn("… and 31 more (schema 23 · edit_no_match 5 · off_pattern 3)", md)
 
     def test_reference_differences_group_by_kind_within_120_columns(self):
         res = list(self.results.values())

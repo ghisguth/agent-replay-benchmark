@@ -874,7 +874,8 @@ class LeaderboardShippedStates(unittest.TestCase):
         # + Qwen4 MLX 4bit canary and coding-large x2 (MacBook Air, M2 Max) + Qwen4 oQ3e-mtp coding-large x2
         # + Qwen4 mlx-community 4bit coding-large + Qwen4 IQ1_S, Q4_K_XL, 3bit and Ternary-Bonsai-2.5 coding-large
         # + Qwen4 UD-Q8_K_XL on llama.cpp coding-large + Qwen4 UD-Q8_K_XL depth-1m-full
-        self.assertEqual(total_runs, 89)
+        # + Muse-Glimmer-1.5 x5 and NemoChonk-Nano x4 (one reference each), Qwen4 coding-full x2, ThinkingCap, Swift
+        self.assertEqual(total_runs, 102)
         for g in doc["groups"]:
             for r in g["runs"]:
                 self.assertIn("summary", r)
