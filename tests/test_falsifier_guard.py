@@ -126,6 +126,8 @@ class BlocksTest(GuardCase):
         self.assert_blocked(self.write_to(os.path.join(self.repo, "falsifier-code.md")))
         self.assert_blocked(self.write_to("/tmp/agent-replay-benchmark/agent-replay-benchmark/runs/falsifier-code.md"))
         self.assert_blocked(self.write_to("/tmp/agent-replay-benchmark/agent-replay-benchmark/runs/spec-1/other.md"))
+        self.assert_blocked(self.write_to("/tmp/agent-replay-benchmark/agent-replay-benchmark/briefs/07-x.md"))
+        self.assert_blocked(self.write_to("/tmp/agent-replay-benchmark/agent-replay-benchmark/briefs/a/07-x.review.md"))
 
 
 class AllowsTest(GuardCase):
@@ -168,6 +170,7 @@ class AllowsTest(GuardCase):
         self.assert_allowed(self.write_to(WT + "/bench/report.py"))
         self.assert_allowed(self.write_to(VERDICT))
         self.assert_allowed(self.write_to(VERDICT_REAL))
+        self.assert_allowed(self.write_to(ROOT + "/agent-replay-benchmark/briefs/07-x.review.md"))
 
     def test_redirections_inside_the_boundary_to_the_verdict_file_and_devices(self):
         self.assert_allowed(self.bash("make test > %s/test.log 2>&1" % WT, cwd=self.repo))

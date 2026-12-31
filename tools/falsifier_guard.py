@@ -67,8 +67,11 @@ def in_worktrees(path):
 
 
 def is_verdict_file(path):
-    """True for realpath(/tmp/agent-replay-benchmark)/<checkout>/runs/<run-id>/falsifier-code.md."""
+    """True for realpath(/tmp/agent-replay-benchmark)/<checkout>/runs/<run-id>/falsifier-code.md, and for the review of
+    a brief, briefs/<run-id>.review.md."""
     parts = scratch_parts(path)
+    if len(parts) == 3:
+        return parts[1] == "briefs" and parts[2].endswith(".review.md")
     return len(parts) == 4 and parts[1] == "runs" and parts[3] == "falsifier-code.md"
 
 
@@ -139,18 +142,23 @@ def check_lsp(tool_input):
 # ---------------------------------------------------------------- bash
 
 
-def strip_heredocs(text):
-    """Drop heredoc bodies: their lines are data for a command, never commands."""
+def heredoc_split(text):
+    """[(line, in a heredoc)] of the text: a heredoc's body and its end tag are data for a command, never commands."""
     out, pending = [], []
     for line in text.split("\n"):
+        out.append((line, bool(pending)))
         if pending:
             dash, tag = pending[0]
             if (line.lstrip("\t") if dash else line) == tag:
                 pending.pop(0)
             continue
-        out.append(line)
         pending.extend((m.group(1) == "-", m.group(3)) for m in HEREDOC.finditer(line))
-    return "\n".join(out)
+    return out
+
+
+def strip_heredocs(text):
+    """The text without its heredoc bodies."""
+    return "\n".join(line for line, data in heredoc_split(text) if not data)
 
 
 def tokens(text):
