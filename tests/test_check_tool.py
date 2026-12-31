@@ -4,6 +4,7 @@ The checks run on tiny temporary git repositories; nothing here touches this che
 """
 
 import contextlib
+import fnmatch
 import gzip
 import io
 import json
@@ -26,6 +27,10 @@ NOQA = "# no" + "qa"  # spelled in two pieces so that this file does not carry a
 HOME = "/Us" + "ers/"
 AT = "@"
 ALLOW = "# arb-" + "allow"  # spelled in two pieces so that this file does not carry a waiver comment itself
+
+
+PROBES = ("**Probe input:** an empty run; expected 0%, because nothing was sent — caught: 0%\n"
+          "**Probe old/new:** two states at BASE and HEAD; expected only the new row — caught: only that\n")
 
 
 def to_path(key):
@@ -1072,11 +1077,87 @@ class BaseAndStampTest(RepoCase):
         for text in ("**Verdict:** CODE-GO\n**Experiment:** broke X\n",
                      "Verdict: CODE-GO\nExperiment: broke X\n",
                      "**Verdict: CODE-GO**\n**Experiment:** broke X\n"):
-            self.assertTrue(check.check_stamp(self.repo.path, self.verdict(text))[0], text)
+            whole = "%s**Reviewed:** %s\n%s" % (text, self.base[:8], PROBES)
+            self.assertEqual(check.check_stamp(self.repo.path, self.verdict(whole)),
+                             (True, "code-go recorded for %s" % self.base[:8]), text)
         self.assertEqual(check.read_arb(self.repo.path, "code-go"), self.base)
 
+    def go(self, reviewed=None, probes=PROBES):
+        """A verdict file with everything a CODE-GO needs."""
+        return self.verdict("**Verdict:** CODE-GO\n**Reviewed:** %s\n**Experiment:** broke X\n%s"
+                            % ((reviewed or self.base)[:8], probes))
+
+    def test_a_go_for_older_code_is_not_stamped(self):
+        self.repo.commit("docs: words only", docs__a_md="a\n")
+        self.assertTrue(check.check_stamp(self.repo.path, self.go())[0])
+        head = self.repo.commit("tools: a fix after the GO", bench__more_py="Y = 2\n")
+        ok, message = check.check_stamp(self.repo.path, self.go())
+        self.assertFalse(ok)
+        self.assertIn("bench/more.py changed since", message)
+        self.assertTrue(check.check_stamp(self.repo.path, self.go(head))[0])
+        self.assertIn("not an ancestor", check.check_stamp(self.repo.path, self.go("0" * 40))[1])
+
+    def test_a_go_needs_both_probes_and_none_escaped(self):
+        first, second = PROBES.splitlines(True)
+        for probes, name in ((second, "Probe input"), (first, "Probe old/new"),
+                             (PROBES.replace("expected 0%", "it is 0%"), "Probe input"),
+                             (first.replace("caught:", "escaped:") + second, "Probe input")):
+            found = self.fails(check.check_verdict(self.go(probes=probes)))
+            self.assertEqual([name in f[4] for f in found], [True], found)
+        self.assertEqual(check.check_verdict(self.go()), [])
+
+    def test_a_verdict_shows_its_findings_whole(self):
+        lines = check.section_lines([check.fail("verdict", "f.md", 0, "word " * 60 + "END")], True)
+        self.assertTrue(len(lines) > 2 and "END" in lines[-1] and "..." not in "".join(lines), lines)
+        args = check.build_parser().parse_args(["verdict", "-v", "f.md"])
+        self.assertTrue(args.verbose)
+
+    def test_a_spec_brief_starts_only_after_its_review(self):
+        work = os.path.join(self.scratch, "work")
+        briefs = os.path.join(work, os.path.basename(self.repo.path), "briefs")
+        os.makedirs(briefs)
+        brief, review = os.path.join(briefs, "07-x.md"), os.path.join(briefs, "07-x.review.md")
+
+        def write(path, text):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+
+        def started(name="07-x"):
+            with unittest.mock.patch.object(check, "WORK_ROOT", work):
+                return self.start(name=name)
+
+        write(brief, "# 07: x\n")
+        code, out = started()
+        self.assertEqual((code, "has no review" in out), (1, True), out)
+        self.assertIsNone(check.read_arb(self.repo.path, "base"))  # nothing written before the refusal
+        blob = self.repo.git("hash-object", brief).strip()[:12]
+        head = "## Round %d — brief %s (first pass)\n**BRIEF:** %s\n"
+        write(review, head % (1, blob, "GO") + head % (2, blob, "NO-GO"))
+        self.assertIn("is no GO", started()[1])
+        write(review, head % (1, blob, "NO-GO") + head % (2, blob, "GO"))
+        self.assertEqual(started()[0], 0)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(check.command_brief(self.repo.path, brief), 0)
+        self.assertEqual(out.getvalue(), "brief %s\nready to start\n" % blob)
+        write(brief, "# 07: x, amended\n")
+        self.assertIn("changed since its review", started()[1])
+        write(os.path.join(briefs, "fix-abc123-1.md"), "# fix\n")
+        self.assertEqual(started("fix-abc123-1")[0], 0)  # the orchestrator's own brief from an issue text
+        self.assertEqual(started("no-brief")[0], 0)
+
+    def test_omp_denies_what_claude_code_denies(self):
+        with open(os.path.join(ROOT, ".claude", "settings.json"), encoding="utf-8") as f:
+            denied = json.load(f)["permissions"]["deny"]
+        with open(os.path.join(ROOT, ".omp", "config.yml"), encoding="utf-8") as f:
+            rules = re.findall(r'\{match: "([^"]+)", approval: deny\}', f.read())
+        self.assertEqual([d for d in denied if d[len("Bash("):-1] not in rules], [])
+        for command, blocked in (("git -C /tmp/x push origin main", True), ("git -C /tmp/x rebase main", True),
+                                 ("git -C /tmp/x commit -m 'tools: deny a push'", False), ("git status", False)):
+            self.assertEqual(any(fnmatch.fnmatchcase(command, r) for r in rules), blocked, command)
+
     def test_stamp_and_verdict_refuse_missing_experiment(self):
-        path = self.verdict("**Verdict:** CODE-GO\n")
+        path = self.verdict("**Verdict:** CODE-GO\n**Reviewed:** %s\n%s" % (self.base[:8], PROBES))
         ok, message = check.check_stamp(self.repo.path, path)
         self.assertFalse(ok)
         self.assertIn("Experiment:", message)
@@ -1089,8 +1170,8 @@ class BaseAndStampTest(RepoCase):
         head = check.head_sha(self.repo.path)
         check.write_arb(self.repo.path, "check-task.pass", head)
         check.write_arb(self.repo.path, "code-go", head)
-        files = {"falsifier-code.md": "**Verdict:** CODE-GO\n**Experiment:** the experiment ran for\nthree minutes "
-                                      "straight and nothing broke\n"}
+        files = {"falsifier-code.md": "**Verdict:** CODE-GO\n**Reviewed:** %s\n**Experiment:** the experiment ran for\n"
+                                      "three minutes straight and nothing broke\n%s" % (head[:8], PROBES)}
         for name, text in files.items():
             with open(os.path.join(run_dir, name), "w", encoding="utf-8") as f:
                 f.write(text)

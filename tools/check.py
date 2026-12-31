@@ -4,15 +4,18 @@ Usage: check.py COMMAND [--base SHA] [options]       (exit 0 green, 1 a check fa
   start [--base SHA] [--name ID]
                               start a task (`make start-task`): refuse a dirty tree, write BASE (default HEAD) to
                               <git dir>/arb/base, clear the last task's check-task.pass and code-go, make the work
-                              folders (runs/, briefs/, worktrees/) and, with --name, the run dir runs/ID/ (printed R=)
+                              folders (runs/, briefs/, worktrees/) and, with --name, the run dir runs/ID/ (printed R=);
+                              a spec brief needs a GO of its BRIEF pass (briefs/ID.review.md)
   quick                       seconds: repo ruff, strict ruff, noqa and markdown hygiene, AST checks, history, content,
                               new tests fail at BASE
   task [--expect-changes K]   minutes: quick, then tests (3.15 and 3.9), integration, tree unchanged, build_checks,
                               invariants against BASE, autosquash; writes arb/check-task.pass
   release                     task with BASE = merge-base HEAD main, plus fixup and CHANGELOG checks
   wrap FILE [FILE ...]        split Markdown prose lines over 120 columns in place, then lint the files
-  verdict FILE                read-only: check FILE has Verdict: CODE-GO and Experiment:
-  stamp FILE                  record HEAD in arb/code-go when FILE (a falsifier verdict) passes verdict checks
+  brief FILE                  read-only: the blob of a brief for its review, and whether it may start
+  verdict FILE                read-only: check FILE has Verdict: CODE-GO, Experiment:, Reviewed: and both probes
+  stamp FILE                  record HEAD in arb/code-go when FILE passes the verdict checks and no product code
+                              changed since the commit it reviewed
   report FILE --run-dir DIR   validate a task report against the marker, the stamp and the falsifier files in DIR
 
 BASE comes from --base, the BASE environment variable, <git dir>/arb/base, else the merge base with main. Old code is
@@ -40,6 +43,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 
@@ -83,6 +87,14 @@ QUOTES = (re.compile(r"""^\s*>\s*["“]([^"”\n]{20,})["”]""", re.MULTILINE),
 ALLOWED_EMAIL = ("example.com", "users.noreply.github.com")
 SOURCE_DIRS = ("bench", "tools")
 MARKDOWN_WIDTH = 120
+# What a CODE-GO needs beside its experiment: the commit it reviewed, and two probes of the rule itself. A mutation
+# shows that the tests guard the code; a probe asks whether the rule is right.
+REVIEWED = re.compile(r"^\**Reviewed:\**\s*([0-9a-f]{7,40})\b", re.MULTILINE)
+PROBES = ("Probe input", "Probe old/new")
+# A brief of a spec item is read by a falsifier before its task starts; its review stands beside it.
+BRIEF_ROUND = re.compile(r"^## Round \d+ — brief ([0-9a-f]{12})\b.*$", re.MULTILINE)
+BRIEF_VERDICT = re.compile(r"^\*\*BRIEF:\*\* (GO|NO-GO|WAIVED)\b", re.MULTILINE)
+BRIEFED_BY_ORCHESTRATOR = ("fix-", "new-", "batch-")  # written from an issue text: no BRIEF pass
 AGENTS_LIMIT = 24000
 CHANGE_KINDS = ("verdicts", "reasons", "json", "cases")
 SHOWN = 10
@@ -131,7 +143,7 @@ MEANINGS = {
     "release-history": ("fixup or merge commits are left", "autosquash before shipping"),
     "changelog": ("the CHANGELOG heading is not the pyproject version", "make them the same version"),
     "agents-size": ("AGENTS.md is over the 24,000 bytes the rule loaders accept", "shorten AGENTS.md"),
-    "verdict": ("verdict file lacks CODE-GO or Experiment", "keep Verdict: CODE-GO and Experiment: lines"),
+    "verdict": ("the verdict file lacks a line that a CODE-GO needs", "see arb-falsify, sections 2 and 4"),
     "report": ("the task report does not match the markers or falsifier files", "run check-task, stamp CODE-GO"),
 }
 TEST_RUNNER = """
@@ -173,6 +185,11 @@ def clip(text, width=WIDTH):
     return text[:width - 3] + "..." if width > 3 else text[:width]
 
 
+def whole(text):
+    """The text on as many lines of the width as it needs, the later ones indented; a long word is never cut."""
+    return textwrap.wrap(text, WIDTH, subsequent_indent="      ", break_long_words=False, break_on_hyphens=False)
+
+
 def paint(code, text):
     """The text in a color; Clr holds empty strings when colors are off."""
     return code + text + Clr.RST
@@ -186,7 +203,8 @@ def setup_colors(stream, environ):
 
 
 def section_lines(findings, verbose):
-    """The findings of one check under its result line, grouped by file (10 FAILs unless verbose), then the notes."""
+    """The findings of one check under its result line, grouped by file, then the notes: 10 FAILs, each cut to one line,
+    unless verbose."""
     fails = [f for f in findings if f[1] == "FAIL"]
     shown = fails if verbose else fails[:SHOWN]
     lines = []
@@ -197,9 +215,10 @@ def section_lines(findings, verbose):
         if path:
             lines.append(paint(Clr.CYN, clip("  " + path)))
         for _, level, _, line, message in group:
-            text = clip("%s%s%s%s" % ("    " if path else "  ", "info: " if level == "INFO" else "",
-                                      "%d: " % line if line else "", message))
-            lines.append(paint(Clr.RED if level == "FAIL" else Clr.DIM, text))
+            text = "%s%s%s%s" % ("    " if path else "  ", "info: " if level == "INFO" else "",
+                                 "%d: " % line if line else "", message)
+            for part in whole(text) if verbose else [clip(text)]:
+                lines.append(paint(Clr.RED if level == "FAIL" else Clr.DIM, part))
     if len(shown) < len(fails):
         lines.append("  ... %d more, -v shows all" % (len(fails) - len(shown)))
     return lines
@@ -1740,8 +1759,25 @@ def finish_task(report, repo):
     return report.finish()
 
 
+def probe_problems(text):
+    """What the two probe paragraphs of a verdict file lack: each names the result it expected, written before the run,
+    and ends in `caught:`; an escaped probe cannot stand under a CODE-GO."""
+    problems = []
+    for name in PROBES:
+        m = re.search(r"^\**%s:\**(.*?)(?=^\s*$|^#|^\*\*[^*\n]+:\*\*|\Z)" % re.escape(name), text,
+                      re.MULTILINE | re.DOTALL)
+        body = m.group(1) if m else ""
+        if not re.search(r"\bexpected\b", body) or not re.search(r"\b(?:caught|escaped|equivalent):", body):
+            problems.append("no '%s:' paragraph with 'expected ...', written before the run, and its result 'caught: "
+                            "...' (arb-falsify, section 2)" % name)
+        elif re.search(r"\bescaped:", body):
+            problems.append("'%s:' escaped: that is a CODE-NO-GO of class work" % name)
+    return problems
+
+
 def check_verdict(verdict_file, check="verdict", label=None):
-    """Read-only lint of a falsifier verdict file: must exist and carry Verdict: CODE-GO and Experiment:."""
+    """Read-only lint of a falsifier verdict file: it must exist and carry Verdict: CODE-GO, Experiment:, the reviewed
+    commit and both probes."""
     text = read_text_file(verdict_file)
     path = label or verdict_file
     found = []
@@ -1749,7 +1785,27 @@ def check_verdict(verdict_file, check="verdict", label=None):
         found.append(fail(check, path, 0, "missing, or no 'Verdict: CODE-GO' line"))
     if not EXPERIMENT.search(text):
         found.append(fail(check, path, 0, "no 'Experiment:' line"))
-    return found
+    if not REVIEWED.search(text):
+        found.append(fail(check, path, 0, "no 'Reviewed: <sha>' line: the commit that this verdict is about"))
+    return found + [fail(check, path, 0, p) for p in probe_problems(text)]
+
+
+def production_changes(repo, since):
+    """The files of the product that changed between a commit and HEAD."""
+    return git(repo, "diff", "--name-only", since, "HEAD", "--", "bench", "tools", "replay_bench.py",
+               check=False).stdout.split()
+
+
+def reviewed_problem(repo, text):
+    """Why a verdict is not about HEAD's code: its commit is unknown here, outside HEAD's history, or older than a
+    change of the product; None when it is."""
+    sha = REVIEWED.search(text).group(1)
+    if git(repo, "merge-base", "--is-ancestor", sha, "HEAD", check=False).returncode != 0:
+        return "it reviewed %s, which is not an ancestor of HEAD" % sha[:8]
+    moved = production_changes(repo, sha)
+    if moved:
+        return "it reviewed %s and %s changed since: a new CODE pass is needed" % (sha[:8], ", ".join(moved))
+    return None
 
 
 def check_stamp(repo, verdict_file):
@@ -1759,6 +1815,9 @@ def check_stamp(repo, verdict_file):
     problems = check_verdict(verdict_file)
     if problems:
         return False, "%s: %s" % (verdict_file, "; ".join(p[4] for p in problems))
+    stale = reviewed_problem(repo, read_text_file(verdict_file))
+    if stale:
+        return False, "%s: %s" % (verdict_file, stale)
     write_arb(repo, "code-go", head_sha(repo))
     return True, "code-go recorded for %s" % head_sha(repo)[:8]
 
@@ -1840,8 +1899,7 @@ def check_report_markers(repo, head):
     stamp = read_arb(repo, "code-go")
     if not stamp:
         return found + [fail("report", "", 0, "no code-go stamp: have the falsifier review the code, then stamp it")]
-    moved = git(repo, "diff", "--name-only", stamp, "HEAD", "--", "bench", "tools", "replay_bench.py",
-                check=False).stdout.split()
+    moved = production_changes(repo, stamp)
     return found + [fail("report", p, 0, "changed since the code-go stamp (%s)" % stamp[:8]) for p in moved]
 
 
@@ -2009,6 +2067,8 @@ def build_parser():
                          ",".join(CHANGE_KINDS))
     wrap = sub.add_parser("wrap", help="split Markdown lines over 120 columns in place, then lint the files")
     wrap.add_argument("files", nargs="+", help="Markdown files")
+    brief = sub.add_parser("brief", help="read-only: the blob of a brief, and whether its BRIEF pass lets it start")
+    brief.add_argument("file", help="the brief")
     verdict = sub.add_parser("verdict", help="read-only: check a falsifier verdict file")
     verdict.add_argument("file", help="falsifier verdict file")
     stamp = sub.add_parser("stamp", help="record HEAD as code-go from a falsifier verdict file")
@@ -2016,7 +2076,41 @@ def build_parser():
     rep = sub.add_parser("report", help="validate a task report")
     rep.add_argument("file", help="the report")
     rep.add_argument("--run-dir", required=True, help="folder with falsifier-code.md")
+    for cmd in (verdict, stamp, rep):
+        cmd.add_argument("-v", "--verbose", action="store_true", help="no effect: every finding is shown whole")
     return parser
+
+
+def brief_blob(repo, brief):
+    """The first 12 digits of the git hash of a brief's present text: what a review names."""
+    return git(repo, "hash-object", os.path.abspath(brief)).stdout.strip()[:12]
+
+
+def command_brief(repo, brief):
+    """check.py brief: print the blob that a review of this brief names, and whether the brief may start."""
+    if not os.path.isfile(brief):
+        raise UsageError("no brief at %s" % brief)
+    problem = brief_problem(repo, brief)
+    sys.stdout.write("brief %s\n%s\n" % (brief_blob(repo, brief), problem or "ready to start"))
+    return 1 if problem else 0
+
+
+def brief_problem(repo, brief):
+    """Why the brief of a spec item may not start, or None: a falsifier must have read its present text (BRIEF pass) and
+    said GO, or the user waived that in words. A task without a brief file, or one briefed from an issue, needs none."""
+    if os.path.basename(brief).startswith(BRIEFED_BY_ORCHESTRATOR) or not os.path.isfile(brief):
+        return None
+    review = brief[:-len(".md")] + ".review.md"
+    text = read_text_file(review) or ""
+    rounds = list(BRIEF_ROUND.finditer(text))
+    if not rounds:
+        return "%s has no review (%s): run the BRIEF pass (arb-brief)" % (brief, review)
+    verdict = BRIEF_VERDICT.search(text, rounds[-1].end())
+    if not verdict or verdict.group(1) == "NO-GO":
+        return "the newest round of %s is no GO: amend the brief and run the BRIEF pass again" % review
+    if brief_blob(repo, brief) != rounds[-1].group(1):
+        return "%s changed since its review: run the BRIEF pass again" % brief
+    return None
 
 
 def command_start(repo, args):
@@ -2027,6 +2121,11 @@ def command_start(repo, args):
     if is_dirty(repo):
         sys.stdout.write("check: refusing to start on a dirty tree (commit or stash first)\n")
         return 1
+    work = os.path.join(WORK_ROOT, os.path.basename(repo))
+    problem = brief_problem(repo, os.path.join(work, "briefs", name + ".md")) if name else None
+    if problem:
+        sys.stdout.write("check: refusing to start: %s\n" % problem)
+        return 1
     sha = resolve_base(repo, args.base or "HEAD", {})[0]
     write_arb(repo, "base", sha)
     branch = git(repo, "branch", "--show-current").stdout.strip() or "detached HEAD"
@@ -2036,7 +2135,6 @@ def command_start(repo, args):
         os.remove(arb_file(repo, marker))
     if cleared:
         sys.stdout.write("check: cleared the previous task's %s\n" % ", ".join(cleared))
-    work = os.path.join(WORK_ROOT, os.path.basename(repo))
     for folder in TASK_FOLDERS:
         os.makedirs(os.path.join(work, folder), exist_ok=True)
     removed, stuck = sweep_scratch_worktrees(repo, os.path.join(work, "worktrees"))
@@ -2090,13 +2188,15 @@ def main(argv=None):
     try:
         if args.command == "start":
             return command_start(repo, args)
+        if args.command == "brief":
+            return command_brief(repo, args.file)
         if args.command == "wrap":
             report = Report()
             report.run(["markdown"], check_wrap, repo, args.files,
                        doing="split too-wide Markdown lines, then lint the whole file")
             return report.finish()
         if args.command == "verdict":
-            report = Report()
+            report = Report(verbose=True)
             report.run(["verdict"], check_verdict, args.file, doing="verdict file as stamp reads it")
             return report.finish()
         if args.command == "stamp":
@@ -2104,7 +2204,7 @@ def main(argv=None):
             sys.stdout.write("check: %s\n" % message)
             return 0 if ok else 1
         if args.command == "report":
-            report = Report()
+            report = Report(verbose=True)
             report.run(["report"], check_report, repo, args.file, args.run_dir,
                        doing="the report against the markers and the falsifier files")
             return report.finish()
