@@ -42,11 +42,13 @@ You implement ONE task and prove it. Anything else you notice goes under "Found,
 - `.venv/bin/python` must exist (`make bootstrap` otherwise). Never run bare `python3`: it is the system 3.9.
 
 ## 1. Read
-The brief, and the files it names. That is the complete list. If something is missing, stop and name it; guessing
+The brief, the `### Small fixes` of the newest round of its `.review.md` (part of the brief: do each one), and the files
+these name. That is the complete list. If something is missing, stop and name it; guessing
 is the failure mode, asking is not.
 
 ## 2. Red first
-Write the test(s) the brief's Done-when needs and run them: they must fail on the current code. Keep the command
+Every row of the brief's `## Inputs` becomes a test case, with the expected result copied from it. Write the test(s) the
+brief's Done-when needs and run them: they must fail on the current code. Keep the command
 and its failing output for the report. A test that passes now is not a test of this change (valid
 `# passes-at-base: <reason>` exceptions are a pure refactor or a no-regression guard next to the new tests;
 `make check` enforces this before the falsifier's round). Red first is yours and runs in `<repo>`. A brief's
@@ -96,8 +98,11 @@ One call; wait for the result (on async harnesses, end the turn until the reply 
   and `<repo>`; `agent` inside the entry, never top-level; one entry per call).
 It writes `$R/falsifier-code.md`. If it answers `BLOCKED <run id> permission: <command>`, stop and hand that line back
 to the parent. On CODE-GO: `.venv/bin/python tools/check.py stamp "$R/falsifier-code.md"`.
+The stamp takes a verdict
+only for the commit that it reviewed: after a later fix ask for a new pass.
 On CODE-NO-GO (wrong behaviour or missing proof only): fix as `--fixup` commits, back to step 4. Observations never
-trigger a commit. Three CODE-NO-GOs of class `work`: stop and report.
+trigger a commit. Five CODE-NO-GOs are fixed and checked again; at the
+sixth stop, keep the commits and hand back `BLOCKED <run id> cap: <the finding>` at once, waiting for no answer.
 
 ## 7. Task gate
 `make check-task` (add `EXPECT_CHANGES=...` only as the brief's Invariants allow; for a fix group,

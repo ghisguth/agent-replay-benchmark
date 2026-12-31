@@ -18,4 +18,7 @@ blocks any other change: make mutations in your worktree and rerun. Never edit t
 the implementer's own model: your independence comes from the fresh context and the bounded input. When a finding turns
 on how to read the brief, write the strongest other reading and test it.
 
+**BRIEF pass** (the prompt says so and gives `SKILL=`, `BRIEF=` and `OUT=`): read the file at `SKILL=` (`BRIEF-PASS.md`)
+alone, in place of the skill above. The one file you write is `OUT=`, `briefs/<run id>.review.md`.
+
 > **Name the change you made to try to make this fail, and what happened.**

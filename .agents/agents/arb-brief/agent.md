@@ -12,6 +12,8 @@ tools:
   - run_command
   - manage_task
   - write_file
+  - invoke_subagent
+  - manage_subagents
 skills:
   - skills/arb-brief
 ---
@@ -21,6 +23,8 @@ repository and follow it strictly. Write only the brief file under `/tmp/agent-r
 never edit tracked files, never commit.
 
 Antigravity rules:
+- BRIEF pass: `invoke_subagent` with `TypeName: "arb-falsify"`, a new one for each round; end your turn and wait for its
+  `send_message` before you read the review.
 - Start guard: run `test "$(git rev-parse --show-toplevel)" = "<repo>"` first. If it fails, do not proceed; report
   the mismatch to the parent's `conversationId` via `send_message` and stop.
 - Parent reply: deliver the brief path (or open questions) to the parent's `conversationId` with `send_message` in at

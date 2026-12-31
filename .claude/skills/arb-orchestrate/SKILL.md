@@ -5,6 +5,9 @@ description: Run a list of agent-replay-benchmark tasks (spec files) or review f
 
 # arb-orchestrate: one task at a time, honest report
 
+**Any model runs every step**: the user chooses it, and a GO or a stamp counts the same from any. Never hold, skip or
+hand over a step because of the model you run on.
+
 You coordinate. You never edit tracked files, never commit, never amend, never run a fix yourself. Your job is to
 give each subagent a complete brief, check what it hands back, and report the truth.
 
@@ -51,7 +54,9 @@ runs on fix items by default; a spec item gets at most one CODE pass.
 | Done-when proof | implementer's own commands | implementer's own commands | implementer's own commands |
 | `tools/check.py report` | no | no | when a CODE pass ran |
 
-1. **Brief**: a new spec item gets one `arb-brief` subagent (spec path); it returns a brief path. If the brief has
+1. **Brief**: a new spec item gets one `arb-brief` subagent (spec path); it has the brief checked by its own falsifier
+   (BRIEF pass) and returns `BRIEF GO <path>`. `BLOCKED <run id> brief: …`: mark the item `blocked` and go on.
+   `UNCHECKED <path>`: run the BRIEF pass yourself, as arb-brief says. If the brief has
    **Decisions for the user**, mark the item `blocked`, skip to the next item, and list the questions in the final
    report. A fix item gets no brief subagent: write the issue text, its target sha, the tier and the Done-when
    yourself to `/tmp/agent-replay-benchmark/$C/briefs/fix-<target sha>-<n>.md` (`new-<n>.md` when the item is a new
@@ -70,7 +75,9 @@ runs on fix items by default; a spec item gets at most one CODE pass.
    The implementer says the item outgrew its tier: re-plan it at the higher tier and run it again from step 1. If it
    hands back `BLOCKED <run id> permission: <command>`, mark the item `blocked` and ask the user.
    Any failure: send the same implementer one message with the exact failure (or spawn a fresh one with the brief and
-   the failure). Two failed rounds on one item: mark it `failed`, keep its commits, move on.
+   the failure). Two failed rounds on one item (falsifier NO-GOs do not count here), or a hand-back
+   `BLOCKED <run id> cap: …`: mark it `failed`, keep its commits, move on, and ask the user in the final report. Never
+   hold the batch on that question.
 4. Update `plan.md`: `done <sha>` / `blocked` / `failed`, with one line of why.
 
 Spawning, per harness (one subagent at a time; wait for the result: on async harnesses, end the turn until the
@@ -85,7 +92,8 @@ reply arrives):
   `agent: "arb-brief"`; `agent` inside each `tasks[]` entry, never top-level).
   OMP allows up to 3 concurrent subagents (`.omp/config.yml`), but use one. A second or third is allowed only for
   independent **read-only** work (a brief for the next item while nothing is being written, a log search). Never two
-  agents that write files or commit at the same time, and never let a subagent spawn its own subagents.
+  agents that write files or commit at the same time, and no subagent spawns anything but its
+  own `arb-falsify` (arb-brief and arb-implement).
 
 Every subagent prompt is complete on its own: `<repo>`, the item, the tier, the brief path, the batch base, and
 "commit locally, never push, never amend". Never tell a subagent to skip `make check`, or a group to skip its

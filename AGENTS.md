@@ -161,7 +161,12 @@ Skills in `.claude/skills/` (Antigravity reads them through `.agents/skills`, OM
 prose docs and comments only (no `.py`, nothing under `.agents/`, `.claude/` or `.omp/`, no config files; no brief,
 no falsifier), T1 a small fix or a small, mechanical harness edit (no brief, no falsifier), T2 spec items, workflow
 behaviour changes and invariant changes. There is no RESULT pass: `make check-task` and the Done-when commands verify
-results. A CODE falsifier pass runs only for new spec items or when asked, and `CODE-NO-GO` is for wrong behaviour or
+results. A spec brief is read by a fresh falsifier before its task starts (BRIEF pass; `make start-task` asks for its GO
+in `briefs/<run id>.review.md`). A CODE falsifier pass runs only for new spec items or when asked: two probes of the
+rule
+itself (an input nobody listed, old against new), then mutations. It is stamped only for the commit that it reviewed,
+and
+the sixth `CODE-NO-GO` stops the item, never the batch. `CODE-NO-GO` is for wrong behaviour or
 missing proof; wording nits go under Observations. Up to 4 consecutive fix items form one implementer run whatever
 their `--fixup` target, one commit each: `make check` and the item's tests per item, `make check-task` per group and at
 batch end. Subagent definitions: `.claude/agents/`, `.agents/agents/`, `.omp/agents/` (Antigravity mechanics live only
