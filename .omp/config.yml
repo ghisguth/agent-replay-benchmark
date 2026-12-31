@@ -13,6 +13,11 @@ task:
   maxConcurrency: 3
   # orchestrator -> arb-implement or arb-brief -> arb-falsify; arb-falsify has no `task` tool, so nothing goes deeper.
   maxRecursionDepth: 2
+  # omp counts the model calls of one subagent run: at 200, its default, it says "wrap up now", at 1.5 times that it stops
+  # the run. An implementer goes through every falsifier round in one run, up to six, and needs more. The limit stays as
+  # a guard against a loop; the other agents keep the default.
+  agentSoftRequestBudget:
+    arb-implement: 600
   isolation:
     # Agents work in the checkout they were started in; nobody creates a worktree for a subagent.
     enabled: false
